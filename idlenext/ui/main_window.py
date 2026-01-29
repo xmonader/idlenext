@@ -1166,8 +1166,9 @@ class MainWindow(ttk.Frame):
 
     def _toggle_minimap(self) -> None:
         """Toggle minimap visibility."""
-        # Minimap is per-editor, so we need to handle it differently
-        # For now, just store the preference
         show = self._minimap_var.get()
         self.settings.set("show_minimap", show)
-        # TODO: Implement minimap in editor widget
+
+        # Toggle minimap on all editors
+        for editor in self._editors.values():
+            editor.show_minimap(show)

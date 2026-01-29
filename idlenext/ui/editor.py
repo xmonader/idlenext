@@ -2,12 +2,14 @@
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, Set
+from typing import Optional, Callable, Set, List
 
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
+from idlenext.services.snippets.manager import SnippetManager, Snippet
+from idlenext.ui.minimap import Minimap
 
 
 class LineNumbers(tk.Canvas):
@@ -158,6 +160,7 @@ class CodeEditor(ttk.Frame):
         # Initialize services
         self._highlighter = SyntaxHighlighter(self.text, self._theme)
         self._completer = Completer()
+        self._snippet_manager = SnippetManager()
 
         # Create popups
         self._completion_popup = CompletionPopup(
@@ -165,6 +168,11 @@ class CodeEditor(ttk.Frame):
             on_select=self._on_completion_select
         )
         self._calltip_popup = CalltipPopup(self.text)
+
+        # Snippet expansion state
+        self._snippet_active = False
+        self._snippet_tab_stops: List = []
+        self._snippet_tab_index = 0
 
         # Apply theme
         self._apply_theme()
@@ -178,12 +186,12 @@ class CodeEditor(ttk.Frame):
     def _create_widgets(self) -> None:
         """Create editor widgets."""
         # Main container with line numbers and text
-        container = ttk.Frame(self)
-        container.pack(fill="both", expand=True)
+        self._container = ttk.Frame(self)
+        self._container.pack(fill="both", expand=True)
 
         # Text widget with scrollbars
         self.text = tk.Text(
-            container,
+            self._container,
             wrap="none",
             undo=True,
             autoseparators=True,
@@ -194,17 +202,22 @@ class CodeEditor(ttk.Frame):
         )
 
         # Vertical scrollbar
-        v_scrollbar = ttk.Scrollbar(container, orient="vertical",
-                                     command=self.text.yview)
-        v_scrollbar.pack(side="right", fill="y")
+        self._v_scrollbar = ttk.Scrollbar(self._container, orient="vertical",
+                                           command=self._on_scrollbar)
+        self._v_scrollbar.pack(side="right", fill="y")
+
+        # Minimap (initially hidden)
+        self.minimap = Minimap(self._container, self.text, width=80)
+        self.minimap.set_scroll_callback(self._on_minimap_scroll)
+        self._minimap_visible = False
 
         # Horizontal scrollbar
-        h_scrollbar = ttk.Scrollbar(container, orient="horizontal",
+        h_scrollbar = ttk.Scrollbar(self._container, orient="horizontal",
                                      command=self.text.xview)
         h_scrollbar.pack(side="bottom", fill="x")
 
         # Line numbers
-        self.line_numbers = LineNumbers(container, self.text)
+        self.line_numbers = LineNumbers(self._container, self.text)
         self.line_numbers.pack(side="left", fill="y")
 
         # Pack text widget
@@ -217,15 +230,43 @@ class CodeEditor(ttk.Frame):
         )
 
     def _on_scroll(self, *args) -> None:
-        """Handle vertical scroll - update line numbers."""
+        """Handle vertical scroll - update line numbers and minimap."""
         # Update scrollbar
         if len(args) == 2:
-            # Called with (first, last)
-            pass
-        self.text.yview_moveto(args[0]) if len(args) == 1 else None
+            self._v_scrollbar.set(*args)
 
         # Redraw line numbers
         self.line_numbers.redraw()
+
+        # Update minimap
+        if self._minimap_visible:
+            self.minimap.update()
+
+    def _on_scrollbar(self, *args) -> None:
+        """Handle scrollbar movement."""
+        self.text.yview(*args)
+        self.line_numbers.redraw()
+        if self._minimap_visible:
+            self.minimap.update()
+
+    def _on_minimap_scroll(self, fraction: float) -> None:
+        """Handle minimap click/drag to scroll."""
+        self.text.yview_moveto(fraction)
+        self.line_numbers.redraw()
+
+    def show_minimap(self, show: bool = True) -> None:
+        """Show or hide the minimap."""
+        if show and not self._minimap_visible:
+            self.minimap.pack(side="right", fill="y", before=self._v_scrollbar)
+            self._minimap_visible = True
+            self.minimap.update()
+        elif not show and self._minimap_visible:
+            self.minimap.pack_forget()
+            self._minimap_visible = False
+
+    def toggle_minimap(self) -> None:
+        """Toggle minimap visibility."""
+        self.show_minimap(not self._minimap_visible)
 
     def _apply_theme(self) -> None:
         """Apply the current theme to the editor."""
@@ -290,6 +331,10 @@ class CodeEditor(ttk.Frame):
 
             # Update line numbers
             self.line_numbers.redraw()
+
+            # Update minimap
+            if self._minimap_visible:
+                self.after_idle(self.minimap.update)
 
     def _on_key_release(self, event) -> None:
         """Handle key release for highlighting."""
@@ -377,6 +422,10 @@ class CodeEditor(ttk.Frame):
         except tk.TclError:
             pass
 
+        # Try to expand snippet
+        if self._try_expand_snippet():
+            return "break"
+
         # Insert tab/spaces
         tab_width = self.settings.tab_width if self.settings else 4
         use_tabs = self.settings.get("use_tabs", False) if self.settings else False
@@ -387,6 +436,83 @@ class CodeEditor(ttk.Frame):
             self.text.insert("insert", " " * tab_width)
 
         return "break"
+
+    def _try_expand_snippet(self) -> bool:
+        """Try to expand a snippet at the current cursor position.
+
+        Returns True if a snippet was expanded.
+        """
+        # Get the word before cursor
+        line_start = self.text.index("insert linestart")
+        cursor = self.text.index("insert")
+        line_text = self.text.get(line_start, cursor)
+
+        # Find the word (snippet trigger)
+        word = ""
+        word_start_col = 0
+        for i in range(len(line_text) - 1, -1, -1):
+            char = line_text[i]
+            if char.isalnum() or char == '_':
+                word = char + word
+                word_start_col = i
+            else:
+                break
+
+        if not word:
+            return False
+
+        # Check if it matches a snippet
+        snippet = self._snippet_manager.get_snippet(word)
+        if not snippet:
+            return False
+
+        # Get current indentation
+        indent = ""
+        for char in line_text:
+            if char in ' \t':
+                indent += char
+            else:
+                break
+
+        # Expand the snippet
+        expanded = self._snippet_manager.expand(snippet, indent)
+
+        # Delete the trigger word
+        line_num = cursor.split('.')[0]
+        word_start = f"{line_num}.{word_start_col}"
+        self.text.delete(word_start, cursor)
+
+        # Insert the expanded text
+        self.text.insert(word_start, expanded.text)
+
+        # Handle tab stops
+        if expanded.tab_stops:
+            self._snippet_tab_stops = expanded.tab_stops
+            self._snippet_tab_index = 0
+            self._snippet_start_pos = word_start
+            self._select_tab_stop(0)
+        else:
+            # Move cursor to final position
+            final_pos = f"{word_start}+{expanded.final_position}c"
+            self.text.mark_set("insert", final_pos)
+
+        return True
+
+    def _select_tab_stop(self, index: int) -> None:
+        """Select the tab stop at the given index."""
+        if not self._snippet_tab_stops or index >= len(self._snippet_tab_stops):
+            self._snippet_tab_stops = []
+            return
+
+        tab_stop = self._snippet_tab_stops[index]
+        start_pos = f"{self._snippet_start_pos}+{tab_stop.start}c"
+        end_pos = f"{self._snippet_start_pos}+{tab_stop.end}c"
+
+        self.text.mark_set("insert", start_pos)
+        if tab_stop.placeholder:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", start_pos, end_pos)
+        self.text.see("insert")
 
     def _on_backspace(self, event) -> None:
         """Handle backspace for smart dedent."""
