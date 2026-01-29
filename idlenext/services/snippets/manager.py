@@ -252,9 +252,8 @@ class SnippetManager:
             ExpandedSnippet with text and tab stops
         """
         body = snippet.body
-        tab_stops: List[TabStop] = []
 
-        # Replace \t with proper indentation
+        # Replace \t with proper indentation (4 spaces)
         body = body.replace("\t", "    ")
 
         # Apply base indent to all lines except first
@@ -263,73 +262,97 @@ class SnippetManager:
             lines = [lines[0]] + [indent + line for line in lines[1:]]
             body = "\n".join(lines)
 
-        # Find and process tab stops: ${N:placeholder} and $N and $0
-        # Pattern for ${N:placeholder}
-        pattern_with_placeholder = re.compile(r'\$\{(\d+):([^}]*)\}')
-        # Pattern for $N (simple tab stop)
-        pattern_simple = re.compile(r'\$(\d+)(?!\d)')
+        # Process tab stops by building result string and tracking positions
+        tab_stops: List[TabStop] = []
+        result = ""
+        i = 0
+        final_position = None
 
-        # First pass: collect all tab stops
-        result = body
-        offset = 0
+        while i < len(body):
+            # Check for ${N:placeholder}
+            if body[i:i+2] == '${':
+                # Find the closing brace
+                close = body.find('}', i)
+                if close != -1:
+                    inner = body[i+2:close]
+                    if ':' in inner:
+                        # ${N:placeholder}
+                        parts = inner.split(':', 1)
+                        try:
+                            index = int(parts[0])
+                            placeholder = parts[1]
 
-        # Process ${N:placeholder} first
-        for match in pattern_with_placeholder.finditer(body):
-            index = int(match.group(1))
-            placeholder = match.group(2)
-            start = match.start() - offset
-            end = start + len(placeholder)
+                            start = len(result)
+                            end = start + len(placeholder)
 
-            tab_stops.append(TabStop(
-                index=index,
-                placeholder=placeholder,
-                start=start,
-                end=end,
-            ))
+                            if index == 0:
+                                final_position = start
+                            else:
+                                tab_stops.append(TabStop(
+                                    index=index,
+                                    placeholder=placeholder,
+                                    start=start,
+                                    end=end,
+                                ))
 
-            # Replace in result
-            result = result[:start + offset] + placeholder + result[match.end():]
-            offset += len(match.group(0)) - len(placeholder)
+                            result += placeholder
+                            i = close + 1
+                            continue
+                        except ValueError:
+                            pass
+                    else:
+                        # ${N} without placeholder
+                        try:
+                            index = int(inner)
+                            start = len(result)
 
-        # Reset offset for simple pattern
-        body = result
-        offset = 0
+                            if index == 0:
+                                final_position = start
+                            else:
+                                tab_stops.append(TabStop(
+                                    index=index,
+                                    placeholder="",
+                                    start=start,
+                                    end=start,
+                                ))
 
-        # Process $N (no placeholder)
-        for match in pattern_simple.finditer(result):
-            index = int(match.group(1))
-            start = match.start()
+                            i = close + 1
+                            continue
+                        except ValueError:
+                            pass
 
-            # Check if this position already has a tab stop
-            if not any(ts.start == start for ts in tab_stops):
-                tab_stops.append(TabStop(
-                    index=index,
-                    placeholder="",
-                    start=start,
-                    end=start,
-                ))
+            # Check for $N (simple tab stop)
+            if body[i] == '$' and i + 1 < len(body) and body[i+1].isdigit():
+                # Find all digits
+                j = i + 1
+                while j < len(body) and body[j].isdigit():
+                    j += 1
+                index = int(body[i+1:j])
+                start = len(result)
 
-        # Remove $N markers from result
-        result = pattern_simple.sub("", result)
+                if index == 0:
+                    final_position = start
+                else:
+                    tab_stops.append(TabStop(
+                        index=index,
+                        placeholder="",
+                        start=start,
+                        end=start,
+                    ))
 
-        # Adjust tab stop positions after removing markers
-        # This is complex, so we'll recalculate
-        final_tab_stops = []
-        current_pos = 0
-        text_parts = pattern_simple.split(body)
+                i = j
+                continue
 
-        # Sort tab stops by index (but keep $0 at end)
-        tab_stops.sort(key=lambda ts: (ts.index == 0, ts.index))
+            # Regular character
+            result += body[i]
+            i += 1
 
-        # Find final cursor position ($0)
-        final_position = len(result)
-        for ts in tab_stops:
-            if ts.index == 0:
-                final_position = ts.start
-                break
+        # Sort tab stops by index
+        tab_stops.sort(key=lambda ts: ts.index)
 
-        # Filter out $0 from active tab stops
-        tab_stops = [ts for ts in tab_stops if ts.index != 0]
+        # Set final position to end if $0 wasn't specified
+        if final_position is None:
+            final_position = len(result)
 
         return ExpandedSnippet(
             text=result,

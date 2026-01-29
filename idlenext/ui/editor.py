@@ -367,10 +367,11 @@ class CodeEditor(ttk.Frame):
                 self._completion_popup.hide()
                 return "break"
 
-        # Hide popups on certain keys
+        # Hide popups and cancel snippet on Escape
         if event.keysym in ('Escape',):
             self._completion_popup.hide()
             self._calltip_popup.hide()
+            self._cancel_snippet()
 
         return None
 
@@ -412,7 +413,12 @@ class CodeEditor(ttk.Frame):
             self._completion_popup.select_current()
             return "break"
 
-        # Check if there's a selection
+        # If we're in snippet mode, move to next tab stop
+        if self._snippet_tab_stops:
+            self._next_tab_stop()
+            return "break"
+
+        # Check if there's a selection (but not from snippet)
         try:
             sel_start = self.text.index("sel.first")
             sel_end = self.text.index("sel.last")
@@ -501,18 +507,48 @@ class CodeEditor(ttk.Frame):
     def _select_tab_stop(self, index: int) -> None:
         """Select the tab stop at the given index."""
         if not self._snippet_tab_stops or index >= len(self._snippet_tab_stops):
+            # Done with all tab stops, exit snippet mode
             self._snippet_tab_stops = []
+            self._snippet_tab_index = 0
             return
 
+        self._snippet_tab_index = index
         tab_stop = self._snippet_tab_stops[index]
         start_pos = f"{self._snippet_start_pos}+{tab_stop.start}c"
         end_pos = f"{self._snippet_start_pos}+{tab_stop.end}c"
 
-        self.text.mark_set("insert", start_pos)
+        # Clear any existing selection
+        self.text.tag_remove("sel", "1.0", "end")
+
         if tab_stop.placeholder:
-            self.text.tag_remove("sel", "1.0", "end")
+            # Select the placeholder text
             self.text.tag_add("sel", start_pos, end_pos)
+            self.text.mark_set("insert", end_pos)
+        else:
+            # Just position cursor
+            self.text.mark_set("insert", start_pos)
+
         self.text.see("insert")
+
+    def _next_tab_stop(self) -> None:
+        """Move to the next tab stop in the snippet."""
+        if not self._snippet_tab_stops:
+            return
+
+        # Move to next tab stop
+        next_index = self._snippet_tab_index + 1
+
+        if next_index >= len(self._snippet_tab_stops):
+            # Done with snippet, clear state
+            self._snippet_tab_stops = []
+            self._snippet_tab_index = 0
+        else:
+            self._select_tab_stop(next_index)
+
+    def _cancel_snippet(self) -> None:
+        """Cancel the current snippet editing session."""
+        self._snippet_tab_stops = []
+        self._snippet_tab_index = 0
 
     def _on_backspace(self, event) -> None:
         """Handle backspace for smart dedent."""
