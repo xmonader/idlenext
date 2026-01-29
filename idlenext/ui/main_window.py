@@ -3,22 +3,26 @@
 import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
+from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer, Diagnostic
+from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import CodeEditor
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.status_bar import StatusBar
 from idlenext.ui.debug_panel import DebugPanel
+from idlenext.ui.minimap import Minimap
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
-    FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog
+    FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
+    SearchInFilesDialog, CommandPalette, Command
 )
 
 
@@ -35,12 +39,17 @@ class MainWindow(ttk.Frame):
         self._editors: Dict[str, CodeEditor] = {}  # tab_id -> editor
         self._find_dialog: Optional[FindReplaceDialog] = None
         self._regex_dialog: Optional[RegexTesterDialog] = None
+        self._search_in_files_dialog: Optional[SearchInFilesDialog] = None
         self._symbol_extractor = SymbolExtractor()
+        self._zen_mode = False
+        self._zen_mode_state = {}  # Store state before entering zen mode
 
         # Initialize services
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
         self.debugger = IdleNextDebugger(self.breakpoint_manager)
         self.debugger.set_event_callback(self._on_debug_event)
+        self.diagnostic_analyzer = DiagnosticAnalyzer()
+        self.snippet_manager = SnippetManager()
 
         # Create UI
         self._create_menu()
@@ -97,6 +106,7 @@ class MainWindow(ttk.Frame):
         edit_menu.add_separator()
         edit_menu.add_command(label="Find...", command=self._show_find, accelerator="Ctrl+F")
         edit_menu.add_command(label="Replace...", command=self._show_replace, accelerator="Ctrl+H")
+        edit_menu.add_command(label="Find in Files...", command=self._show_search_in_files, accelerator="Ctrl+Shift+F")
         edit_menu.add_command(label="Go to Line...", command=self._show_goto, accelerator="Ctrl+G")
         edit_menu.add_command(label="Go to Symbol...", command=self._show_symbol_search, accelerator="Ctrl+Shift+O")
         edit_menu.add_separator()
@@ -135,6 +145,12 @@ class MainWindow(ttk.Frame):
         self._debug_var = tk.BooleanVar(value=False)
         view_menu.add_checkbutton(label="Show Debug Panel", variable=self._debug_var,
                                    command=self._toggle_debug)
+        self._minimap_var = tk.BooleanVar(value=False)
+        view_menu.add_checkbutton(label="Show Minimap", variable=self._minimap_var,
+                                   command=self._toggle_minimap)
+        view_menu.add_separator()
+        view_menu.add_command(label="Zen Mode", command=self._toggle_zen_mode, accelerator="F11")
+        view_menu.add_command(label="Command Palette...", command=self._show_command_palette, accelerator="Ctrl+Shift+P")
         view_menu.add_separator()
         view_menu.add_command(label="Preferences...", command=self._show_preferences)
 
@@ -255,17 +271,22 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Control-g>", lambda e: self._show_goto())
         self.parent.bind("<Control-Shift-O>", lambda e: self._show_symbol_search())
         self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
+        self.parent.bind("<Control-Shift-F>", lambda e: self._show_search_in_files())
+        self.parent.bind("<Control-Shift-P>", lambda e: self._show_command_palette())
 
         # Navigation
         self.parent.bind("<F12>", lambda e: self._goto_definition())
         self.parent.bind("<Shift-F12>", lambda e: self._find_references())
+
+        # View
+        self.parent.bind("<F11>", lambda e: self._toggle_zen_mode())
+        self.parent.bind("<Escape>", lambda e: self._exit_zen_mode_if_active())
 
         # Run/Debug
         self.parent.bind("<F5>", lambda e: self._run_or_debug())
         self.parent.bind("<Shift-F5>", lambda e: self._stop_debug())
         self.parent.bind("<F9>", lambda e: self._toggle_breakpoint())
         self.parent.bind("<F10>", lambda e: self._debug_step_over())
-        self.parent.bind("<F11>", lambda e: self._debug_step())
         self.parent.bind("<Shift-F11>", lambda e: self._debug_step_out())
 
     def _apply_theme(self) -> None:
@@ -958,3 +979,195 @@ class MainWindow(ttk.Frame):
     def open_file(self, filepath: str) -> None:
         """Public method to open a file."""
         self._open_file(filepath)
+
+    # Search in Files
+
+    def _show_search_in_files(self) -> None:
+        """Show search in files dialog."""
+        if self._search_in_files_dialog and self._search_in_files_dialog.winfo_exists():
+            self._search_in_files_dialog.lift()
+            return
+
+        self._search_in_files_dialog = SearchInFilesDialog(
+            self.parent,
+            project_path=self._project_path,
+            on_result_select=self._on_search_result_select
+        )
+
+    def _on_search_result_select(self, filepath: str, line: int, column: int) -> None:
+        """Handle search result selection."""
+        self._open_file(filepath)
+        editor = self._get_current_editor()
+        if editor:
+            editor.goto_line(line)
+            editor.set_cursor_position(line, column)
+
+    # Command Palette
+
+    def _show_command_palette(self) -> None:
+        """Show command palette."""
+        commands = self._get_all_commands()
+        CommandPalette(self.parent, commands)
+
+    def _get_all_commands(self) -> List[Command]:
+        """Get all available commands for the palette."""
+        return [
+            # File commands
+            Command("New File", "Create a new file", "Ctrl+N", self._new_file, "File"),
+            Command("Open File", "Open a file", "Ctrl+O", self._open_file, "File"),
+            Command("Open Folder", "Open a folder as project", "", self._open_folder, "File"),
+            Command("Save", "Save current file", "Ctrl+S", self._save_file, "File"),
+            Command("Save As", "Save file with new name", "Ctrl+Shift+S", self._save_file_as, "File"),
+            Command("Save All", "Save all open files", "", self._save_all, "File"),
+            Command("Close Tab", "Close current tab", "Ctrl+W", self._close_tab, "File"),
+
+            # Edit commands
+            Command("Undo", "Undo last change", "Ctrl+Z", self._undo, "Edit"),
+            Command("Redo", "Redo last undone change", "Ctrl+Y", self._redo, "Edit"),
+            Command("Cut", "Cut selection", "Ctrl+X", self._cut, "Edit"),
+            Command("Copy", "Copy selection", "Ctrl+C", self._copy, "Edit"),
+            Command("Paste", "Paste from clipboard", "Ctrl+V", self._paste, "Edit"),
+            Command("Select All", "Select all text", "Ctrl+A", self._select_all, "Edit"),
+            Command("Find", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
+            Command("Replace", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
+            Command("Find in Files", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),
+            Command("Go to Line", "Jump to a line number", "Ctrl+G", self._show_goto, "Edit"),
+            Command("Go to Symbol", "Jump to a symbol", "Ctrl+Shift+O", self._show_symbol_search, "Edit"),
+            Command("Go to Definition", "Jump to symbol definition", "F12", self._goto_definition, "Edit"),
+            Command("Find References", "Find all references", "Shift+F12", self._find_references, "Edit"),
+
+            # View commands
+            Command("Toggle Sidebar", "Show/hide file sidebar", "", self._toggle_sidebar, "View"),
+            Command("Toggle Outline", "Show/hide symbol outline", "", self._toggle_outline, "View"),
+            Command("Toggle Shell", "Show/hide Python shell", "", self._toggle_shell, "View"),
+            Command("Toggle Debug Panel", "Show/hide debug panel", "", self._toggle_debug, "View"),
+            Command("Toggle Minimap", "Show/hide code minimap", "", self._toggle_minimap, "View"),
+            Command("Zen Mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
+            Command("Preferences", "Open preferences dialog", "", self._show_preferences, "View"),
+
+            # Theme commands
+            Command("Theme: Light", "Switch to light theme", "", lambda: self._set_theme("light"), "Theme"),
+            Command("Theme: Dark", "Switch to dark theme", "", lambda: self._set_theme("dark"), "Theme"),
+            Command("Theme: Monokai", "Switch to Monokai theme", "", lambda: self._set_theme("monokai"), "Theme"),
+            Command("Theme: Solarized Light", "Switch to Solarized Light", "", lambda: self._set_theme("solarized_light"), "Theme"),
+            Command("Theme: Solarized Dark", "Switch to Solarized Dark", "", lambda: self._set_theme("solarized_dark"), "Theme"),
+
+            # Run commands
+            Command("Run File", "Run current file", "F5", self._run_file, "Run"),
+            Command("Run Selection", "Run selected code", "", self._run_selection, "Run"),
+            Command("Clear Shell", "Clear the shell output", "", self._clear_shell, "Run"),
+            Command("Reset Shell", "Reset the Python shell", "", self._reset_shell, "Run"),
+
+            # Debug commands
+            Command("Start Debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
+            Command("Stop Debugging", "Stop debugging", "Shift+F5", self._stop_debug, "Debug"),
+            Command("Step Into", "Step into function", "F11", self._debug_step, "Debug"),
+            Command("Step Over", "Step over current line", "F10", self._debug_step_over, "Debug"),
+            Command("Step Out", "Step out of function", "Shift+F11", self._debug_step_out, "Debug"),
+            Command("Toggle Breakpoint", "Toggle breakpoint on current line", "F9", self._toggle_breakpoint, "Debug"),
+            Command("Clear Breakpoints", "Remove all breakpoints", "", self._clear_breakpoints, "Debug"),
+
+            # Tools
+            Command("Regex Tester", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
+
+            # Help
+            Command("About", "About IdleNext", "", self._show_about, "Help"),
+        ]
+
+    # Zen Mode
+
+    def _toggle_zen_mode(self) -> None:
+        """Toggle zen (distraction-free) mode."""
+        if self._zen_mode:
+            self._exit_zen_mode()
+        else:
+            self._enter_zen_mode()
+
+    def _enter_zen_mode(self) -> None:
+        """Enter zen mode - hide everything except the editor."""
+        if self._zen_mode:
+            return
+
+        # Save current state
+        self._zen_mode_state = {
+            'sidebar': self._sidebar_var.get(),
+            'outline': self._outline_var.get(),
+            'shell': self._shell_var.get(),
+            'debug': self._debug_var.get(),
+            'minimap': self._minimap_var.get(),
+            'geometry': self.parent.geometry(),
+        }
+
+        # Hide all panels
+        if self._sidebar_var.get():
+            self._sidebar_var.set(False)
+            self._toggle_sidebar()
+        if self._outline_var.get():
+            self._outline_var.set(False)
+            self._toggle_outline()
+        if self._shell_var.get():
+            self._shell_var.set(False)
+            self._toggle_shell()
+        if self._debug_var.get():
+            self._debug_var.set(False)
+            self._toggle_debug()
+
+        # Hide menu bar
+        self.parent.config(menu="")
+
+        # Hide status bar
+        self.status_bar.pack_forget()
+
+        # Go fullscreen
+        self.parent.attributes("-fullscreen", True)
+
+        self._zen_mode = True
+
+    def _exit_zen_mode(self) -> None:
+        """Exit zen mode - restore previous state."""
+        if not self._zen_mode:
+            return
+
+        # Exit fullscreen
+        self.parent.attributes("-fullscreen", False)
+
+        # Restore menu bar
+        self.parent.config(menu=self.menubar)
+
+        # Restore status bar
+        self.status_bar.pack(side="bottom", fill="x")
+
+        # Restore panel states
+        if self._zen_mode_state.get('sidebar'):
+            self._sidebar_var.set(True)
+            self._toggle_sidebar()
+        if self._zen_mode_state.get('outline'):
+            self._outline_var.set(True)
+            self._toggle_outline()
+        if self._zen_mode_state.get('shell'):
+            self._shell_var.set(True)
+            self._toggle_shell()
+        if self._zen_mode_state.get('debug'):
+            self._debug_var.set(True)
+            self._toggle_debug()
+
+        # Restore geometry
+        if 'geometry' in self._zen_mode_state:
+            self.parent.geometry(self._zen_mode_state['geometry'])
+
+        self._zen_mode = False
+
+    def _exit_zen_mode_if_active(self) -> None:
+        """Exit zen mode if currently active (for Escape key)."""
+        if self._zen_mode:
+            self._exit_zen_mode()
+
+    # Minimap
+
+    def _toggle_minimap(self) -> None:
+        """Toggle minimap visibility."""
+        # Minimap is per-editor, so we need to handle it differently
+        # For now, just store the preference
+        show = self._minimap_var.get()
+        self.settings.set("show_minimap", show)
+        # TODO: Implement minimap in editor widget
