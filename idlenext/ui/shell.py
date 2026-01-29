@@ -363,25 +363,115 @@ class PythonShell(ttk.Frame):
         Args:
             filepath: Path to the Python file
         """
-        self._write(f"Running {filepath}...\n", "stdout")
+        self._write(f">>> # Running {filepath}...\n", "prompt")
 
         try:
             with open(filepath, 'r', encoding='utf-8') as f:
-                code = f.read()
+                source = f.read()
 
             # Set up __file__ and __name__
+            old_file = self._globals.get('__file__')
             self._globals['__file__'] = filepath
+            self._globals['__name__'] = '__main__'
 
-            self._execute(code)
+            self._running_code = True
+
+            # Redirect stdout/stderr
+            old_stdout = sys.stdout
+            old_stderr = sys.stderr
+
+            stdout_buffer = io.StringIO()
+            stderr_buffer = io.StringIO()
+
+            sys.stdout = stdout_buffer
+            sys.stderr = stderr_buffer
+
+            try:
+                # Compile as exec for full file
+                compiled = compile(source, filepath, "exec")
+                exec(compiled, self._globals, self._locals)
+            except SystemExit as e:
+                self._write(f"SystemExit({e.code})\n", "stderr")
+            except Exception:
+                traceback.print_exc(file=stderr_buffer)
+
+            finally:
+                sys.stdout = old_stdout
+                sys.stderr = old_stderr
+                self._running_code = False
+                # Restore __file__
+                if old_file:
+                    self._globals['__file__'] = old_file
+
+            # Display output
+            stdout_text = stdout_buffer.getvalue()
+            stderr_text = stderr_buffer.getvalue()
+
+            if stdout_text:
+                self._write(stdout_text, "stdout")
+            if stderr_text:
+                self._write(stderr_text, "stderr")
+
+            self._show_prompt()
 
         except Exception as e:
             self._write(f"Error: {e}\n", "stderr")
             self._show_prompt()
 
-    def run_selection(self, code: str) -> None:
+    def run_selection(self, source: str) -> None:
         """Run selected code in the shell."""
-        self._write(">>> # Running selection...\n", "prompt")
-        self._execute(code)
+        if not source.strip():
+            return
+
+        # Show what we're running
+        lines = source.strip().split('\n')
+        self._write(f">>> # Running {len(lines)} line(s)...\n", "prompt")
+
+        self._running_code = True
+
+        # Redirect stdout/stderr
+        old_stdout = sys.stdout
+        old_stderr = sys.stderr
+
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+
+        sys.stdout = stdout_buffer
+        sys.stderr = stderr_buffer
+
+        try:
+            # Compile as exec (multi-statement) instead of single
+            try:
+                compiled = compile(source, "<selection>", "exec")
+            except (OverflowError, SyntaxError, ValueError) as e:
+                sys.stderr = old_stderr
+                self._write(f"{type(e).__name__}: {e}\n", "stderr")
+                self._show_prompt()
+                return
+
+            # Execute
+            try:
+                exec(compiled, self._globals, self._locals)
+            except SystemExit:
+                self._write("SystemExit raised. Shell continues.\n", "stderr")
+            except Exception:
+                traceback.print_exc(file=stderr_buffer)
+
+        finally:
+            sys.stdout = old_stdout
+            sys.stderr = old_stderr
+            self._running_code = False
+
+        # Display output
+        stdout_text = stdout_buffer.getvalue()
+        stderr_text = stderr_buffer.getvalue()
+
+        if stdout_text:
+            self._write(stdout_text, "stdout")
+        if stderr_text:
+            self._write(stderr_text, "stderr")
+
+        self._show_prompt()
 
     def reset(self) -> None:
         """Reset the interpreter state."""
