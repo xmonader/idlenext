@@ -1,0 +1,960 @@
+"""Main window for IdleNext."""
+
+import os
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from typing import Optional, Dict
+
+from idlenext.core.settings import Settings
+from idlenext.core.project import Project
+from idlenext.services.syntax.themes import get_theme, get_theme_names
+from idlenext.services.debugger.breakpoints import BreakpointManager
+from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
+from idlenext.ui.editor import CodeEditor
+from idlenext.ui.shell import PythonShell
+from idlenext.ui.filetree import FileTree
+from idlenext.ui.tab_manager import TabManager
+from idlenext.ui.status_bar import StatusBar
+from idlenext.ui.debug_panel import DebugPanel
+from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
+from idlenext.ui.dialogs import (
+    FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog
+)
+
+
+class MainWindow(ttk.Frame):
+    """Main application window."""
+
+    def __init__(self, parent: tk.Tk, settings: Settings):
+        super().__init__(parent)
+
+        self.parent = parent
+        self.settings = settings
+        self.project: Optional[Project] = None
+        self._project_path: Optional[str] = None  # For Jedi completion context
+        self._editors: Dict[str, CodeEditor] = {}  # tab_id -> editor
+        self._find_dialog: Optional[FindReplaceDialog] = None
+        self._regex_dialog: Optional[RegexTesterDialog] = None
+        self._symbol_extractor = SymbolExtractor()
+
+        # Initialize services
+        self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
+        self.debugger = IdleNextDebugger(self.breakpoint_manager)
+        self.debugger.set_event_callback(self._on_debug_event)
+
+        # Create UI
+        self._create_menu()
+        self._create_layout()
+        self._create_bindings()
+
+        # Apply initial theme
+        self._apply_theme()
+
+        # Pack self
+        self.pack(fill="both", expand=True)
+
+        # Create initial untitled tab
+        self._new_file()
+
+    def _create_menu(self) -> None:
+        """Create the menu bar."""
+        self.menubar = tk.Menu(self.parent)
+        self.parent.config(menu=self.menubar)
+
+        # File menu
+        file_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label="New", command=self._new_file, accelerator="Ctrl+N")
+        file_menu.add_command(label="Open...", command=self._open_file, accelerator="Ctrl+O")
+        file_menu.add_command(label="Open Folder...", command=self._open_folder)
+        file_menu.add_separator()
+        file_menu.add_command(label="Save", command=self._save_file, accelerator="Ctrl+S")
+        file_menu.add_command(label="Save As...", command=self._save_file_as, accelerator="Ctrl+Shift+S")
+        file_menu.add_command(label="Save All", command=self._save_all)
+        file_menu.add_separator()
+        file_menu.add_command(label="Close Tab", command=self._close_tab, accelerator="Ctrl+W")
+        file_menu.add_separator()
+
+        # Recent files submenu
+        self.recent_menu = tk.Menu(file_menu, tearoff=0)
+        file_menu.add_cascade(label="Recent Files", menu=self.recent_menu)
+        self._update_recent_menu()
+
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self._exit, accelerator="Ctrl+Q")
+
+        # Edit menu
+        edit_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Edit", menu=edit_menu)
+        edit_menu.add_command(label="Undo", command=self._undo, accelerator="Ctrl+Z")
+        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Y")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Cut", command=self._cut, accelerator="Ctrl+X")
+        edit_menu.add_command(label="Copy", command=self._copy, accelerator="Ctrl+C")
+        edit_menu.add_command(label="Paste", command=self._paste, accelerator="Ctrl+V")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Select All", command=self._select_all, accelerator="Ctrl+A")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Find...", command=self._show_find, accelerator="Ctrl+F")
+        edit_menu.add_command(label="Replace...", command=self._show_replace, accelerator="Ctrl+H")
+        edit_menu.add_command(label="Go to Line...", command=self._show_goto, accelerator="Ctrl+G")
+        edit_menu.add_command(label="Go to Symbol...", command=self._show_symbol_search, accelerator="Ctrl+Shift+O")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Go to Definition", command=self._goto_definition, accelerator="F12")
+        edit_menu.add_command(label="Find References", command=self._find_references, accelerator="Shift+F12")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Indent", command=self._indent, accelerator="Tab")
+        edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
+
+        # View menu
+        view_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="View", menu=view_menu)
+
+        # Theme submenu
+        theme_menu = tk.Menu(view_menu, tearoff=0)
+        view_menu.add_cascade(label="Theme", menu=theme_menu)
+        self._theme_var = tk.StringVar(value=self.settings.theme)
+        for theme_name in get_theme_names():
+            theme_menu.add_radiobutton(
+                label=theme_name.title(),
+                variable=self._theme_var,
+                value=theme_name,
+                command=lambda: self._set_theme(self._theme_var.get())
+            )
+
+        view_menu.add_separator()
+        self._sidebar_var = tk.BooleanVar(value=True)
+        view_menu.add_checkbutton(label="Show Sidebar", variable=self._sidebar_var,
+                                   command=self._toggle_sidebar)
+        self._outline_var = tk.BooleanVar(value=True)
+        view_menu.add_checkbutton(label="Show Outline", variable=self._outline_var,
+                                   command=self._toggle_outline)
+        self._shell_var = tk.BooleanVar(value=True)
+        view_menu.add_checkbutton(label="Show Shell", variable=self._shell_var,
+                                   command=self._toggle_shell)
+        self._debug_var = tk.BooleanVar(value=False)
+        view_menu.add_checkbutton(label="Show Debug Panel", variable=self._debug_var,
+                                   command=self._toggle_debug)
+        view_menu.add_separator()
+        view_menu.add_command(label="Preferences...", command=self._show_preferences)
+
+        # Tools menu
+        tools_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Tools", menu=tools_menu)
+        tools_menu.add_command(label="Regex Tester...", command=self._show_regex_tester, accelerator="Ctrl+Shift+R")
+
+        # Run menu
+        run_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Run", menu=run_menu)
+        run_menu.add_command(label="Run File", command=self._run_file, accelerator="F5")
+        run_menu.add_command(label="Run Selection", command=self._run_selection)
+        run_menu.add_separator()
+        run_menu.add_command(label="Clear Shell", command=self._clear_shell)
+        run_menu.add_command(label="Reset Shell", command=self._reset_shell)
+
+        # Debug menu
+        debug_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Debug", menu=debug_menu)
+        debug_menu.add_command(label="Start Debugging", command=self._start_debug, accelerator="F5")
+        debug_menu.add_command(label="Stop Debugging", command=self._stop_debug, accelerator="Shift+F5")
+        debug_menu.add_separator()
+        debug_menu.add_command(label="Step Into", command=self._debug_step, accelerator="F11")
+        debug_menu.add_command(label="Step Over", command=self._debug_step_over, accelerator="F10")
+        debug_menu.add_command(label="Step Out", command=self._debug_step_out, accelerator="Shift+F11")
+        debug_menu.add_command(label="Continue", command=self._debug_continue, accelerator="F5")
+        debug_menu.add_separator()
+        debug_menu.add_command(label="Toggle Breakpoint", command=self._toggle_breakpoint, accelerator="F9")
+        debug_menu.add_command(label="Clear All Breakpoints", command=self._clear_breakpoints)
+
+        # Help menu
+        help_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu.add_command(label="About IdleNext", command=self._show_about)
+
+    def _create_layout(self) -> None:
+        """Create the main window layout."""
+        # Main horizontal paned window (sidebar | main area | outline)
+        self.main_paned = ttk.PanedWindow(self, orient="horizontal")
+        self.main_paned.pack(fill="both", expand=True)
+
+        # Left sidebar (file tree + debug panel)
+        self.sidebar = ttk.Frame(self.main_paned)
+        self.main_paned.add(self.sidebar, weight=0)
+
+        # Sidebar notebook for file tree and debug panel
+        self.sidebar_notebook = ttk.Notebook(self.sidebar)
+        self.sidebar_notebook.pack(fill="both", expand=True)
+
+        # File tree tab
+        self.filetree_frame = ttk.Frame(self.sidebar_notebook)
+        self.sidebar_notebook.add(self.filetree_frame, text="Files")
+        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select)
+        self.filetree.pack(fill="both", expand=True)
+
+        # Debug panel tab (shown when debugging)
+        self.debug_panel = DebugPanel(self.sidebar_notebook)
+        self.debug_panel.set_callbacks(
+            on_step=self._debug_step,
+            on_step_over=self._debug_step_over,
+            on_step_out=self._debug_step_out,
+            on_continue=self._debug_continue,
+            on_stop=self._stop_debug,
+        )
+
+        # Center area - vertical paned window (editor | shell)
+        self.center_paned = ttk.PanedWindow(self.main_paned, orient="vertical")
+        self.main_paned.add(self.center_paned, weight=1)
+
+        # Editor area with tabs
+        self.editor_frame = ttk.Frame(self.center_paned)
+        self.center_paned.add(self.editor_frame, weight=3)
+
+        self.tab_manager = TabManager(
+            self.editor_frame,
+            on_tab_changed=self._on_tab_changed,
+            on_tab_close_request=self._on_tab_close_request
+        )
+        self.tab_manager.pack(fill="both", expand=True)
+
+        # Shell
+        self.shell_frame = ttk.Frame(self.center_paned)
+        self.center_paned.add(self.shell_frame, weight=1)
+
+        ttk.Label(self.shell_frame, text="Python Shell",
+                  font=("Sans", 9, "bold")).pack(anchor="w", padx=5, pady=2)
+        self.shell = PythonShell(self.shell_frame, settings=self.settings)
+        self.shell.pack(fill="both", expand=True)
+
+        # Right sidebar - Symbol browser (outline)
+        self.outline_frame = ttk.Frame(self.main_paned, width=200)
+        self.main_paned.add(self.outline_frame, weight=0)
+
+        self.symbol_browser = SymbolBrowser(
+            self.outline_frame,
+            on_symbol_select=self._on_symbol_select
+        )
+        self.symbol_browser.pack(fill="both", expand=True)
+
+        # Status bar
+        self.status_bar = StatusBar(self)
+        self.status_bar.pack(fill="x", side="bottom")
+
+    def _create_bindings(self) -> None:
+        """Create keyboard bindings."""
+        # File operations
+        self.parent.bind("<Control-n>", lambda e: self._new_file())
+        self.parent.bind("<Control-o>", lambda e: self._open_file())
+        self.parent.bind("<Control-s>", lambda e: self._save_file())
+        self.parent.bind("<Control-Shift-S>", lambda e: self._save_file_as())
+        self.parent.bind("<Control-w>", lambda e: self._close_tab())
+        self.parent.bind("<Control-q>", lambda e: self._exit())
+
+        # Edit operations
+        self.parent.bind("<Control-f>", lambda e: self._show_find())
+        self.parent.bind("<Control-h>", lambda e: self._show_replace())
+        self.parent.bind("<Control-g>", lambda e: self._show_goto())
+        self.parent.bind("<Control-Shift-O>", lambda e: self._show_symbol_search())
+        self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
+
+        # Navigation
+        self.parent.bind("<F12>", lambda e: self._goto_definition())
+        self.parent.bind("<Shift-F12>", lambda e: self._find_references())
+
+        # Run/Debug
+        self.parent.bind("<F5>", lambda e: self._run_or_debug())
+        self.parent.bind("<Shift-F5>", lambda e: self._stop_debug())
+        self.parent.bind("<F9>", lambda e: self._toggle_breakpoint())
+        self.parent.bind("<F10>", lambda e: self._debug_step_over())
+        self.parent.bind("<F11>", lambda e: self._debug_step())
+        self.parent.bind("<Shift-F11>", lambda e: self._debug_step_out())
+
+    def _apply_theme(self) -> None:
+        """Apply the current theme to all components."""
+        theme = get_theme(self.settings.theme)
+
+        # Apply to all editors
+        for editor in self._editors.values():
+            editor.set_theme(theme)
+
+        # Apply to shell
+        self.shell.set_theme(theme)
+
+    def _set_theme(self, theme_name: str) -> None:
+        """Set and apply a new theme."""
+        self.settings.theme = theme_name
+        self._apply_theme()
+
+    # File operations
+
+    def _new_file(self) -> None:
+        """Create a new untitled file."""
+        editor = CodeEditor(self.tab_manager, settings=self.settings)
+        tab_id = self.tab_manager.add_tab(editor)
+        self._editors[tab_id] = editor
+
+        # Set project path for code completion
+        if self._project_path:
+            editor._completer.set_project_path(self._project_path)
+
+        # Set up callbacks
+        editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
+        editor.set_cursor_callback(self._on_cursor_move)
+        editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+
+        editor.focus()
+
+    def _open_file(self, filepath: Optional[str] = None) -> None:
+        """Open a file."""
+        if filepath is None:
+            filepath = filedialog.askopenfilename(
+                filetypes=[
+                    ("Python files", "*.py *.pyw *.pyi"),
+                    ("All files", "*.*")
+                ]
+            )
+
+        if not filepath:
+            return
+
+        # Check if already open
+        if self.tab_manager.select_by_filepath(filepath):
+            return
+
+        try:
+            with open(filepath, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except Exception as e:
+            messagebox.showerror("Error", f"Could not open file:\n{e}")
+            return
+
+        # Create editor
+        editor = CodeEditor(self.tab_manager, settings=self.settings)
+        editor.filepath = filepath
+        editor.set_text(content)
+
+        tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
+        self._editors[tab_id] = editor
+
+        # Set project path for code completion (auto-detect from file if not set)
+        if self._project_path:
+            editor._completer.set_project_path(self._project_path)
+
+        # Set up callbacks
+        editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
+        editor.set_cursor_callback(self._on_cursor_move)
+        editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+
+        # Update breakpoints display
+        bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
+        editor.set_breakpoints(bp_lines)
+
+        # Add to recent files
+        self.settings.add_recent_file(filepath)
+        self._update_recent_menu()
+
+        # Update symbol browser
+        self._update_symbol_browser()
+
+        editor.focus()
+
+    def _open_folder(self) -> None:
+        """Open a folder as project."""
+        folder = filedialog.askdirectory()
+        if folder:
+            self.project = Project(folder)
+            self.filetree.set_root(folder)
+            self.settings.set("last_project", folder)
+            self._project_path = folder
+            # Update all editor completers with the project path
+            for editor in self._editors.values():
+                editor._completer.set_project_path(folder)
+
+    def _save_file(self) -> bool:
+        """Save the current file. Returns True if saved."""
+        tab_id = self.tab_manager.get_current_tab_id()
+        if not tab_id:
+            return False
+
+        editor = self._editors.get(tab_id)
+        if not editor:
+            return False
+
+        filepath = editor.filepath
+        if not filepath:
+            return self._save_file_as()
+
+        return self._do_save(tab_id, filepath)
+
+    def _save_file_as(self) -> bool:
+        """Save file with new name. Returns True if saved."""
+        tab_id = self.tab_manager.get_current_tab_id()
+        if not tab_id:
+            return False
+
+        editor = self._editors.get(tab_id)
+        if not editor:
+            return False
+
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".py",
+            filetypes=[
+                ("Python files", "*.py"),
+                ("All files", "*.*")
+            ]
+        )
+
+        if not filepath:
+            return False
+
+        return self._do_save(tab_id, filepath)
+
+    def _do_save(self, tab_id: str, filepath: str) -> bool:
+        """Perform the save operation."""
+        editor = self._editors.get(tab_id)
+        if not editor:
+            return False
+
+        try:
+            content = editor.get_text()
+            with open(filepath, 'w', encoding='utf-8') as f:
+                f.write(content)
+
+            editor.filepath = filepath
+            editor.modified = False
+            self.tab_manager.set_tab_filepath(tab_id, filepath)
+            self.tab_manager.set_modified(tab_id, False)
+
+            self.settings.add_recent_file(filepath)
+            self._update_recent_menu()
+
+            self.status_bar.set_message(f"Saved {filepath}", 3000)
+            return True
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Could not save file:\n{e}")
+            return False
+
+    def _save_all(self) -> None:
+        """Save all modified files."""
+        for tab_id in self.tab_manager.get_modified_tabs():
+            editor = self._editors.get(tab_id)
+            if editor and editor.filepath:
+                self._do_save(tab_id, editor.filepath)
+
+    def _close_tab(self) -> None:
+        """Close the current tab."""
+        tab_id = self.tab_manager.get_current_tab_id()
+        if tab_id:
+            self.tab_manager.remove_tab(tab_id)
+
+    def _on_tab_close_request(self, tab_id: str, filepath: Optional[str]) -> bool:
+        """Handle tab close request. Returns True if OK to close."""
+        if not self.tab_manager.is_modified(tab_id):
+            self._editors.pop(tab_id, None)
+            return True
+
+        filename = os.path.basename(filepath) if filepath else "Untitled"
+        result = messagebox.askyesnocancel(
+            "Save Changes?",
+            f"Do you want to save changes to {filename}?"
+        )
+
+        if result is None:  # Cancel
+            return False
+        elif result:  # Yes
+            if filepath:
+                if not self._do_save(tab_id, filepath):
+                    return False
+            else:
+                old_tab = self.tab_manager.get_current_tab_id()
+                self.tab_manager.select_tab(tab_id)
+                if not self._save_file_as():
+                    self.tab_manager.select_tab(old_tab)
+                    return False
+
+        self._editors.pop(tab_id, None)
+        return True
+
+    def _exit(self) -> None:
+        """Exit the application."""
+        # Check for unsaved changes
+        for tab_id in self.tab_manager.get_modified_tabs():
+            filepath = self.tab_manager.get_tab_filepath(tab_id)
+            if not self._on_tab_close_request(tab_id, filepath):
+                return  # User cancelled
+
+        # Save project state
+        if self.project:
+            self.project.save_metadata()
+
+        self.parent.destroy()
+
+    def _update_recent_menu(self) -> None:
+        """Update the recent files menu."""
+        self.recent_menu.delete(0, tk.END)
+        for filepath in self.settings.get_recent_files():
+            if os.path.exists(filepath):
+                self.recent_menu.add_command(
+                    label=filepath,
+                    command=lambda p=filepath: self._open_file(p)
+                )
+
+    # Edit operations
+
+    def _undo(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.undo()
+
+    def _redo(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.redo()
+
+    def _cut(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.cut()
+
+    def _copy(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.copy()
+
+    def _paste(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.paste()
+
+    def _select_all(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.select_all()
+
+    def _indent(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor._indent_selection()
+
+    def _dedent(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.dedent_selection()
+
+    def _show_find(self) -> None:
+        """Show find dialog."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        if self._find_dialog and self._find_dialog.winfo_exists():
+            self._find_dialog.lift()
+            return
+
+        self._find_dialog = FindReplaceDialog(
+            self.parent,
+            on_find=self._do_find,
+            on_replace=self._do_replace,
+            on_replace_all=self._do_replace_all
+        )
+
+        # Pre-fill with selection if any
+        sel = editor.get_selection()
+        if sel:
+            text = editor.text.get(sel[0], sel[1])
+            if '\n' not in text:
+                self._find_dialog.set_find_text(text)
+
+    def _show_replace(self) -> None:
+        """Show find/replace dialog."""
+        self._show_find()
+
+    def _do_find(self, pattern: str, case_sensitive: bool, regex: bool) -> Optional[str]:
+        """Perform find operation."""
+        editor = self._get_current_editor()
+        if not editor:
+            return None
+
+        # Start from current position
+        start = editor.text.index("insert+1c")
+        pos = editor.find_text(pattern, case_sensitive, regex, start)
+
+        if pos:
+            # Select the found text
+            end = f"{pos}+{len(pattern)}c"
+            editor.text.tag_remove("sel", "1.0", "end")
+            editor.text.tag_add("sel", pos, end)
+            editor.text.mark_set("insert", end)
+            editor.text.see(pos)
+            return pos
+
+        return None
+
+    def _do_replace(self, old: str, new: str, case_sensitive: bool) -> int:
+        """Replace next occurrence."""
+        editor = self._get_current_editor()
+        if not editor:
+            return 0
+
+        # First find
+        if self._do_find(old, case_sensitive, False):
+            # Then replace selection
+            editor.text.delete("sel.first", "sel.last")
+            editor.text.insert("insert", new)
+            return 1
+        return 0
+
+    def _do_replace_all(self, old: str, new: str, case_sensitive: bool) -> int:
+        """Replace all occurrences."""
+        editor = self._get_current_editor()
+        if not editor:
+            return 0
+        return editor.replace_text(old, new, all_occurrences=True)
+
+    def _show_goto(self) -> None:
+        """Show go to line dialog."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        current_line, _ = editor.get_cursor_position()
+        max_line = int(editor.text.index("end-1c").split('.')[0])
+
+        GotoLineDialog(
+            self.parent,
+            current_line=current_line,
+            max_line=max_line,
+            on_goto=editor.goto_line
+        )
+
+    def _show_symbol_search(self) -> None:
+        """Show symbol search dialog."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        source = editor.get_text()
+        symbols = self._symbol_extractor.extract(source)
+
+        def on_select(symbol):
+            editor.goto_line(symbol.line)
+            editor.focus()
+
+        SymbolSearchDialog(self.parent, symbols, on_select=on_select)
+
+    def _goto_definition(self) -> None:
+        """Go to definition of symbol under cursor."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        source = editor.get_text()
+        line, col = editor.get_cursor_position()
+
+        # Use completer to find definition
+        definition = editor._completer.get_definition(source, line, col - 1, editor.filepath)
+
+        if definition:
+            filepath, def_line, def_col = definition
+            if filepath == editor.filepath or (editor.filepath and
+                                                os.path.abspath(filepath) == os.path.abspath(editor.filepath)):
+                # Same file
+                editor.goto_line(def_line)
+            else:
+                # Different file
+                self._open_file(filepath)
+                new_editor = self._get_current_editor()
+                if new_editor:
+                    new_editor.goto_line(def_line)
+        else:
+            self.status_bar.set_message("Definition not found", 3000)
+
+    def _find_references(self) -> None:
+        """Find all references to symbol under cursor."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        source = editor.get_text()
+        line, col = editor.get_cursor_position()
+
+        references = editor._completer.get_references(source, line, col - 1, editor.filepath)
+
+        if references:
+            # Show in a simple dialog for now
+            ref_list = "\n".join(f"{os.path.basename(f)}:{l}" for f, l, c in references)
+            messagebox.showinfo("References", f"Found {len(references)} reference(s):\n\n{ref_list}")
+        else:
+            self.status_bar.set_message("No references found", 3000)
+
+    # Tools
+
+    def _show_regex_tester(self) -> None:
+        """Show regex tester dialog."""
+        if self._regex_dialog and self._regex_dialog.winfo_exists():
+            self._regex_dialog.lift()
+            return
+
+        theme = get_theme(self.settings.theme)
+        self._regex_dialog = RegexTesterDialog(self.parent, theme=theme)
+
+        # Pre-fill with selection if any
+        editor = self._get_current_editor()
+        if editor:
+            sel = editor.get_selection()
+            if sel:
+                text = editor.text.get(sel[0], sel[1])
+                self._regex_dialog.set_pattern(text)
+
+    # View operations
+
+    def _toggle_sidebar(self) -> None:
+        """Toggle sidebar visibility."""
+        if self._sidebar_var.get():
+            self.main_paned.insert(0, self.sidebar, weight=0)
+        else:
+            self.main_paned.forget(self.sidebar)
+
+    def _toggle_outline(self) -> None:
+        """Toggle outline panel visibility."""
+        if self._outline_var.get():
+            self.main_paned.add(self.outline_frame, weight=0)
+        else:
+            self.main_paned.forget(self.outline_frame)
+
+    def _toggle_shell(self) -> None:
+        """Toggle shell visibility."""
+        if self._shell_var.get():
+            self.center_paned.add(self.shell_frame, weight=1)
+        else:
+            self.center_paned.forget(self.shell_frame)
+
+    def _toggle_debug(self) -> None:
+        """Toggle debug panel visibility."""
+        if self._debug_var.get():
+            self.sidebar_notebook.add(self.debug_panel, text="Debug")
+            self.sidebar_notebook.select(self.debug_panel)
+        else:
+            try:
+                self.sidebar_notebook.forget(self.debug_panel)
+            except tk.TclError:
+                pass
+
+    def _show_preferences(self) -> None:
+        """Show preferences dialog."""
+        PreferencesDialog(self.parent, self.settings, on_apply=self._apply_theme)
+
+    def _show_about(self) -> None:
+        """Show about dialog."""
+        AboutDialog(self.parent)
+
+    # Symbol browser
+
+    def _update_symbol_browser(self) -> None:
+        """Update the symbol browser with current editor content."""
+        editor = self._get_current_editor()
+        if editor:
+            source = editor.get_text()
+            self.symbol_browser.update_symbols(source)
+
+    def _on_symbol_select(self, line: int, column: int) -> None:
+        """Handle symbol selection from outline."""
+        editor = self._get_current_editor()
+        if editor:
+            editor.set_cursor_position(line, column)
+            editor.focus()
+
+    # Run operations
+
+    def _run_file(self) -> None:
+        """Run the current file in the shell."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        # Save first if modified
+        if editor.modified:
+            if not self._save_file():
+                return
+
+        if editor.filepath:
+            self.shell.run_file(editor.filepath)
+            self.shell.focus()
+
+    def _run_selection(self) -> None:
+        """Run selected code in the shell."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        sel = editor.get_selection()
+        if sel:
+            code = editor.text.get(sel[0], sel[1])
+            self.shell.run_selection(code)
+            self.shell.focus()
+
+    def _run_or_debug(self) -> None:
+        """Run or continue debugging."""
+        if self.debugger.is_running:
+            self._debug_continue()
+        elif self._debug_var.get():
+            self._start_debug()
+        else:
+            self._run_file()
+
+    def _clear_shell(self) -> None:
+        """Clear the shell."""
+        self.shell.clear()
+
+    def _reset_shell(self) -> None:
+        """Reset the shell interpreter."""
+        self.shell.reset()
+
+    # Debug operations
+
+    def _start_debug(self) -> None:
+        """Start debugging the current file."""
+        editor = self._get_current_editor()
+        if not editor:
+            return
+
+        # Save first
+        if editor.modified:
+            if not self._save_file():
+                return
+
+        if not editor.filepath:
+            messagebox.showwarning("Debug", "Please save the file first.")
+            return
+
+        # Show debug panel
+        self._debug_var.set(True)
+        self._toggle_debug()
+
+        # Start debugger
+        self.debug_panel.on_debug_start()
+        self.debugger.start_file(editor.filepath)
+
+    def _stop_debug(self) -> None:
+        """Stop debugging."""
+        self.debugger.stop()
+        self._clear_debug_display()
+
+    def _debug_step(self) -> None:
+        """Step into."""
+        if self.debugger.is_running:
+            self.debugger.step()
+
+    def _debug_step_over(self) -> None:
+        """Step over."""
+        if self.debugger.is_running:
+            self.debugger.step_over()
+
+    def _debug_step_out(self) -> None:
+        """Step out."""
+        if self.debugger.is_running:
+            self.debugger.step_out()
+
+    def _debug_continue(self) -> None:
+        """Continue execution."""
+        if self.debugger.is_running:
+            self.debugger.continue_execution()
+
+    def _toggle_breakpoint(self) -> None:
+        """Toggle breakpoint at current line."""
+        editor = self._get_current_editor()
+        if not editor or not editor.filepath:
+            return
+
+        line, _ = editor.get_cursor_position()
+        self.breakpoint_manager.toggle(editor.filepath, line)
+
+    def _clear_breakpoints(self) -> None:
+        """Clear all breakpoints."""
+        self.breakpoint_manager.clear()
+
+    def _on_breakpoint_toggle(self, tab_id: str, line: int) -> None:
+        """Handle breakpoint toggle from editor margin."""
+        editor = self._editors.get(tab_id)
+        if editor and editor.filepath:
+            self.breakpoint_manager.toggle(editor.filepath, line)
+
+    def _on_breakpoints_changed(self) -> None:
+        """Update UI when breakpoints change."""
+        # Update all editors
+        for tab_id, editor in self._editors.items():
+            if editor.filepath:
+                bp_lines = self.breakpoint_manager.get_lines_for_file(editor.filepath)
+                editor.set_breakpoints(bp_lines)
+
+        # Update debug panel
+        bp_dict = {}
+        for filepath, bps in self.breakpoint_manager.get_all().items():
+            bp_dict[filepath] = list(bps.keys())
+        self.debug_panel.update_breakpoints(bp_dict)
+
+    def _on_debug_event(self, event: DebugEvent) -> None:
+        """Handle debug event from debugger."""
+        # Schedule on main thread
+        self.parent.after(0, lambda: self._handle_debug_event(event))
+
+    def _handle_debug_event(self, event: DebugEvent) -> None:
+        """Handle debug event on main thread."""
+        self.debug_panel.on_debug_event(event)
+
+        if event.type == 'line':
+            # Open file and show line
+            self._open_file(event.filename)
+            editor = self._get_current_editor()
+            if editor:
+                editor.goto_line(event.lineno)
+                editor.set_current_debug_line(event.lineno)
+
+        elif event.type in ('finished', 'stopped'):
+            self._clear_debug_display()
+
+    def _clear_debug_display(self) -> None:
+        """Clear debug indicators from editors."""
+        for editor in self._editors.values():
+            editor.set_current_debug_line(None)
+
+    # Callbacks
+
+    def _on_file_select(self, filepath: str) -> None:
+        """Handle file selection from file tree."""
+        self._open_file(filepath)
+
+    def _on_tab_changed(self, tab_id: str) -> None:
+        """Handle tab change."""
+        editor = self._editors.get(tab_id)
+        if editor:
+            line, col = editor.get_cursor_position()
+            self.status_bar.set_position(line, col)
+            self.status_bar.set_modified(editor.modified)
+            # Update symbol browser
+            self._update_symbol_browser()
+
+    def _on_editor_modified(self, tab_id: str, modified: bool) -> None:
+        """Handle editor modification state change."""
+        self.tab_manager.set_modified(tab_id, modified)
+        if tab_id == self.tab_manager.get_current_tab_id():
+            self.status_bar.set_modified(modified)
+            # Schedule symbol browser update
+            self.after(500, self._update_symbol_browser)
+
+    def _on_cursor_move(self, line: int, col: int) -> None:
+        """Handle cursor position change."""
+        self.status_bar.set_position(line, col)
+
+    # Helpers
+
+    def _get_current_editor(self) -> Optional[CodeEditor]:
+        """Get the current editor."""
+        tab_id = self.tab_manager.get_current_tab_id()
+        if tab_id:
+            return self._editors.get(tab_id)
+        return None
+
+    def open_file(self, filepath: str) -> None:
+        """Public method to open a file."""
+        self._open_file(filepath)

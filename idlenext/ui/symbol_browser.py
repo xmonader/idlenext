@@ -1,0 +1,584 @@
+"""Symbol browser for navigating code structure."""
+
+import ast
+import tkinter as tk
+from tkinter import ttk
+from typing import Optional, Callable, List, Dict, Any
+from dataclasses import dataclass
+
+
+@dataclass
+class Symbol:
+    """Represents a code symbol (class, function, etc.)."""
+    name: str
+    type: str  # 'class', 'function', 'method', 'variable', 'import'
+    line: int
+    end_line: int
+    column: int
+    parent: Optional[str] = None
+    signature: str = ""
+    docstring: str = ""
+    children: List["Symbol"] = None
+
+    def __post_init__(self):
+        if self.children is None:
+            self.children = []
+
+    @property
+    def icon(self) -> str:
+        """Get icon for symbol type."""
+        icons = {
+            'class': 'C',
+            'function': 'f',
+            'method': 'm',
+            'variable': 'v',
+            'constant': 'K',
+            'import': 'I',
+            'module': 'M',
+        }
+        return icons.get(self.type, '?')
+
+
+class SymbolExtractor(ast.NodeVisitor):
+    """Extract symbols from Python source code using AST."""
+
+    def __init__(self):
+        self.symbols: List[Symbol] = []
+        self._current_class: Optional[str] = None
+        self._source_lines: List[str] = []
+
+    def extract(self, source: str) -> List[Symbol]:
+        """Extract symbols from source code.
+
+        Args:
+            source: Python source code
+
+        Returns:
+            List of Symbol objects
+        """
+        self.symbols = []
+        self._current_class = None
+        self._source_lines = source.split('\n')
+
+        try:
+            tree = ast.parse(source)
+            self.visit(tree)
+        except SyntaxError:
+            # Return partial results on syntax error
+            pass
+
+        return self.symbols
+
+    def _get_docstring(self, node) -> str:
+        """Extract docstring from a node."""
+        try:
+            return ast.get_docstring(node) or ""
+        except Exception:
+            return ""
+
+    def _get_signature(self, node: ast.FunctionDef) -> str:
+        """Get function signature."""
+        args = []
+
+        # Regular args
+        for arg in node.args.args:
+            arg_str = arg.arg
+            if arg.annotation:
+                arg_str += f": {ast.unparse(arg.annotation)}"
+            args.append(arg_str)
+
+        # *args
+        if node.args.vararg:
+            args.append(f"*{node.args.vararg.arg}")
+
+        # **kwargs
+        if node.args.kwarg:
+            args.append(f"**{node.args.kwarg.arg}")
+
+        sig = f"({', '.join(args)})"
+
+        # Return type
+        if node.returns:
+            sig += f" -> {ast.unparse(node.returns)}"
+
+        return sig
+
+    def _get_end_line(self, node) -> int:
+        """Get end line of a node."""
+        if hasattr(node, 'end_lineno') and node.end_lineno:
+            return node.end_lineno
+        return node.lineno
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        """Visit class definition."""
+        bases = [ast.unparse(b) for b in node.bases]
+        signature = f"({', '.join(bases)})" if bases else ""
+
+        symbol = Symbol(
+            name=node.name,
+            type='class',
+            line=node.lineno,
+            end_line=self._get_end_line(node),
+            column=node.col_offset,
+            signature=signature,
+            docstring=self._get_docstring(node),
+        )
+
+        # Visit children (methods)
+        old_class = self._current_class
+        self._current_class = node.name
+
+        for child in node.body:
+            if isinstance(child, ast.FunctionDef):
+                method = Symbol(
+                    name=child.name,
+                    type='method',
+                    line=child.lineno,
+                    end_line=self._get_end_line(child),
+                    column=child.col_offset,
+                    parent=node.name,
+                    signature=self._get_signature(child),
+                    docstring=self._get_docstring(child),
+                )
+                symbol.children.append(method)
+            elif isinstance(child, ast.Assign):
+                # Class variable
+                for target in child.targets:
+                    if isinstance(target, ast.Name):
+                        var = Symbol(
+                            name=target.id,
+                            type='variable',
+                            line=child.lineno,
+                            end_line=self._get_end_line(child),
+                            column=child.col_offset,
+                            parent=node.name,
+                        )
+                        symbol.children.append(var)
+
+        self._current_class = old_class
+        self.symbols.append(symbol)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        """Visit function definition."""
+        # Skip if inside a class (handled by visit_ClassDef)
+        if self._current_class:
+            return
+
+        symbol = Symbol(
+            name=node.name,
+            type='function',
+            line=node.lineno,
+            end_line=self._get_end_line(node),
+            column=node.col_offset,
+            signature=self._get_signature(node),
+            docstring=self._get_docstring(node),
+        )
+        self.symbols.append(symbol)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Import(self, node: ast.Import) -> None:
+        """Visit import statement."""
+        for alias in node.names:
+            name = alias.asname or alias.name
+            symbol = Symbol(
+                name=name,
+                type='import',
+                line=node.lineno,
+                end_line=node.lineno,
+                column=node.col_offset,
+            )
+            self.symbols.append(symbol)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """Visit from...import statement."""
+        module = node.module or ""
+        for alias in node.names:
+            name = alias.asname or alias.name
+            symbol = Symbol(
+                name=f"{name} (from {module})" if module else name,
+                type='import',
+                line=node.lineno,
+                end_line=node.lineno,
+                column=node.col_offset,
+            )
+            self.symbols.append(symbol)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        """Visit assignment (module-level variables)."""
+        if self._current_class:
+            return
+
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                # Check if it's a constant (ALL_CAPS)
+                is_constant = target.id.isupper()
+                symbol = Symbol(
+                    name=target.id,
+                    type='constant' if is_constant else 'variable',
+                    line=node.lineno,
+                    end_line=self._get_end_line(node),
+                    column=node.col_offset,
+                )
+                self.symbols.append(symbol)
+
+
+class SymbolBrowser(ttk.Frame):
+    """Widget for browsing code symbols (outline view)."""
+
+    def __init__(self, parent, on_symbol_select: Optional[Callable[[int, int], None]] = None,
+                 **kwargs):
+        """Initialize the symbol browser.
+
+        Args:
+            parent: Parent widget
+            on_symbol_select: Callback (line, column) when symbol is selected
+        """
+        super().__init__(parent, **kwargs)
+
+        self._on_symbol_select = on_symbol_select
+        self._symbols: List[Symbol] = []
+        self._extractor = SymbolExtractor()
+        self._node_to_symbol: Dict[str, Symbol] = {}  # node_id -> Symbol
+
+        self._create_widgets()
+        self._bind_events()
+
+    def _create_widgets(self) -> None:
+        """Create browser widgets."""
+        # Header
+        header_frame = ttk.Frame(self)
+        header_frame.pack(fill="x", padx=5, pady=5)
+
+        ttk.Label(header_frame, text="Outline", font=("Sans", 10, "bold")).pack(side="left")
+
+        # Filter entry
+        self.filter_var = tk.StringVar()
+        self.filter_entry = ttk.Entry(header_frame, textvariable=self.filter_var, width=15)
+        self.filter_entry.pack(side="right", padx=5)
+        ttk.Label(header_frame, text="Filter:").pack(side="right")
+
+        # Treeview
+        tree_frame = ttk.Frame(self)
+        tree_frame.pack(fill="both", expand=True)
+
+        self.tree = ttk.Treeview(tree_frame, show="tree", selectmode="browse")
+        self.tree.pack(side="left", fill="both", expand=True)
+
+        scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=scrollbar.set)
+
+        # Configure tags for different symbol types
+        self.tree.tag_configure("class", foreground="#0000CC")
+        self.tree.tag_configure("function", foreground="#006600")
+        self.tree.tag_configure("method", foreground="#006600")
+        self.tree.tag_configure("variable", foreground="#666666")
+        self.tree.tag_configure("constant", foreground="#CC6600")
+        self.tree.tag_configure("import", foreground="#999999")
+
+    def _bind_events(self) -> None:
+        """Bind events."""
+        self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<Return>", self._on_return)
+        self.filter_var.trace_add("write", lambda *args: self._filter_symbols())
+
+    def update_symbols(self, source: str) -> None:
+        """Update symbols from source code.
+
+        Args:
+            source: Python source code
+        """
+        self._symbols = self._extractor.extract(source)
+        self._populate_tree()
+
+    def _populate_tree(self, filter_text: str = "") -> None:
+        """Populate the tree with symbols."""
+        self.tree.delete(*self.tree.get_children())
+        self._node_to_symbol.clear()
+
+        filter_text = filter_text.lower()
+
+        # Group symbols by type
+        imports = []
+        constants = []
+        variables = []
+        functions = []
+        classes = []
+
+        for symbol in self._symbols:
+            if filter_text and filter_text not in symbol.name.lower():
+                continue
+
+            if symbol.type == 'import':
+                imports.append(symbol)
+            elif symbol.type == 'constant':
+                constants.append(symbol)
+            elif symbol.type == 'variable':
+                variables.append(symbol)
+            elif symbol.type == 'function':
+                functions.append(symbol)
+            elif symbol.type == 'class':
+                classes.append(symbol)
+
+        # Add sections
+        if imports and not filter_text:
+            imports_node = self.tree.insert("", "end", text="Imports", open=False,
+                                             tags=("section",))
+            for sym in imports:
+                self._add_symbol(imports_node, sym)
+
+        if constants:
+            for sym in constants:
+                self._add_symbol("", sym)
+
+        if variables and not filter_text:
+            for sym in variables:
+                self._add_symbol("", sym)
+
+        if functions:
+            for sym in functions:
+                self._add_symbol("", sym)
+
+        if classes:
+            for sym in classes:
+                class_node = self._add_symbol("", sym)
+                # Add children (methods)
+                for child in sym.children:
+                    if not filter_text or filter_text in child.name.lower():
+                        self._add_symbol(class_node, child)
+
+    def _add_symbol(self, parent: str, symbol: Symbol) -> str:
+        """Add a symbol to the tree.
+
+        Returns the node ID.
+        """
+        # Format display text
+        icon = symbol.icon
+        if symbol.signature:
+            text = f"[{icon}] {symbol.name}{symbol.signature}"
+        else:
+            text = f"[{icon}] {symbol.name}"
+
+        # Truncate if too long
+        if len(text) > 50:
+            text = text[:47] + "..."
+
+        node_id = self.tree.insert(
+            parent, "end",
+            text=text,
+            tags=(symbol.type,),
+            open=True,
+        )
+
+        # Store symbol data in dictionary
+        self._node_to_symbol[node_id] = symbol
+
+        return node_id
+
+    def _filter_symbols(self) -> None:
+        """Filter symbols based on filter text."""
+        filter_text = self.filter_var.get()
+        self._populate_tree(filter_text)
+
+    def _on_double_click(self, event) -> None:
+        """Handle double-click to navigate to symbol."""
+        self._navigate_to_selected()
+
+    def _on_return(self, event) -> None:
+        """Handle return key to navigate to symbol."""
+        self._navigate_to_selected()
+
+    def _navigate_to_selected(self) -> None:
+        """Navigate to the selected symbol."""
+        selection = self.tree.selection()
+        if not selection:
+            return
+
+        item = selection[0]
+
+        # Get symbol from dictionary
+        symbol = self._node_to_symbol.get(item)
+        if symbol and self._on_symbol_select:
+            self._on_symbol_select(symbol.line, symbol.column + 1)
+
+    def get_symbol_at_line(self, line: int) -> Optional[Symbol]:
+        """Get the symbol containing the given line.
+
+        Args:
+            line: Line number
+
+        Returns:
+            Symbol or None
+        """
+        for symbol in self._symbols:
+            if symbol.line <= line <= symbol.end_line:
+                # Check children first (more specific)
+                for child in symbol.children:
+                    if child.line <= line <= child.end_line:
+                        return child
+                return symbol
+        return None
+
+    def select_symbol_at_line(self, line: int) -> None:
+        """Select the symbol at the given line in the tree.
+
+        Args:
+            line: Line number
+        """
+        symbol = self.get_symbol_at_line(line)
+        if not symbol:
+            return
+
+        # Find and select the tree item
+        def find_item(parent: str, target_name: str) -> Optional[str]:
+            for item in self.tree.get_children(parent):
+                text = self.tree.item(item, "text")
+                if target_name in text:
+                    return item
+                # Check children
+                child_result = find_item(item, target_name)
+                if child_result:
+                    return child_result
+            return None
+
+        item = find_item("", symbol.name)
+        if item:
+            self.tree.selection_set(item)
+            self.tree.see(item)
+
+    def clear(self) -> None:
+        """Clear all symbols."""
+        self.tree.delete(*self.tree.get_children())
+        self._symbols = []
+        self._node_to_symbol.clear()
+
+
+class SymbolSearchDialog(tk.Toplevel):
+    """Quick symbol search dialog (Ctrl+Shift+O style)."""
+
+    def __init__(self, parent, symbols: List[Symbol],
+                 on_select: Optional[Callable[[Symbol], None]] = None):
+        """Initialize the dialog.
+
+        Args:
+            parent: Parent window
+            symbols: List of symbols to search
+            on_select: Callback when symbol is selected
+        """
+        super().__init__(parent)
+
+        self.title("Go to Symbol")
+        self.transient(parent)
+        self.geometry("500x400")
+
+        self._symbols = symbols
+        self._on_select = on_select
+        self._filtered_symbols: List[Symbol] = []
+
+        self._create_widgets()
+        self._filter_symbols("")
+
+        # Center on parent
+        self.update_idletasks()
+        x = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
+        y = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
+        self.geometry(f"+{x}+{y}")
+
+        self.search_entry.focus_set()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _create_widgets(self) -> None:
+        """Create dialog widgets."""
+        main_frame = ttk.Frame(self, padding=10)
+        main_frame.pack(fill="both", expand=True)
+
+        # Search entry
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(main_frame, textvariable=self.search_var,
+                                       font=("Monospace", 11))
+        self.search_entry.pack(fill="x", pady=(0, 10))
+
+        # Results list
+        list_frame = ttk.Frame(main_frame)
+        list_frame.pack(fill="both", expand=True)
+
+        self.listbox = tk.Listbox(
+            list_frame,
+            font=("Monospace", 10),
+            activestyle="dotbox",
+            selectmode="single",
+        )
+        self.listbox.pack(side="left", fill="both", expand=True)
+
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical",
+                                   command=self.listbox.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.listbox.configure(yscrollcommand=scrollbar.set)
+
+        # Bindings
+        self.search_var.trace_add("write", lambda *args: self._filter_symbols(self.search_var.get()))
+        self.search_entry.bind("<Up>", self._move_selection_up)
+        self.search_entry.bind("<Down>", self._move_selection_down)
+        self.search_entry.bind("<Return>", self._select_current)
+        self.listbox.bind("<Double-1>", self._select_current)
+
+    def _filter_symbols(self, query: str) -> None:
+        """Filter symbols by query."""
+        self.listbox.delete(0, tk.END)
+        self._filtered_symbols = []
+
+        query_lower = query.lower()
+
+        # Flatten symbols (include children)
+        all_symbols = []
+        for symbol in self._symbols:
+            all_symbols.append(symbol)
+            for child in symbol.children:
+                all_symbols.append(child)
+
+        # Filter and sort by relevance
+        for symbol in all_symbols:
+            if not query or query_lower in symbol.name.lower():
+                self._filtered_symbols.append(symbol)
+
+                # Format display
+                icon = symbol.icon
+                parent_info = f" ({symbol.parent})" if symbol.parent else ""
+                line_info = f":{symbol.line}"
+
+                display = f"[{icon}] {symbol.name}{symbol.signature}{parent_info}{line_info}"
+                self.listbox.insert(tk.END, display)
+
+        # Select first item
+        if self._filtered_symbols:
+            self.listbox.selection_set(0)
+
+    def _move_selection_up(self, event) -> str:
+        """Move selection up."""
+        selection = self.listbox.curselection()
+        if selection:
+            new_idx = max(0, selection[0] - 1)
+            self.listbox.selection_clear(0, tk.END)
+            self.listbox.selection_set(new_idx)
+            self.listbox.see(new_idx)
+        return "break"
+
+    def _move_selection_down(self, event) -> str:
+        """Move selection down."""
+        selection = self.listbox.curselection()
+        if selection:
+            new_idx = min(len(self._filtered_symbols) - 1, selection[0] + 1)
+            self.listbox.selection_clear(0, tk.END)
+            self.listbox.selection_set(new_idx)
+            self.listbox.see(new_idx)
+        return "break"
+
+    def _select_current(self, event=None) -> None:
+        """Select the current item."""
+        selection = self.listbox.curselection()
+        if selection and self._filtered_symbols:
+            symbol = self._filtered_symbols[selection[0]]
+            if self._on_select:
+                self._on_select(symbol)
+            self.destroy()
