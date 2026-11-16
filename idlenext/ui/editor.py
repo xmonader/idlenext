@@ -230,6 +230,7 @@ class CodeEditor(ttk.Frame):
 
         # Bind events
         self._bind_events()
+        self._cursor_sync_pending = False
         self._install_lines_proxy()
 
         # Focus the text widget
@@ -517,19 +518,48 @@ class CodeEditor(ttk.Frame):
         self._text_orig = orig
         pre = tk_.createcommand(f"{name}_pre", self._lines_pre)
         post = tk_.createcommand(f"{name}_post", self._lines_post)
+        mark = tk_.createcommand(f"{name}_mark", self._insert_mark_moved)
         tk_.call("rename", name, orig)
         tk_.eval(
             "proc %(n)s {args} {\n"
             "  set cmd [lindex $args 0]\n"
+            "  if {$cmd eq \"mark\"} {\n"
+            "    set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
+            "    if {$rc == 0 && [lindex $args 1] eq \"set\" "
+            "&& [lindex $args 2] eq \"insert\"} {%(n)s_mark}\n"
+            "    return -options $opts $result\n"
+            "  }\n"
             "  if {$cmd ne \"insert\" && $cmd ne \"delete\"} {\n"
             "    return [uplevel 1 [linsert $args 0 %(o)s]]\n"
             "  }\n"
             "  set change [%(n)s_pre {*}$args]\n"
             "  set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
             "  if {$rc == 0 && $change ne \"\"} {%(n)s_post {*}$change}\n"
+            "  if {$rc == 0} {%(n)s_mark}\n"
             "  return -options $opts $result\n"
             "}" % {"n": name, "o": orig})
-        del pre, post
+        del pre, post, mark
+
+    def _insert_mark_moved(self) -> None:
+        """Coalesce every insert-mark move into one idle cursor refresh.
+
+        The insert mark is the single source of truth for the cursor; the
+        status bar, gutter emphasis and current-line highlight all follow it.
+        """
+        if self._cursor_sync_pending:
+            return
+        self._cursor_sync_pending = True
+        try:
+            self.text.after_idle(self._sync_cursor)
+        except tk.TclError:
+            self._cursor_sync_pending = False
+
+    def _sync_cursor(self) -> None:
+        self._cursor_sync_pending = False
+        try:
+            self._on_cursor_change()
+        except tk.TclError:
+            pass
 
     def _lines_pre(self, *args) -> str:
         """Compute (start_line delta) for an insert/delete about to happen."""
@@ -1083,15 +1113,21 @@ class CodeEditor(ttk.Frame):
         """Get all text content."""
         return self.text.get("1.0", "end-1c")
 
-    def set_text(self, content: str) -> None:
-        """Set text content."""
+    def set_text(self, content: str, keep_cursor: bool = False) -> None:
+        """Set text content; the cursor goes to the top unless keep_cursor."""
         self._cancel_snippet()
         self._suppress_lines_hook = True
+        # The insert mark has right gravity: inserting at "1.0" would drag it
+        # to the end of the new text, so it is repositioned explicitly.
+        old = self.text.index("insert") if keep_cursor else "1.0"
+        old_line, old_col = map(int, old.split("."))
         try:
             self.text.delete("1.0", "end")
             self.text.insert("1.0", content)
         finally:
             self._suppress_lines_hook = False
+        self.text.mark_set("insert", f"{old_line}.{old_col}")
+        self.text.mark_set("insert", self.text.index("insert"))  # clamp
         self.text.edit_reset()  # Clear undo history
         self.text.edit_modified(False)
         self._saved_text = self.get_text()

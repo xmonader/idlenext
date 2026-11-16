@@ -422,3 +422,75 @@ def test_f11_steps_when_debugging_else_toggles_zen(env, monkeypatch):
     win._on_f11()
     assert steps == [1] and zen == [1]
     root.event_generate("<F11>")  # binding is wired to the handler without error
+
+
+def test_open_file_status_bar_matches_editor_cursor(env, tmp_path):
+    root, win = env
+    path = tmp_path / "f.py"
+    path.write_text("\n".join(f"x{i} = {i}" for i in range(90)) + "\n")
+    win._open_file(str(path))
+    root.update()
+    editor = win._get_current_editor()
+    line, col = editor.get_cursor_position()
+    assert (line, col) == (1, 1)
+    assert win.status_bar.position_var.get() == "Ln 1, Col 1"
+    editor.text.mark_set("insert", "42.4")
+    root.update()
+    assert win.status_bar.position_var.get() == "Ln 42, Col 5"
+
+
+def _surface_colors(root):
+    """Map widget path -> (background, foreground) for every widget."""
+    from tkinter import ttk
+    style = ttk.Style(root)
+    out = {}
+
+    def walk(w):
+        bg = fg = None
+        if isinstance(w, ttk.Widget):
+            st = w.cget("style") or w.winfo_class()
+            bg = style.lookup(st, "background")
+            fg = style.lookup(st, "foreground")
+        else:
+            for opt in ("bg", "background"):
+                try:
+                    bg = w.cget(opt)
+                    break
+                except tk.TclError:
+                    pass
+            try:
+                fg = w.cget("fg")
+            except tk.TclError:
+                pass
+        out[str(w)] = (bg, fg)
+        for c in w.winfo_children():
+            walk(c)
+
+    walk(root)
+    return out
+
+
+def test_theme_roundtrip_returns_every_surface_to_light(env, tmp_path):
+    from idlenext.ui import design
+    root, win = env
+    path = tmp_path / "f.py"
+    path.write_text("x = 1\n")
+    win._open_file(str(path))
+
+    def set_mode(mode):
+        win.settings.set("theme", mode)
+        win._apply_theme()
+        root.update()
+
+    set_mode("light")
+    light = _surface_colors(root)
+    assert design.mode(root) == "light"
+    set_mode("dark")
+    dark = _surface_colors(root)
+    assert design.mode(root) == "dark"
+    assert dark != light
+    set_mode("light")
+    assert design.mode(root) == "light"
+    back = _surface_colors(root)
+    stale = {k: (light[k], back[k]) for k in light if k in back and light[k] != back[k]}
+    assert not stale, stale

@@ -1445,7 +1445,7 @@ class MainWindow(ttk.Frame):
             return
         editor.file_encoding = encoding
         editor.file_newline = newline
-        editor.set_text(content)
+        editor.set_text(content, keep_cursor=True)
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)

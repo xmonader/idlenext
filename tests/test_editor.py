@@ -466,3 +466,38 @@ def test_breakpoint_marker_uses_error_token_and_scrollbar_autohides(root):
     root.update()
     assert not ed._v_scrollbar.winfo_ismapped()
     ed.destroy()
+
+
+def test_programmatic_cursor_moves_sync_gutter_and_callback(ed, root):
+    tk_root = root
+    ed.set_text("\n".join(f"line {i}" for i in range(1, 201)))
+    seen = []
+    ed.set_cursor_callback(lambda ln, col: seen.append((ln, col)))
+    for move in (
+        lambda: ed.text.mark_set("insert", "123.0"),
+        lambda: ed.set_cursor_position(50, 3),
+        lambda: ed.goto_line(7),
+    ):
+        move()
+        tk_root.update()
+        line, col = ed.get_cursor_position()
+        assert seen[-1] == (line, col)
+        assert ed.line_numbers._cursor_line == line
+        ranges = ed.text.tag_ranges("current_line")
+        if ranges:
+            assert str(ranges[0]).split(".")[0] == str(line)
+    assert seen[-1] == (7, 1)
+
+
+def test_set_text_keeps_cursor_at_top_on_fresh_editor(ed, root):
+    ed.set_text("a\nb\nc\n")
+    root.update()
+    assert ed.get_cursor_position() == (1, 1)
+    ed.goto_line(3)
+    ed.set_text("a\nb\nc\n")
+    root.update()
+    assert ed.get_cursor_position() == (1, 1)
+    ed.goto_line(3)
+    ed.set_text("a\n", keep_cursor=True)  # reload clamps the old position
+    root.update()
+    assert ed.get_cursor_position()[0] <= 2
