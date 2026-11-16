@@ -389,7 +389,8 @@ class CodeEditor(ttk.Frame):
 
         The widget command is renamed and replaced by a proxy so every
         insert/delete (typing, paste, programmatic) is seen with its exact
-        position, which <<Modified>> cannot provide.
+        position, which <<Modified>> cannot provide. Tk's undo/redo re-enter
+        the widget command with insert/delete, so they are covered too.
         """
         name = str(self.text)
         self._text_orig = name + "_orig"
@@ -419,18 +420,6 @@ class CodeEditor(ttk.Frame):
                         # go; otherwise line l1 survives, joined to l2's tail.
                         whole = c1 == "0" and c2 == "0"
                         change = (int(l1) if whole else int(l1) + 1, -removed)
-                elif args[0] == "edit" and len(args) > 1 and args[1] in ("undo", "redo"):
-                    before = int(str(call(orig, "index", "end-1c")).split(".")[0])
-                    result = call((orig,) + args)
-                    after = int(str(call(orig, "index", "end-1c")).split(".")[0])
-                    here = int(str(call(orig, "index", "insert")).split(".")[0])
-                    if after != before:
-                        # Exact position is unknown for undo/redo; approximate
-                        # from the cursor, which Tk leaves at the edit.
-                        delta = after - before
-                        start = here - delta + 1 if delta > 0 else here + 1
-                        self._on_lines_changed(max(start, 1), delta)
-                    return result
             except (tk.TclError, ValueError):
                 change = None
         result = call((orig,) + args)
