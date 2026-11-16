@@ -1,5 +1,6 @@
 """Find and Replace dialog."""
 
+import re
 import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable
@@ -99,7 +100,11 @@ class FindReplaceDialog(tk.Toplevel):
             return
 
         if self._on_find:
-            result = self._on_find(pattern, self.case_var.get(), self.regex_var.get())
+            try:
+                result = self._on_find(pattern, self.case_var.get(), self.regex_var.get())
+            except re.error as e:
+                self.status_var.set(f"Invalid regex: {e}")
+                return
             if result:
                 self.status_var.set(f"Found at {result}")
             else:
@@ -115,8 +120,12 @@ class FindReplaceDialog(tk.Toplevel):
             return
 
         if self._on_replace:
-            count = self._on_replace(find_text, replace_text, self.case_var.get(),
-                                 self.regex_var.get())
+            try:
+                count = self._on_replace(find_text, replace_text, self.case_var.get(),
+                                         self.regex_var.get())
+            except re.error as e:
+                self.status_var.set(f"Invalid regex: {e}")
+                return
             self.status_var.set(f"Replaced {count} occurrence(s)")
 
     def _do_replace_all(self) -> None:
@@ -129,8 +138,12 @@ class FindReplaceDialog(tk.Toplevel):
             return
 
         if self._on_replace_all:
-            count = self._on_replace_all(find_text, replace_text, self.case_var.get(),
-                                 self.regex_var.get())
+            try:
+                count = self._on_replace_all(find_text, replace_text, self.case_var.get(),
+                                             self.regex_var.get())
+            except re.error as e:
+                self.status_var.set(f"Invalid regex: {e}")
+                return
             self.status_var.set(f"Replaced {count} occurrence(s)")
 
     def set_find_text(self, text: str) -> None:

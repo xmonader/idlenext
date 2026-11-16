@@ -3,7 +3,6 @@
 import logging
 import os
 import queue
-import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional, Dict, List
@@ -806,11 +805,7 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        try:
-            return editor.replace_next(old, new, case_sensitive, regex)
-        except re.error as e:
-            self.status_bar.set_message(f"Invalid regex: {e}", 5000)
-            return 0
+        return editor.replace_next(old, new, case_sensitive, regex)
 
     def _do_replace_all(self, old: str, new: str, case_sensitive: bool,
                         regex: bool = False) -> int:
@@ -818,12 +813,8 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        try:
-            return editor.replace_text(old, new, all_occurrences=True,
-                                       case_sensitive=case_sensitive, regex=regex)
-        except re.error as e:
-            self.status_bar.set_message(f"Invalid regex: {e}", 5000)
-            return 0
+        return editor.replace_text(old, new, all_occurrences=True,
+                                   case_sensitive=case_sensitive, regex=regex)
 
     def _show_goto(self) -> None:
         """Show go to line dialog."""

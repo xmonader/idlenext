@@ -1,5 +1,6 @@
 """Regression tests for MainWindow find/replace, path identity and save handling."""
 
+import re
 import tkinter as tk
 from tkinter import messagebox
 
@@ -56,7 +57,8 @@ def test_replace_all_regex(env):
     ed = new_editor(win, "a1 b22 c333\n")
     assert win._do_replace_all(r"\d+", "#", False, True) == 3
     assert ed.get_text() == "a# b# c#\n"
-    assert win._do_replace_all("(", "x", False, True) == 0  # invalid regex: no crash
+    with pytest.raises(re.error):  # invalid regex propagates to the dialog
+        win._do_replace_all("(", "x", False, True)
 
 
 def test_replace_regex_and_literal_flag(env):
@@ -244,11 +246,44 @@ def test_regex_replace_skips_empty_matches_like_find(env):
 
 def test_regex_invalid_pattern_or_template_leaves_text_unchanged(env):
     _, win = env
-    msgs = []
-    win.status_bar.set_message = lambda msg, *a, **k: msgs.append(msg)
     ed = new_editor(win, "abc ab\n")
-    assert win._do_replace_all("(", "x", False, True) == 0
-    assert win._do_replace("(", "x", False, True) == 0
-    assert win._do_replace_all("(a)", r"\9", False, True) == 0  # bad group ref
+    with pytest.raises(re.error):
+        win._do_replace_all("(", "x", False, True)
+    with pytest.raises(re.error):
+        win._do_replace("(", "x", False, True)
+    with pytest.raises(re.error):
+        win._do_replace_all("(a)", r"\9", False, True)  # bad group ref
     assert ed.get_text() == "abc ab\n"
-    assert len(msgs) == 3 and all(m.startswith("Invalid regex") for m in msgs)
+
+
+def test_regex_find_uses_python_syntax_same_as_replace(env):
+    _, win = env
+    ed = new_editor(win, "xaay\n")
+    ed.text.mark_set("insert", "1.0")
+    # Python-only named backreference: Tk regex cannot compile it.
+    assert win._do_find("(?P<n>a)(?P=n)", True, True) == "1.0+1c"
+    assert ed.text.get("sel.first", "sel.last") == "aa"
+    assert win._do_replace("(?P<n>a)(?P=n)", "Z", True, True) == 1
+    assert ed.get_text() == "xZy\n"
+
+
+def test_regex_find_invalid_pattern_raises_for_dialog(env):
+    _, win = env
+    new_editor(win, "abc\n")
+    with pytest.raises(re.error):
+        win._do_find("(", False, True)
+
+
+def test_dialog_shows_invalid_regex_error_in_its_own_label(env):
+    from idlenext.ui.dialogs.find_replace import FindReplaceDialog
+    root, _ = env
+
+    def bad(*_a):
+        raise re.error("missing ), unterminated subpattern")
+
+    dlg = FindReplaceDialog(root, on_find=bad, on_replace=bad, on_replace_all=bad)
+    dlg.find_var.set("("); dlg.regex_var.set(True)
+    for action in (dlg._do_find, dlg._do_replace, dlg._do_replace_all):
+        action()
+        assert dlg.status_var.get().startswith("Invalid regex: missing )")
+    dlg.destroy()

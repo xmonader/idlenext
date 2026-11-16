@@ -1087,17 +1087,18 @@ class CodeEditor(ttk.Frame):
                    stop: Optional[str] = None) -> Optional[Tuple[str, str]]:
         """Find the next non-empty match; returns (start_index, end_index).
 
-        The end comes from Tk's match length (``count``), so regex matches
-        are measured correctly. Invalid regexes yield None.
+        Regex mode uses Python ``re`` (same engine as replace) and raises
+        re.error on an invalid pattern. Literal mode uses Tk search; an
+        invalid literal search yields None.
         """
         if not pattern:
             return None
+        if regex:
+            return self._regex_find(pattern, case_sensitive, start, stop)
         count = tk.IntVar(self.text)
         search_args = {"forwards": True, "count": count}
         if not case_sensitive:
             search_args["nocase"] = True
-        if regex:
-            search_args["regexp"] = True
         try:
             while True:
                 pos = self.text.search(pattern, start, stop or "end", **search_args)
@@ -1179,6 +1180,17 @@ class CodeEditor(ttk.Frame):
         return [(m.start(), m.end(), m)
                 for m in re.finditer(pattern, text, flags)
                 if m.end() > m.start()]
+
+    def _regex_find(self, pattern: str, case_sensitive: bool, start: str,
+                    stop: Optional[str]) -> Optional[Tuple[str, str]]:
+        """First regex match starting at/after ``start`` and ending by ``stop``."""
+        lo = len(self.text.get("1.0", start))
+        hi = len(self.text.get("1.0", stop)) if stop else None
+        for s, e, _ in self._regex_spans(pattern, case_sensitive):
+            if s < lo or (hi is not None and e > hi):
+                continue
+            return f"1.0+{s}c", f"1.0+{e}c"
+        return None
 
     def _apply_regex_replacements(self, spans, new: str) -> List[str]:
         """Replace each span with its expanded template, in one undo group.
