@@ -35,12 +35,12 @@ class GotoLineDialog(Dialog):
         body.columnconfigure(1, weight=1)
         ttk.Label(body, text="Line number", style="DialogMuted.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, design.SP_3))
-        self.line_var = tk.StringVar(value=str(current_line))
+        self.line_var = tk.StringVar(master=self, value=str(current_line))
         self.line_entry = ttk.Entry(body, textvariable=self.line_var, width=12)
         self.line_entry.grid(row=0, column=1, sticky="ew")
         ttk.Label(body, text=f"of {self._max_line}", style="DialogSmall.TLabel").grid(
             row=0, column=2, sticky="w", padx=(design.SP_2, 0))
-        self.error_var = tk.StringVar()
+        self.error_var = tk.StringVar(master=self)
         self.error_label = ttk.Label(body, textvariable=self.error_var,
                                      style="DialogError.TLabel")
         self.error_label.grid(row=1, column=0, columnspan=3, sticky="w", pady=(design.SP_2, 0))

@@ -176,6 +176,9 @@ def test_empty_states(browser):
 
 def test_placeholder_is_not_a_filter(browser, root):
     b = browser
+    # Focus events come from the window manager; drive the state explicitly
+    # so the result does not depend on the display's real focus.
+    b._on_filter_focus_out()
     b.update_symbols("def filter_symbols(): pass\ndef other(): pass\n")
     assert b.filter_entry.get() == "Filter symbols"
     assert b.filter_var.get() == ""
@@ -186,6 +189,7 @@ def test_placeholder_is_not_a_filter(browser, root):
     # typing filters; clearing restores placeholder when unfocused
     b.filter_entry.insert(0, "oth")
     assert b.filter_var.get() == "oth" and len(b._rows) == 1
+    b._on_filter_focus_out()
     b._clear_filter()
     assert b.filter_var.get() == "" and len(b._rows) == 2
     b._on_filter_focus_out()

@@ -96,13 +96,13 @@ class PreferencesDialog(Dialog):
         self.body.columnconfigure(1, weight=1)
 
         self._section("Appearance")
-        self.theme_var = tk.StringVar(value=s.get("theme"))
+        self.theme_var = tk.StringVar(master=self, value=s.get("theme"))
         self.theme_combo = ttk.Combobox(self.body, textvariable=self.theme_var, width=22,
                                         state="readonly", values=get_theme_names())
         self.theme_combo.bind("<<ComboboxSelected>>", lambda e: self._preview_theme())
         self._field("Theme", self.theme_combo)
-        self.width_var = tk.StringVar(value=s.get("window_width"))
-        self.height_var = tk.StringVar(value=s.get("window_height"))
+        self.width_var = tk.StringVar(master=self, value=s.get("window_width"))
+        self.height_var = tk.StringVar(master=self, value=s.get("window_height"))
         size = ttk.Frame(self.body, style="Dialog.TFrame")
         self._width_spin = ttk.Spinbox(size, from_=800, to=2560, width=6, textvariable=self.width_var)
         self._height_spin = ttk.Spinbox(size, from_=600, to=1440, width=6,
@@ -115,23 +115,23 @@ class PreferencesDialog(Dialog):
         for key, var in (("window_width", self.width_var), ("window_height", self.height_var)):
             var.trace_add("write", lambda *a, k=key: self._clear_invalid(k))
         self._field("Window size", size)
-        self.sidebar_var = tk.StringVar(value=s.get("sidebar_width"))
+        self.sidebar_var = tk.StringVar(master=self, value=s.get("sidebar_width"))
         self._field("Sidebar width", self._spin(self.sidebar_var, 150, 500, "sidebar_width"))
 
         self._section("Editor")
-        self.font_var = tk.StringVar(value=s.get("font_family"))
+        self.font_var = tk.StringVar(master=self, value=s.get("font_family"))
         font_combo = ttk.Combobox(self.body, textvariable=self.font_var, width=22, values=families)
         self.font_var.trace_add("write", lambda *a: self._clear_invalid("font_family"))
         self._field("Font", font_combo, "font_family")
-        self.fontsize_var = tk.StringVar(value=s.get("font_size"))
+        self.fontsize_var = tk.StringVar(master=self, value=s.get("font_size"))
         self._field("Font size", self._spin(self.fontsize_var, 8, 72, "font_size"))
-        self.tabwidth_var = tk.StringVar(value=s.get("tab_width"))
+        self.tabwidth_var = tk.StringVar(master=self, value=s.get("tab_width"))
         self._field("Tab width", self._spin(self.tabwidth_var, 1, 8, "tab_width"))
-        self.usetabs_var = tk.BooleanVar(value=s.get("use_tabs"))
-        self.linenums_var = tk.BooleanVar(value=s.get("show_line_numbers"))
-        self.highlight_var = tk.BooleanVar(value=s.get("highlight_current_line"))
-        self.autoindent_var = tk.BooleanVar(value=s.get("auto_indent"))
-        self.autocomplete_var = tk.BooleanVar(value=s.get("auto_complete"))
+        self.usetabs_var = tk.BooleanVar(master=self, value=s.get("use_tabs"))
+        self.linenums_var = tk.BooleanVar(master=self, value=s.get("show_line_numbers"))
+        self.highlight_var = tk.BooleanVar(master=self, value=s.get("highlight_current_line"))
+        self.autoindent_var = tk.BooleanVar(master=self, value=s.get("auto_indent"))
+        self.autocomplete_var = tk.BooleanVar(master=self, value=s.get("auto_complete"))
         for text, var in (("Use tabs instead of spaces", self.usetabs_var),
                           ("Show line numbers", self.linenums_var),
                           ("Highlight current line", self.highlight_var),
@@ -140,17 +140,17 @@ class PreferencesDialog(Dialog):
             self._field("", self._check(text, var))
 
         self._section("Shell and run")
-        self.shellfont_var = tk.StringVar(value=s.get("shell_font_family"))
+        self.shellfont_var = tk.StringVar(master=self, value=s.get("shell_font_family"))
         shell_combo = ttk.Combobox(self.body, textvariable=self.shellfont_var, width=22,
                                    values=families)
         self.shellfont_var.trace_add("write", lambda *a: self._clear_invalid("shell_font_family"))
         self._field("Font", shell_combo, "shell_font_family")
-        self.shellfontsize_var = tk.StringVar(value=s.get("shell_font_size"))
+        self.shellfontsize_var = tk.StringVar(master=self, value=s.get("shell_font_size"))
         self._field("Font size", self._spin(self.shellfontsize_var, 8, 72, "shell_font_size"))
-        self.shellheight_var = tk.StringVar(value=s.get("shell_height"))
+        self.shellheight_var = tk.StringVar(master=self, value=s.get("shell_height"))
         self._field("Panel height", self._spin(self.shellheight_var, 100, 500, "shell_height"))
 
-        self.error_var = tk.StringVar()
+        self.error_var = tk.StringVar(master=self)
         self.error_label = ttk.Label(self.body, textvariable=self.error_var,
                                      style="DialogError.TLabel", wraplength=360, justify="left")
         self.error_label.grid(row=self._row, column=0, columnspan=2, sticky="w",

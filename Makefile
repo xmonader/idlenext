@@ -7,6 +7,8 @@ PYTHON := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 PYTEST := $(VENV)/bin/pytest
 PROJECT := idlenext
+# Run GUI tests on a virtual display when available (no windows on the desktop)
+XVFB := $(shell command -v xvfb-run >/dev/null 2>&1 && echo "xvfb-run -a")
 
 .PHONY: help run install install-dev install-completion uninstall test test-verbose test-coverage test-core lint format clean clean-all build publish check venv
 
@@ -112,21 +114,21 @@ uninstall: $(VENV)/bin/activate
 
 # Testing targets
 test: $(VENV)/bin/activate install-dev
-	$(PYTEST) tests/
+	$(XVFB) $(PYTEST) tests/
 
 test-verbose: $(VENV)/bin/activate install-dev
-	$(PYTEST) tests/ -v
+	$(XVFB) $(PYTEST) tests/ -v
 
 test-coverage: $(VENV)/bin/activate install-dev
-	$(PYTEST) tests/ --cov=$(PROJECT) --cov-report=term-missing --cov-report=html
+	$(XVFB) $(PYTEST) tests/ --cov=$(PROJECT) --cov-report=term-missing --cov-report=html
 
 test-fast: $(VENV)/bin/activate install-dev
-	$(PYTEST) tests/ -q
+	$(XVFB) $(PYTEST) tests/ -q
 
 # Run a specific test file
 test-file: $(VENV)/bin/activate install-dev
 ifdef FILE
-	$(PYTEST) $(FILE) -v
+	$(XVFB) $(PYTEST) $(FILE) -v
 else
 	@echo "Usage: make test-file FILE=tests/test_settings.py"
 endif

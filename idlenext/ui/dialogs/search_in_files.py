@@ -180,15 +180,15 @@ class SearchInFilesDialog(Dialog):
 
         ttk.Label(body, text="Find", style="DialogMuted.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
-        self.search_var = tk.StringVar()
+        self.search_var = tk.StringVar(master=self)
         self.search_entry = PlaceholderEntry(body, placeholder="Search text",
                                              textvariable=self.search_var)
         self.search_entry.grid(row=0, column=1, sticky="ew", pady=(0, pad))
         toggles = ttk.Frame(body, style="Dialog.TFrame")
         toggles.grid(row=0, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
-        self.case_sensitive_var = tk.BooleanVar(value=False)
-        self.whole_word_var = tk.BooleanVar(value=False)
-        self.regex_var = tk.BooleanVar(value=False)
+        self.case_sensitive_var = tk.BooleanVar(master=self, value=False)
+        self.whole_word_var = tk.BooleanVar(master=self, value=False)
+        self.regex_var = tk.BooleanVar(master=self, value=False)
         for text, var, tip in (("Aa", self.case_sensitive_var, "Match case"),
                                ("ab", self.whole_word_var, "Whole word"),
                                (".*", self.regex_var, "Regular expression")):
@@ -196,7 +196,7 @@ class SearchInFilesDialog(Dialog):
 
         ttk.Label(body, text="Replace", style="DialogMuted.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
-        self.replace_var = tk.StringVar()
+        self.replace_var = tk.StringVar(master=self)
         self.replace_entry = PlaceholderEntry(body, placeholder="Replacement",
                                               textvariable=self.replace_var)
         self.replace_entry.grid(row=1, column=1, sticky="ew", pady=(0, pad))
@@ -205,11 +205,11 @@ class SearchInFilesDialog(Dialog):
         files.grid(row=1, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
         ttk.Label(files, text="In", style="DialogMuted.TLabel").pack(side="left",
                                                                     padx=(0, design.SP_1))
-        self.file_filter_var = tk.StringVar(value="*.py")
+        self.file_filter_var = tk.StringVar(master=self, value="*.py")
         self.file_filter_entry = ttk.Entry(files, textvariable=self.file_filter_var, width=10)
         self.file_filter_entry.pack(side="left")
 
-        self.status_var = tk.StringVar(value="Enter a search term and press Enter")
+        self.status_var = tk.StringVar(master=self, value="Enter a search term and press Enter")
         self.status_label = ttk.Label(body, textvariable=self.status_var,
                                       style="DialogSmall.TLabel", anchor="w")
         self.status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, pad))

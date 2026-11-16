@@ -105,17 +105,17 @@ class RegexTesterDialog(Dialog):
         sp = design.SP_2
 
         self._heading("Pattern", 0)
-        self.pattern_var = tk.StringVar()
+        self.pattern_var = tk.StringVar(master=self)
         self.pattern_entry = ttk.Entry(body, textvariable=self.pattern_var,
                                        font=design.font(self, "code"))
         self.pattern_entry.grid(row=1, column=0, sticky="ew")
 
         flags = ttk.Frame(body, style="Dialog.TFrame")
         flags.grid(row=1, column=1, sticky="e", padx=(sp, 0))
-        self.ignore_case_var = tk.BooleanVar()
-        self.multiline_var = tk.BooleanVar()
-        self.dotall_var = tk.BooleanVar()
-        self.verbose_var = tk.BooleanVar()
+        self.ignore_case_var = tk.BooleanVar(master=self)
+        self.multiline_var = tk.BooleanVar(master=self)
+        self.dotall_var = tk.BooleanVar(master=self)
+        self.verbose_var = tk.BooleanVar(master=self)
         for text, var, tip in (("i", self.ignore_case_var, "Ignore case (re.I)"),
                                ("m", self.multiline_var, "Multiline: ^ and $ match per line (re.M)"),
                                ("s", self.dotall_var, "Dot matches newline (re.S)"),
@@ -163,7 +163,7 @@ class RegexTesterDialog(Dialog):
         self.groups_tree.pack(side="left", fill="both", expand=True)
         groups_scroll.pack(side="right", fill="y")
 
-        self.status_var = tk.StringVar(value="Enter a pattern and test string")
+        self.status_var = tk.StringVar(master=self, value="Enter a pattern and test string")
         self.status_label = ttk.Label(body, textvariable=self.status_var,
                                       style="DialogSmall.TLabel", anchor="w")
         self.status_label.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(design.SP_2, 0))

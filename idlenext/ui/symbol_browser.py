@@ -383,8 +383,8 @@ class SymbolBrowser(ttk.Frame):
         self.filter_border.pack(fill="x", padx=design.SP_3, pady=(0, design.SP_2))
         self.filter_box = tk.Frame(self.filter_border, bd=0, highlightthickness=0)
         self.filter_box.pack(fill="x", padx=1, pady=1)
-        self.filter_var = tk.StringVar()
-        self._entry_var = tk.StringVar()
+        self.filter_var = tk.StringVar(master=self)
+        self._entry_var = tk.StringVar(master=self)
         self.filter_entry = tk.Entry(self.filter_box, textvariable=self._entry_var, bd=0,
                                      relief="flat", highlightthickness=0, takefocus=True)
         self.filter_entry.pack(side="left", fill="x", expand=True,
@@ -853,7 +853,7 @@ class SymbolSearchDialog(tk.Toplevel):
         main_frame.pack(fill="both", expand=True)
 
         # Search entry
-        self.search_var = tk.StringVar()
+        self.search_var = tk.StringVar(master=self)
         self.search_entry = ttk.Entry(main_frame, textvariable=self.search_var,
                                        font=("Monospace", 11))
         self.search_entry.pack(fill="x", pady=(0, 10))

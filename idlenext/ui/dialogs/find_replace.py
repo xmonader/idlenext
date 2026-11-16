@@ -45,16 +45,16 @@ class FindReplaceDialog(Dialog):
 
         ttk.Label(body, text="Find", style="DialogMuted.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
-        self.find_var = tk.StringVar()
+        self.find_var = tk.StringVar(master=self)
         self.find_entry = PlaceholderEntry(body, placeholder="Search text", width=34,
                                            textvariable=self.find_var)
         self.find_entry.grid(row=0, column=1, sticky="ew", pady=(0, pad))
 
         toggles = ttk.Frame(body, style="Dialog.TFrame")
         toggles.grid(row=0, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
-        self.case_var = tk.BooleanVar(value=False)
-        self.word_var = tk.BooleanVar(value=False)
-        self.regex_var = tk.BooleanVar(value=False)
+        self.case_var = tk.BooleanVar(master=self, value=False)
+        self.word_var = tk.BooleanVar(master=self, value=False)
+        self.regex_var = tk.BooleanVar(master=self, value=False)
         for text, var, tip in (("Aa", self.case_var, "Match case"),
                                ("ab", self.word_var, "Whole word"),
                                (".*", self.regex_var, "Regular expression")):
@@ -63,12 +63,12 @@ class FindReplaceDialog(Dialog):
 
         ttk.Label(body, text="Replace", style="DialogMuted.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, design.SP_3))
-        self.replace_var = tk.StringVar()
+        self.replace_var = tk.StringVar(master=self)
         self.replace_entry = PlaceholderEntry(body, placeholder="Replacement", width=34,
                                               textvariable=self.replace_var)
         self.replace_entry.grid(row=1, column=1, columnspan=2, sticky="ew")
 
-        self.status_var = tk.StringVar()
+        self.status_var = tk.StringVar(master=self)
         self.status_label = ttk.Label(body, textvariable=self.status_var,
                                       style="DialogSmall.TLabel", anchor="w")
         self.status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(pad, 0))

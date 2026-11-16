@@ -154,7 +154,7 @@ class CommandPalette(tk.Toplevel):
 
         top = ttk.Frame(self._surface, style="Dialog.TFrame")
         top.pack(fill="x", padx=design.SP_4, pady=(design.SP_3, design.SP_2))
-        self.search_var = tk.StringVar()
+        self.search_var = tk.StringVar(master=self)
         self.search_entry = ttk.Entry(top, textvariable=self.search_var, style="Palette.TEntry",
                                       font=self._f_input)
         self.search_entry.pack(fill="x")

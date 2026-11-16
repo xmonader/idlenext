@@ -151,7 +151,7 @@ class MainWindow(ttk.Frame):
         # Theme submenu
         theme_menu = tk.Menu(view_menu, tearoff=0)
         view_menu.add_cascade(label="Theme", menu=theme_menu)
-        self._theme_var = tk.StringVar(value=self.settings.theme)
+        self._theme_var = tk.StringVar(master=self, value=self.settings.theme)
         for theme_name in get_theme_names():
             theme_menu.add_radiobutton(
                 label=theme_name.title(),
@@ -161,19 +161,19 @@ class MainWindow(ttk.Frame):
             )
 
         view_menu.add_separator()
-        self._sidebar_var = tk.BooleanVar(value=True)
+        self._sidebar_var = tk.BooleanVar(master=self, value=True)
         view_menu.add_checkbutton(label="Show sidebar", variable=self._sidebar_var,
                                    command=self._toggle_sidebar)
-        self._outline_var = tk.BooleanVar(value=True)
+        self._outline_var = tk.BooleanVar(master=self, value=True)
         view_menu.add_checkbutton(label="Show outline", variable=self._outline_var,
                                    command=self._toggle_outline)
-        self._shell_var = tk.BooleanVar(value=True)
+        self._shell_var = tk.BooleanVar(master=self, value=True)
         view_menu.add_checkbutton(label="Show shell", variable=self._shell_var,
                                    command=self._toggle_shell)
-        self._debug_var = tk.BooleanVar(value=False)
+        self._debug_var = tk.BooleanVar(master=self, value=False)
         view_menu.add_checkbutton(label="Show debug panel", variable=self._debug_var,
                                    command=self._toggle_debug)
-        self._minimap_var = tk.BooleanVar(value=False)
+        self._minimap_var = tk.BooleanVar(master=self, value=False)
         view_menu.add_checkbutton(label="Show minimap", variable=self._minimap_var,
                                    command=self._toggle_minimap)
         view_menu.add_separator()

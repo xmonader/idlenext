@@ -89,18 +89,18 @@ class StatusBar(tk.Frame):
         self._on_goto_line: Optional[Callable[[], None]] = None
         self._on_stop: Optional[Callable[[], None]] = None
 
-        self.position_var = tk.StringVar(value="Ln 1, Col 1")
-        self.indent_var = tk.StringVar(value="Spaces: 4")
-        self.encoding_var = tk.StringVar(value="UTF-8")
-        self.newline_var = tk.StringVar(value="LF")
+        self.position_var = tk.StringVar(master=self, value="Ln 1, Col 1")
+        self.indent_var = tk.StringVar(master=self, value="Spaces: 4")
+        self.encoding_var = tk.StringVar(master=self, value="UTF-8")
+        self.newline_var = tk.StringVar(master=self, value="LF")
         _, version = detect_python()
-        self.python_var = tk.StringVar(value=f"Python {version}")
-        self.mode_var = tk.StringVar(value="INS")
-        self.selection_var = tk.StringVar(value="")
-        self.modified_var = tk.StringVar(value="")
-        self.message_var = tk.StringVar(value="")
-        self.run_var = tk.StringVar(value="")
-        self.debug_var = tk.StringVar(value="")
+        self.python_var = tk.StringVar(master=self, value=f"Python {version}")
+        self.mode_var = tk.StringVar(master=self, value="INS")
+        self.selection_var = tk.StringVar(master=self, value="")
+        self.modified_var = tk.StringVar(master=self, value="")
+        self.message_var = tk.StringVar(master=self, value="")
+        self.run_var = tk.StringVar(master=self, value="")
+        self.debug_var = tk.StringVar(master=self, value="")
 
         self._hairline = tk.Frame(self, height=1, borderwidth=0,
                                   highlightthickness=0)
