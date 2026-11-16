@@ -2,6 +2,7 @@
 
 import logging
 import os
+import queue
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional, Dict, List
@@ -42,6 +43,9 @@ class MainWindow(ttk.Frame):
         self._regex_dialog: Optional[RegexTesterDialog] = None
         self._search_in_files_dialog: Optional[SearchInFilesDialog] = None
         self._symbol_extractor = SymbolExtractor()
+        self._modified_timers: Dict[str, str] = {}  # tab_id -> after id
+        self._debug_queue: "queue.Queue" = queue.Queue()
+        self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
 
@@ -71,6 +75,9 @@ class MainWindow(ttk.Frame):
         self._new_file()
 
         self._restore_last_project()
+
+        self.bind("<Destroy>", self._on_window_destroy, add="+")
+        self._poll_debug_events()
 
     def _create_menu(self) -> None:
         """Create the menu bar."""
@@ -313,6 +320,35 @@ class MainWindow(ttk.Frame):
         self.settings.theme = theme_name
         self._apply_theme()
 
+    def _on_window_destroy(self, event) -> None:
+        if event.widget is self:
+            self._stop_polling()
+
+    def _stop_polling(self) -> None:
+        """Cancel every pending after() callback owned by the main window."""
+        if self._debug_poll_id is not None:
+            try:
+                self.after_cancel(self._debug_poll_id)
+            except tk.TclError:
+                pass
+            self._debug_poll_id = None
+        for tab_id in list(self._modified_timers):
+            self._cancel_modified_timer(tab_id)
+
+    def _poll_debug_events(self) -> None:
+        """Drain debugger events (queued from any thread) on the Tk thread."""
+        self._debug_poll_id = None
+        for _ in range(200):  # bound the work done per tick
+            try:
+                event = self._debug_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._handle_debug_event(event)
+        try:
+            self._debug_poll_id = self.after(50, self._poll_debug_events)
+        except tk.TclError:
+            self._debug_poll_id = None
+
     def _report_callback_exception(self, exc_type, exc_value, exc_tb) -> None:
         """Log an exception from a Tk callback and tell the user."""
         logging.getLogger(__name__).error(
@@ -496,6 +532,17 @@ class MainWindow(ttk.Frame):
         if not filepath:
             return False
 
+        # Refuse to overwrite a file that is open (possibly unsaved) elsewhere
+        for other in self.tab_manager.get_all_tab_ids():
+            other_path = self.tab_manager.get_tab_filepath(other)
+            if (other != tab_id and other_path
+                    and os.path.realpath(other_path) == os.path.realpath(filepath)):
+                messagebox.showerror(
+                    "Save As",
+                    f"{filepath} is already open in another tab.\n"
+                    "Close that tab first or choose a different name.")
+                return False
+
         return self._do_save(tab_id, filepath)
 
     def _do_save(self, tab_id: str, filepath: str) -> bool:
@@ -526,12 +573,21 @@ class MainWindow(ttk.Frame):
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
 
-    def _save_all(self) -> None:
-        """Save all modified files."""
+    def _save_all(self) -> bool:
+        """Save all modified files. Returns True if every one was saved.
+
+        Untitled tabs are skipped (they need a name) and count as unsaved.
+        """
+        ok = True
         for tab_id in self.tab_manager.get_modified_tabs():
             editor = self._editors.get(tab_id)
             if editor and editor.filepath:
-                self._do_save(tab_id, editor.filepath)
+                ok = self._do_save(tab_id, editor.filepath) and ok
+            else:
+                ok = False
+        if not ok:
+            self.status_bar.set_message("Some files were not saved", 5000)
+        return ok
 
     def _close_tab(self) -> None:
         """Close the current tab."""
@@ -543,6 +599,7 @@ class MainWindow(ttk.Frame):
         """Handle tab close request. Returns True if OK to close."""
         if not self._confirm_close(tab_id, filepath):
             return False
+        self._cancel_modified_timer(tab_id)
         self._editors.pop(tab_id, None)
         return True
 
@@ -592,6 +649,8 @@ class MainWindow(ttk.Frame):
                 self.project.save_metadata()
             except OSError as e:
                 logging.getLogger(__name__).error("Could not save project metadata: %s", e)
+
+        self._stop_polling()
 
         # Stop child processes and the debuggee before the window goes away
         self.shell.shutdown()
@@ -935,6 +994,11 @@ class MainWindow(ttk.Frame):
         if not editor:
             return
 
+        if self.debugger.is_running:
+            messagebox.showinfo("Debug", "A debugging session is already running.\n"
+                                "Stop it first (Shift+F5).")
+            return
+
         # Save first
         if editor.modified:
             if not self._save_file():
@@ -1012,12 +1076,8 @@ class MainWindow(ttk.Frame):
 
     def _on_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event from debugger."""
-        # Schedule on main thread; the window may already be gone (quit while
-        # the debuggee thread is still emitting events).
-        try:
-            self.parent.after(0, lambda: self._handle_debug_event(event))
-        except (RuntimeError, tk.TclError):
-            pass
+        # May be called from any thread: never touch Tk here, just enqueue.
+        self._debug_queue.put(event)
 
     def _handle_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event on main thread."""
@@ -1057,11 +1117,28 @@ class MainWindow(ttk.Frame):
 
     def _on_editor_modified(self, tab_id: str, modified: bool) -> None:
         """Handle editor modification state change."""
-        self.tab_manager.set_modified(tab_id, modified)
+        # Fires on every edit: only touch the UI when the state changes
+        if self.tab_manager.is_modified(tab_id) != modified:
+            self.tab_manager.set_modified(tab_id, modified)
         if tab_id == self.tab_manager.get_current_tab_id():
             self.status_bar.set_modified(modified)
-            # Schedule symbol browser update
-            self.after(500, self._update_symbol_browser)
+            # Debounced symbol browser update: one pending timer per editor
+            self._cancel_modified_timer(tab_id)
+            self._modified_timers[tab_id] = self.after(
+                500, lambda: self._run_modified_timer(tab_id))
+
+    def _cancel_modified_timer(self, tab_id: str) -> None:
+        after_id = self._modified_timers.pop(tab_id, None)
+        if after_id is not None:
+            try:
+                self.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def _run_modified_timer(self, tab_id: str) -> None:
+        self._modified_timers.pop(tab_id, None)
+        if tab_id in self._editors and tab_id == self.tab_manager.get_current_tab_id():
+            self._update_symbol_browser()
 
     def _on_cursor_move(self, line: int, col: int) -> None:
         """Handle cursor position change."""

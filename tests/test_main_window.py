@@ -148,3 +148,95 @@ def test_restore_last_project(env, tmp_path):
     win.settings.set("last_project", str(tmp_path / "gone"))
     win._restore_last_project()
     assert win._project_path is None
+
+
+def test_modified_events_use_one_debounced_timer(env, monkeypatch):
+    root, win = env
+    tab_id = win.tab_manager.get_current_tab_id()
+    calls = []
+    orig = win._run_modified_timer
+    monkeypatch.setattr(win, "_run_modified_timer",
+                        lambda t: (calls.append(t), orig(t)))
+    for _ in range(50):
+        win._on_editor_modified(tab_id, True)
+    assert len(win._modified_timers) == 1
+    end = __import__("time").monotonic() + 1.5
+    while __import__("time").monotonic() < end:
+        root.update()
+        __import__("time").sleep(0.01)
+    assert calls == [tab_id]
+    assert win._modified_timers == {}
+
+
+def test_close_cancels_pending_timer(env, monkeypatch):
+    root, win = env
+    tab_id = win.tab_manager.get_current_tab_id()
+    win._on_editor_modified(tab_id, False)
+    assert tab_id in win._modified_timers
+    win.tab_manager.remove_tab(tab_id)
+    assert tab_id not in win._modified_timers
+
+
+def test_save_as_onto_open_path_is_refused(env, tmp_path, monkeypatch):
+    root, win = env
+    (tmp_path / "a.py").write_text("a\n", encoding="utf-8")
+    win._open_file(str(tmp_path / "a.py"))
+    win._new_file()
+    t2 = win.tab_manager.get_current_tab_id()
+    win._editors[t2].set_text("other\n")
+    errors = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: errors.append(a))
+    from tkinter import filedialog
+    monkeypatch.setattr(filedialog, "asksaveasfilename",
+                        lambda **k: str(tmp_path / "a.py"))
+    assert win._save_file_as() is False
+    assert errors
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "a\n"
+
+
+def test_save_all_reports_failure(env, tmp_path, monkeypatch):
+    root, win = env
+    t1, _ = open_modified(win, tmp_path / "a.py")
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
+    monkeypatch.setattr(win, "_do_save", lambda *a: False)
+    assert win._save_all() is False
+    monkeypatch.undo()
+    assert win._save_all() is True
+
+
+def test_debug_events_are_marshalled_via_queue(env, monkeypatch):
+    import threading
+    root, win = env
+    seen = []
+    monkeypatch.setattr(win, "_handle_debug_event",
+                        lambda e: seen.append((e, threading.current_thread())))
+    t = threading.Thread(target=win._on_debug_event, args=("evt",))
+    t.start()
+    t.join()
+    assert seen == []  # nothing ran on the worker thread
+    import time
+    end = time.monotonic() + 2
+    while not seen and time.monotonic() < end:
+        root.update()
+        time.sleep(0.01)
+    assert seen[0][0] == "evt"
+    assert seen[0][1] is threading.main_thread()
+
+
+def test_destroy_cancels_debug_poll(env):
+    root, win = env
+    assert win._debug_poll_id is not None
+    win.destroy()
+    assert win._debug_poll_id is None
+    root.update()
+
+
+def test_start_debug_refused_while_running(env, tmp_path, monkeypatch):
+    root, win = env
+    infos = []
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: infos.append(a))
+    monkeypatch.setattr(type(win.debugger), "is_running", property(lambda s: True))
+    started = []
+    monkeypatch.setattr(win.debugger, "start_file", lambda p: started.append(p))
+    win._start_debug()
+    assert infos and not started
