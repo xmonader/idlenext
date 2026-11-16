@@ -4,6 +4,7 @@ import gc
 import tkinter as tk
 
 from idlenext.core.settings import Settings
+from idlenext.resources.icon import install_app_icon
 from idlenext.services.syntax.themes import appearance_for
 from idlenext.ui import design
 from idlenext.ui.main_window import MainWindow
@@ -36,6 +37,8 @@ class IdleNextApp:
             code_family=self.settings.font_family,
             code_size=self.settings.font_size,
         )
+
+        install_app_icon(self.root)
 
         # Create main window
         self.main_window = MainWindow(self.root, self.settings)
