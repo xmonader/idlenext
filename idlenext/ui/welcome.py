@@ -112,6 +112,7 @@ class WelcomeScreen(ttk.Frame):
         row = ttk.Frame(parent)
         row.pack(anchor="w", fill="x", pady=2)
         button = ttk.Button(row, text=text, command=command, width=16,
+                            padding=(design.SP_3, 6),
                             style="Accent.TButton" if accent else "Ghost.TButton",
                             cursor="hand2")
         button.pack(side="left")
