@@ -1,12 +1,32 @@
 """Debugger implementation using bdb.Bdb."""
 
 import bdb
+import ctypes
+import logging
 import sys
 import os
 import threading
 import queue
 from typing import Optional, Callable, Dict, List, Any
 from dataclasses import dataclass
+
+
+logger = logging.getLogger(__name__)
+
+_THIS_FILE = os.path.abspath(__file__)
+_SKIPPED_FILES = {
+    _THIS_FILE,
+    os.path.abspath(bdb.__file__),
+    os.path.abspath(threading.__file__),
+}
+
+
+class _DebuggerKill(BaseException):
+    """Raised asynchronously in the debuggee thread to abort runaway code.
+
+    Derives from BaseException so user code's ``except Exception`` cannot
+    swallow it (bdb.BdbQuit is an Exception subclass).
+    """
 
 
 @dataclass
@@ -67,10 +87,17 @@ class IdleNextDebugger(bdb.Bdb):
 
     def _send_event(self, event: DebugEvent) -> None:
         """Send an event to the UI."""
-        self._event_queue.put(event)
-        if self._on_event:
-            # Schedule callback on main thread
+        if not self._on_event:
+            # Only buffer when nobody consumes via callback; otherwise the
+            # queue (and the locals it references) would grow without bound.
+            self._event_queue.put(event)
+            return
+        try:
+            # NOTE: runs on the debuggee thread; the callback must marshal
+            # to the Tk main thread itself.
             self._on_event(event)
+        except Exception:
+            logger.exception("debug event callback failed")
 
     def get_event(self, timeout: Optional[float] = None) -> Optional[DebugEvent]:
         """Get next event from queue."""
@@ -100,9 +127,9 @@ class IdleNextDebugger(bdb.Bdb):
 
     def _is_debugger_frame(self, filename: str) -> bool:
         """Check if a frame belongs to the debugger itself."""
-        return ('idlenext' in filename and 'debugger' in filename) or \
-               'bdb.py' in filename or \
-               'threading.py' in filename
+        if filename.startswith('<'):
+            return False
+        return os.path.abspath(filename) in _SKIPPED_FILES
 
     # Override bdb methods
 
@@ -114,18 +141,21 @@ class IdleNextDebugger(bdb.Bdb):
         filename = frame.f_code.co_filename
         lineno = frame.f_lineno
 
-        # Check custom breakpoints
-        should_stop = False
-        if self.breakpoint_manager:
-            should_stop = self.breakpoint_manager.should_break(
-                filename, lineno, frame.f_locals
-            )
+        should_stop = self.stop_here(frame)
+        if not should_stop:
+            if self.breakpoint_manager:
+                # The manager owns conditions / ignore counts; bdb only knows
+                # which lines to trap. Frame filenames may differ from the
+                # manager's keys only by canonicalization.
+                key = filename
+                if not self.breakpoint_manager.has(key, lineno):
+                    key = self.canonic(filename)
+                should_stop = self.breakpoint_manager.should_break(
+                    key, lineno, frame.f_locals, frame.f_globals)
+            else:
+                should_stop = self.break_here(frame)
 
-        # Also check bdb breakpoints
-        if not should_stop and self.break_here(frame):
-            should_stop = True
-
-        if should_stop or self.stop_here(frame):
+        if should_stop:
             self._current_frame = frame
             self._send_event(DebugEvent(
                 type='line',
@@ -134,7 +164,10 @@ class IdleNextDebugger(bdb.Bdb):
                 function=frame.f_code.co_name,
                 stack=self._get_stack_frames(frame),
             ))
-            self._wait_for_command(frame)
+            try:
+                self._wait_for_command(frame)
+            finally:
+                self._current_frame = None
 
     def user_call(self, frame, argument_list):
         """Called when entering a function."""
@@ -180,11 +213,28 @@ class IdleNextDebugger(bdb.Bdb):
         ))
         self._wait_for_command(frame)
 
+    def _sync_breakpoints(self) -> None:
+        """Mirror the BreakpointManager's enabled breakpoints into bdb."""
+        self.clear_all_breaks()
+        if not self.breakpoint_manager:
+            return
+        for filepath, bps in self.breakpoint_manager.get_all().items():
+            for line, bp in list(bps.items()):
+                if bp.enabled:
+                    err = self.set_break(filepath, line)
+                    if err:
+                        logger.debug("breakpoint not set: %s", err)
+
     def _wait_for_command(self, frame):
         """Wait for a command from the UI."""
         while True:
             try:
                 cmd = self._command_queue.get(timeout=0.1)
+
+                if cmd in ('continue', 'step', 'next', 'return'):
+                    # Pick up breakpoints toggled while paused; must happen
+                    # before set_continue decides whether to drop tracing.
+                    self._sync_breakpoints()
 
                 if cmd == 'continue':
                     self.set_continue()
@@ -204,7 +254,7 @@ class IdleNextDebugger(bdb.Bdb):
 
             except queue.Empty:
                 if self._stop_requested:
-                    raise bdb.BdbQuit()
+                    raise bdb.BdbQuit() from None
 
     # Public API
 
@@ -217,7 +267,17 @@ class IdleNextDebugger(bdb.Bdb):
             filename: Filename for error messages
             globals_dict: Optional globals dictionary
         """
+        if self._thread and self._thread.is_alive():
+            self.stop()
         self._stop_requested = False
+        # Drop commands queued for a previous session (e.g. a 'stop' sent
+        # while idle) so they cannot abort or steer this one.
+        while True:
+            try:
+                self._command_queue.get_nowait()
+            except queue.Empty:
+                break
+        self.reset()
         self._running = True
 
         if globals_dict is None:
@@ -229,19 +289,19 @@ class IdleNextDebugger(bdb.Bdb):
 
         def run_thread():
             try:
-                # Set up breakpoints
-                if self.breakpoint_manager:
-                    for filepath, bps in self.breakpoint_manager.get_all().items():
-                        for line, bp in bps.items():
-                            if bp.enabled:
-                                self.set_break(filepath, line)
+                self._sync_breakpoints()
 
                 # Compile and run
                 compiled = compile(code, filename, 'exec')
                 self.run(compiled, globals_dict)
+                if self._stop_requested:
+                    # bdb.run() swallows BdbQuit, so report the stop here.
+                    self._send_event(DebugEvent(type='stopped'))
 
-            except bdb.BdbQuit:
+            except (bdb.BdbQuit, _DebuggerKill):
                 self._send_event(DebugEvent(type='stopped'))
+            except SystemExit:
+                pass  # script called sys.exit(): a normal finish
             except Exception as e:
                 self._send_event(DebugEvent(
                     type='exception',
@@ -249,6 +309,7 @@ class IdleNextDebugger(bdb.Bdb):
                 ))
             finally:
                 self._running = False
+                self._current_frame = None
                 self._send_event(DebugEvent(type='finished'))
 
         self._thread = threading.Thread(target=run_thread, daemon=True)
@@ -275,17 +336,24 @@ class IdleNextDebugger(bdb.Bdb):
         if file_dir not in sys.path:
             sys.path.insert(0, file_dir)
 
-        self.start(code, filepath, globals_dict)
+        self.start(code, os.path.abspath(filepath), globals_dict)
 
     def stop(self) -> None:
         """Stop debugging."""
         self._stop_requested = True
         self._command_queue.put('stop')
 
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
+        thread = self._thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=0.5)
+            if thread.is_alive():
+                # Runaway code (no breakpoint, so no trace callbacks): abort it
+                # by injecting an exception into the debuggee thread.
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                    ctypes.c_ulong(thread.ident), ctypes.py_object(_DebuggerKill))
+                thread.join(timeout=0.5)
 
-        self._running = False
+        self._running = thread is not None and thread.is_alive()
 
     def step(self) -> None:
         """Step to next line (into functions)."""
