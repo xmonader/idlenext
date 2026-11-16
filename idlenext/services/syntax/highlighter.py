@@ -120,6 +120,7 @@ class SyntaxHighlighter:
         # Set tag priorities (higher = more priority)
         self.text.tag_raise('comment')  # Comments should override everything
         self.text.tag_raise('string')
+        self.text.tag_raise('sel')  # selection stays above line/bracket tints
 
     def set_theme(self, theme: Theme):
         """Change the highlighting theme."""
@@ -132,6 +133,8 @@ class SyntaxHighlighter:
             foreground=theme.foreground,
             insertbackground=theme.cursor,
             selectbackground=theme.selection,
+            selectforeground=theme.foreground,
+            inactiveselectbackground=theme.selection,
         )
 
         # Re-highlight all text
