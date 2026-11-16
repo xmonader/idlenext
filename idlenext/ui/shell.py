@@ -280,6 +280,8 @@ class PythonShell(ttk.Frame):
     per Run File.
     """
 
+    _GHOST = "PanelGhost.TButton"
+
     def __init__(self, parent, settings=None, **kwargs):
         super().__init__(parent, **kwargs)
 
@@ -344,11 +346,11 @@ class PythonShell(ttk.Frame):
                     pady=(design.SP_1, design.SP_1))
         ttk.Label(header, text="Python shell", style="PanelHeading.TLabel").pack(
             side="left")
-        self.btn_stop = ttk.Button(header, text="Stop", style="Ghost.TButton",
+        self.btn_stop = ttk.Button(header, text="Stop", style=self._GHOST,
                                    command=self.stop, state="disabled")
-        self.btn_restart = ttk.Button(header, text="Restart", style="Ghost.TButton",
+        self.btn_restart = ttk.Button(header, text="Restart", style=self._GHOST,
                                       command=self.reset)
-        self.btn_clear = ttk.Button(header, text="Clear", style="Ghost.TButton",
+        self.btn_clear = ttk.Button(header, text="Clear", style=self._GHOST,
                                     command=self.clear)
         for btn in (self.btn_stop, self.btn_restart, self.btn_clear):
             btn.pack(side="right", padx=(0, design.SP_1))
@@ -399,9 +401,27 @@ class PythonShell(ttk.Frame):
         except tk.TclError:
             pass
 
+    def _style_ghost_buttons(self, t) -> None:
+        """Ghost buttons that blend into the panel surface (not the window's)."""
+        style = ttk.Style(self)
+        bg = t["panel_bg"]
+        style.configure(self._GHOST, background=bg, foreground=t["text_muted"],
+                        bordercolor=bg, lightcolor=bg, darkcolor=bg,
+                        padding=(design.SP_2, 2), borderwidth=0,
+                        font=design.font(self, "ui_small"))
+        style.map(self._GHOST,
+                  background=[("disabled", bg), ("pressed", t["pressed_bg"]),
+                              ("active", t["hover_bg"])],
+                  lightcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  darkcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  bordercolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  foreground=[("disabled", t["text_disabled"]),
+                              ("active", t["text"])])
+
     def _apply_theme(self) -> None:
         """Colour the text area and its tags from the design tokens."""
         t = design.current(self)
+        self._style_ghost_buttons(t)
         self.text.configure(
             background=t["panel_bg"],
             foreground=t["text"],
@@ -762,7 +782,7 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return
 
-        self._write(f">>> # Running {filepath}...\n", "system")
+        self._write(f"# Running {os.path.basename(path)}\n", "system")
         self._lock_input()
         try:
             self._script = _Proc([sys.executable, "-u", path],
@@ -782,7 +802,7 @@ class PythonShell(ttk.Frame):
             return
 
         lines = source.strip().split('\n')
-        self._write(f">>> # Running {len(lines)} line(s)...\n", "system")
+        self._write(f"# Running {len(lines)} line(s)\n", "system")
         self._lock_input()
         self._send_command({"cmd": "exec", "source": source,
                             "filename": "<selection>"})
