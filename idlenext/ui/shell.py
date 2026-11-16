@@ -730,6 +730,19 @@ class PythonShell(ttk.Frame):
         self._write("Interpreter reset.\n", "stdout")
         self._show_prompt()
 
+    def write_output(self, text: str, is_error: bool = False) -> None:
+        """Append text produced elsewhere (e.g. the debuggee) to the shell.
+
+        Chunks need not be line-aligned. Must be called on the Tk thread.
+        """
+        if text:
+            self._write_output(text, "stderr" if is_error else "stdout")
+
+    def show_prompt(self) -> None:
+        """Show a fresh prompt unless user code currently owns the shell."""
+        if not self._running_code:
+            self._show_prompt()
+
     def get_history(self) -> List[str]:
         """Get command history."""
         return self._history.copy()

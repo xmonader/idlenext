@@ -341,3 +341,34 @@ def test_replace_all_skips_dirty_and_reloads_clean_open_files(env, tmp_path, mon
     assert not win.tab_manager.is_modified(ctab)
     assert "unsaved" in win._editors[dtab].get_text()      # edits kept
     d.destroy()
+
+
+def test_real_debug_run_output_reaches_shell(env, tmp_path):
+    import time
+    root, win = env
+    script = tmp_path / "dbg.py"
+    script.write_text("import sys\nprint('hello-out')\nprint('hello-err', file=sys.stderr)\n",
+                      encoding="utf-8")
+    win._open_file(str(script))
+    seen = []
+    orig = win._handle_debug_event
+    win._handle_debug_event = lambda e: (seen.append(e.type), orig(e))
+    win._start_debug()
+    end = time.monotonic() + 15
+    shell_text = lambda: win.shell.text.get("1.0", "end-1c")
+    continued = False
+    while time.monotonic() < end and "[Debug session finished]" not in shell_text():
+        root.update()
+        if "line" in seen and not continued:  # paused on entry
+            continued = True
+            win._debug_continue()
+        time.sleep(0.02)
+    out = shell_text()
+    assert "hello-out" in out and "hello-err" in out
+    assert "[Debug session finished]" in out
+    # stderr chunk is styled as an error
+    ranges = win.shell.text.tag_ranges("stderr")
+    assert any("hello-err" in win.shell.text.get(ranges[i], ranges[i + 1])
+               for i in range(0, len(ranges), 2))
+    assert not win.debugger.is_running
+    win.debugger.stop()

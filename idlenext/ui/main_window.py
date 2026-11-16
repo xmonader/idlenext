@@ -1018,7 +1018,14 @@ class MainWindow(ttk.Frame):
 
         # Start debugger
         self.debug_panel.on_debug_start()
-        self.debugger.start_file(editor.filepath)
+        self.shell.write_output(f"\n[Debugging {editor.filepath}]\n")
+        try:
+            self.debugger.start_file(editor.filepath)
+        except Exception as e:
+            logging.getLogger(__name__).exception("Could not start debugger")
+            messagebox.showerror("Debug", f"Could not start debugging:\n{e}")
+            self._clear_debug_display()
+            self.debug_panel.on_debug_event(DebugEvent(type='stopped'))
 
     def _stop_debug(self) -> None:
         """Stop debugging."""
@@ -1096,15 +1103,24 @@ class MainWindow(ttk.Frame):
         """Handle debug event on main thread."""
         self.debug_panel.on_debug_event(event)
 
-        if event.type == 'line':
-            # Open file and show line
-            self._open_file(event.filename)
+        if event.type == 'output':
+            self.shell.write_output(event.text, is_error=(event.stream == 'stderr'))
+
+        elif event.type == 'line':
+            # Open file and show line (skip pseudo-files like "<string>")
+            if event.filename and os.path.isfile(event.filename):
+                self._open_file(event.filename)
             editor = self._get_current_editor()
             if editor:
                 editor.goto_line(event.lineno)
                 editor.set_current_debug_line(event.lineno)
 
-        elif event.type in ('finished', 'stopped'):
+        elif event.type == 'finished':
+            self._clear_debug_display()
+            self.shell.write_output("\n[Debug session finished]\n")
+            self.shell.show_prompt()
+
+        elif event.type == 'stopped':
             self._clear_debug_display()
 
     def _clear_debug_display(self) -> None:
