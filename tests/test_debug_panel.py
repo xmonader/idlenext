@@ -22,7 +22,7 @@ def panel():
 
 
 def frame(name, **loc):
-    return StackFrame(filename="/x/" + name + ".py", lineno=1, function=name, locals=loc, globals={})
+    return StackFrame(filename="/x/" + name + ".py", lineno=1, function=name, locals={k: (repr(v), type(v).__name__) for k, v in loc.items()}, globals={})
 
 
 def names(p):
@@ -40,11 +40,18 @@ def test_selecting_outer_frame_shows_its_variables(panel):
     assert names(panel) == ["a"]
 
 
-def test_huge_container_repr_is_bounded(panel):
-    panel.on_debug_event(DebugEvent(type="line", stack=[frame("f", big=list(range(5_000_000)))]))
+def test_long_repr_is_truncated(panel):
+    panel.on_debug_event(DebugEvent(type="line", stack=[frame("f", big="x" * 5000)]))
     node = panel.variables_tree.get_children()[0]
     child = panel.variables_tree.get_children(node)[0]
     assert len(panel.variables_tree.item(child, "values")[0]) <= 103
+
+
+def test_output_event_does_not_change_state(panel):
+    panel.on_debug_event(DebugEvent(type="line", stack=[frame("f", a=1)]))
+    panel.on_debug_event(DebugEvent(type="output", stream="stdout", text="hi"))
+    assert names(panel) == ["a"]
+    assert str(panel.btn_step.cget("state")) == "normal"
 
 
 def test_breakpoint_list_uses_basename(panel):

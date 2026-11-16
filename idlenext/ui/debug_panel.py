@@ -1,18 +1,11 @@
 """Debug panel widget."""
 
 import os
-import reprlib
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, Dict, Any, List
+from typing import Optional, Callable, Dict, List
 
 from idlenext.services.debugger.debugger import DebugEvent, StackFrame
-
-
-_repr = reprlib.Repr()
-_repr.maxstring = _repr.maxother = 100
-_repr.maxlist = _repr.maxtuple = _repr.maxset = _repr.maxdict = 10
-_repr.maxlevel = 2
 
 
 class DebugPanel(ttk.Frame):
@@ -211,6 +204,9 @@ class DebugPanel(ttk.Frame):
             if event.stack:
                 self._update_variables(event.stack[-1])
 
+        elif event.type == 'output':
+            pass  # routed to the shell panel by the owner
+
         elif event.type == 'finished':
             self._set_state("stopped")
             self.status_label.configure(text="Execution finished")
@@ -227,39 +223,29 @@ class DebugPanel(ttk.Frame):
         self._clear_views()
 
     def _update_variables(self, frame: StackFrame) -> None:
-        """Update variables view from a stack frame."""
+        """Update variables view from a stack frame.
+
+        Frame variables are (repr, type_name) pairs produced by the debuggee
+        process; callables are already filtered out of globals there.
+        """
         self.variables_tree.delete(*self.variables_tree.get_children())
 
-        # Local variables
         locals_node = self.variables_tree.insert("", "end", text="Locals", open=True)
-        for name, value in sorted(frame.locals.items()):
+        for name, (value, type_name) in sorted(frame.locals.items()):
             if not name.startswith('__'):
-                self._add_variable(locals_node, name, value)
+                self._add_variable(locals_node, name, value, type_name)
 
-        # Global variables (subset)
         globals_node = self.variables_tree.insert("", "end", text="Globals", open=False)
-        for name, value in sorted(frame.globals.items()):
-            if not name.startswith('__') and not callable(value):
-                self._add_variable(globals_node, name, value)
+        for name, (value, type_name) in sorted(frame.globals.items()):
+            if not name.startswith('__'):
+                self._add_variable(globals_node, name, value, type_name)
 
-    def _add_variable(self, parent: str, name: str, value: Any) -> None:
-        """Add a variable to the tree."""
-        try:
-            # reprlib bounds the work: repr() of a huge container would
-            # freeze the UI thread.
-            value_str = _repr.repr(value)
-            if len(value_str) > 100:
-                value_str = value_str[:100] + "..."
-            type_str = type(value).__name__
-        except Exception:
-            value_str = "<error>"
-            type_str = "?"
-
-        self.variables_tree.insert(
-            parent, "end",
-            text=name,
-            values=(value_str, type_str)
-        )
+    def _add_variable(self, parent: str, name: str, value: str, type_name: str) -> None:
+        """Add a variable (already a repr string) to the tree."""
+        if len(value) > 100:
+            value = value[:100] + "..."
+        self.variables_tree.insert(parent, "end", text=name,
+                                   values=(value, type_name))
 
     def _update_stack(self, stack: List[StackFrame]) -> None:
         """Update call stack view."""
