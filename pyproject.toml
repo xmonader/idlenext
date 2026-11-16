@@ -48,3 +48,10 @@ where = ["."]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 timeout = 120
+
+[tool.ruff]
+target-version = "py38"
+
+[tool.ruff.lint]
+# Bug-class rules only; style is not enforced in CI.
+select = ["E9", "F", "B", "PLE"]
