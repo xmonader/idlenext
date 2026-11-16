@@ -1,0 +1,242 @@
+from types import SimpleNamespace
+
+import pytest
+
+from idlenext.ui.editor import CodeEditor
+
+
+@pytest.fixture
+def ed(root):
+    e = CodeEditor(root)
+    e.pack()
+    root.update()
+    yield e
+    if e.winfo_exists():
+        e.destroy()
+
+
+def type_text(ed, root, s):
+    ed.text.insert("insert", s)
+    root.update()
+
+
+# --- dirty tracking ---------------------------------------------------------
+
+def test_dirty_callback_and_every_edit_refreshes(ed, root):
+    states = []
+    ed.set_modified_callback(states.append)
+    refreshes = []
+    ed._highlighter.schedule_highlight = lambda *a, **k: refreshes.append(1)
+    type_text(ed, root, "a")
+    type_text(ed, root, "b")
+    type_text(ed, root, "c")
+    assert ed.modified and states == [True]
+    assert len(refreshes) == 3  # not only on the first edit after a save
+
+
+def test_save_then_edit_is_dirty_again(ed, root):
+    states = []
+    type_text(ed, root, "a")
+    ed.set_modified_callback(states.append)
+    ed.modified = False
+    states.clear()
+    type_text(ed, root, "b")
+    assert states == [True] and ed.modified
+
+
+def test_undo_back_to_saved_text_clears_dirty(ed, root):
+    ed.set_text("hello")
+    states = []
+    ed.set_modified_callback(states.append)
+    ed.text.insert("end", " world")
+    root.update()
+    assert ed.modified
+    ed.undo()
+    root.update()
+    assert ed.get_text() == "hello"
+    assert not ed.modified and states[-1] is False
+    ed.redo()
+    root.update()
+    assert ed.modified
+
+
+def test_undo_to_text_saved_midway(ed, root):
+    ed.text.insert("end", "one")
+    ed.text.edit_separator()
+    root.update()
+    ed.modified = False  # "saved" with 'one'
+    ed.text.insert("end", " two")
+    root.update()
+    assert ed.modified
+    ed.undo()
+    root.update()
+    assert ed.get_text() == "one" and not ed.modified
+
+
+def test_set_text_does_not_leave_dirty(ed, root):
+    states = []
+    type_text(ed, root, "x")
+    ed.set_modified_callback(states.append)
+    ed.set_text("fresh")
+    root.update()
+    assert not ed.modified and states[-1] is False
+    ed.undo()  # history cleared
+    assert ed.get_text() == "fresh"
+
+
+# --- auto-indent / undo -----------------------------------------------------
+
+def test_return_replaces_selection_and_is_one_undo_step(ed, root):
+    ed.set_text("def f():xyz")
+    ed.text.mark_set("insert", "1.8")
+    ed.text.tag_add("sel", "1.8", "1.11")
+    assert ed._on_return(None) == "break"
+    assert ed.get_text() == "def f():\n    "
+    ed.undo()
+    assert ed.get_text() == "def f():xyz"
+
+
+def test_backspace_with_tabs_removes_one_tab(ed):
+    ed.set_text("\t\tx")
+    ed.text.mark_set("insert", "1.2")
+    assert ed._on_backspace(None) == "break"
+    assert ed.get_text() == "\tx"
+
+
+def test_backspace_with_selection_defers_to_default(ed):
+    ed.set_text("    abc")
+    ed.text.mark_set("insert", "1.4")
+    ed.text.tag_add("sel", "1.0", "1.2")
+    assert ed._on_backspace(None) is None
+    assert ed.get_text() == "    abc"
+
+
+def test_backspace_zero_tab_width_does_not_crash(root):
+    e = CodeEditor(root, settings=SimpleNamespace(
+        tab_width=0, theme="light", get=lambda k, d=None: d))
+    e.set_text("    x")
+    e.text.mark_set("insert", "1.4")
+    e._on_backspace(None)
+    e.destroy()
+
+
+def test_indent_selection_ending_at_column_zero_skips_next_line(ed):
+    ed.set_text("a\nb\nc")
+    ed.text.tag_add("sel", "1.0", "3.0")
+    ed._indent_selection()
+    assert ed.get_text() == "    a\n    b\nc"
+    ed.undo()
+    assert ed.get_text() == "a\nb\nc"
+
+
+def test_dedent_selection_ending_at_column_zero_skips_next_line(ed):
+    ed.set_text("    a\n    b\n    c")
+    ed.text.tag_add("sel", "1.0", "3.0")
+    ed.dedent_selection()
+    assert ed.get_text() == "a\nb\n    c"
+
+
+# --- snippets ---------------------------------------------------------------
+
+def expand(ed, trigger):
+    ed.set_text(trigger)
+    ed.text.mark_set("insert", "end-1c")
+    assert ed._try_expand_snippet()
+
+
+def test_snippet_expansion_is_one_undo_step(ed):
+    expand(ed, "prop")
+    assert "def name(self)" in ed.get_text()
+    ed.undo()
+    assert ed.get_text() == "prop"
+
+
+def test_snippet_typing_in_placeholder_does_not_shift_later_stops(ed):
+    expand(ed, "def")
+    # first stop selected ('name'); type a longer name over it
+    ed.text.delete("sel.first", "sel.last")
+    ed.text.insert("insert", "long_function_name")
+    assert ed._on_tab(None) == "break"
+    assert ed.text.get("sel.first", "sel.last") == "params"
+
+
+def test_snippet_repeated_placeholder_is_one_stop_and_mirrored(ed):
+    expand(ed, "prop")
+    assert len(ed._snippet_tab_stops) == 1  # both ${1:name} are one stop
+    ed.text.delete("sel.first", "sel.last")
+    ed.text.insert("insert", "value")
+    ed._on_tab(None)
+    assert ed.get_text() == "@property\ndef value(self):\n    return self._value"
+    assert not ed._snippet_tab_stops and not ed._snippet_marks
+
+
+def test_tab_outside_snippet_region_is_normal_tab(ed):
+    ed.set_text("before\ndef")
+    ed.text.mark_set("insert", "end-1c")
+    assert ed._try_expand_snippet()
+    ed.text.tag_remove("sel", "1.0", "end")  # a click would clear the placeholder selection
+    ed.text.mark_set("insert", "1.3")
+    ed._on_tab(None)
+    assert not ed._snippet_tab_stops
+    assert ed.get_text().startswith("bef    ore\n")
+
+
+# --- completion -------------------------------------------------------------
+
+def test_completion_select_with_wide_chars_before_word(ed):
+    ed.set_text("s = '\U0001F600中' + pri")
+    ed.text.mark_set("insert", "end-1c")
+    ed._on_completion_select(SimpleNamespace(name="print"))
+    assert ed.get_text() == "s = '\U0001F600中' + print"
+    ed.undo()
+    assert ed.get_text() == "s = '\U0001F600中' + pri"
+
+
+def test_backspace_keyrelease_refreshes_visible_popup(ed):
+    calls = []
+    ed._completion_popup.is_visible = lambda: True
+    ed._trigger_completion = lambda ev: calls.append(ev.keysym)
+    ed._on_key_release(SimpleNamespace(keysym="BackSpace"))
+    assert calls == ["BackSpace"]
+
+
+# --- misc / lifecycle -------------------------------------------------------
+
+def test_replace_all_is_single_undo_step(ed):
+    ed.set_text("a b a b a")
+    assert ed.replace_text("a", "zz", all_occurrences=True) == 3
+    assert ed.get_text() == "zz b zz b zz"
+    ed.undo()
+    assert ed.get_text() == "a b a b a"
+
+
+def test_set_cursor_position_clamps(ed):
+    ed.set_text("abc")
+    ed.set_cursor_position(1, 0)
+    assert ed.get_cursor_position() == (1, 1)
+
+
+def test_destroy_cancels_pending_idle_callbacks(root):
+    e = CodeEditor(root)
+    e.pack()
+    root.update()
+    ran = []
+    e._highlighter.match_brackets = lambda: ran.append(1)
+    e._on_bracket(None)
+    assert e._idle_pending
+    e.destroy()
+    assert not e._idle_pending
+    root.update()
+    assert ran == []
+
+
+def test_destroy_cancels_pending_highlight(root):
+    e = CodeEditor(root)
+    e.pack()
+    e.text.insert("end", "x = 1")
+    root.update_idletasks()
+    e._highlighter.schedule_highlight(10_000)
+    pending = e._highlighter._pending_highlight
+    assert pending
+    e.destroy()
+    assert e._highlighter._pending_highlight is None

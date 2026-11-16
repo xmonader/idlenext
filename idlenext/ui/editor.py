@@ -2,13 +2,14 @@
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, Set, List
+from contextlib import contextmanager
+from typing import Optional, Callable, Set, List, Dict
 
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
-from idlenext.services.snippets.manager import SnippetManager, Snippet
+from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.minimap import Minimap
 
 
@@ -147,6 +148,9 @@ class CodeEditor(ttk.Frame):
         self.settings = settings
         self._filepath: Optional[str] = None
         self._modified = False
+        self._saved_text = ""  # snapshot used to detect undo back to clean state
+        self._undo_depth = 0
+        self._idle_pending: Dict[str, str] = {}
         self._on_modified: Optional[Callable[[bool], None]] = None
         self._on_cursor_move: Optional[Callable[[int, int], None]] = None
 
@@ -173,6 +177,7 @@ class CodeEditor(ttk.Frame):
         self._snippet_active = False
         self._snippet_tab_stops: List = []
         self._snippet_tab_index = 0
+        self._snippet_marks: List[str] = []
 
         # Apply theme
         self._apply_theme()
@@ -240,14 +245,14 @@ class CodeEditor(ttk.Frame):
 
         # Update minimap
         if self._minimap_visible:
-            self.minimap.update()
+            self.minimap.schedule_update()
 
     def _on_scrollbar(self, *args) -> None:
         """Handle scrollbar movement."""
         self.text.yview(*args)
         self.line_numbers.redraw()
         if self._minimap_visible:
-            self.minimap.update()
+            self.minimap.schedule_update()
 
     def _on_minimap_scroll(self, fraction: float) -> None:
         """Handle minimap click/drag to scroll."""
@@ -259,7 +264,7 @@ class CodeEditor(ttk.Frame):
         if show and not self._minimap_visible:
             self.minimap.pack(side="right", fill="y", before=self._v_scrollbar)
             self._minimap_visible = True
-            self.minimap.update()
+            self.minimap.schedule_update()
         elif not show and self._minimap_visible:
             self.minimap.pack_forget()
             self._minimap_visible = False
@@ -267,6 +272,62 @@ class CodeEditor(ttk.Frame):
     def toggle_minimap(self) -> None:
         """Toggle minimap visibility."""
         self.show_minimap(not self._minimap_visible)
+
+    def _after_idle_once(self, key: str, func: Callable[[], None]) -> None:
+        """Run func once at idle; coalesces repeats and is cancelled on destroy."""
+        if key in self._idle_pending:
+            return
+
+        def run():
+            self._idle_pending.pop(key, None)
+            try:
+                func()
+            except tk.TclError:
+                if self.winfo_exists():
+                    raise
+
+        self._idle_pending[key] = self.after_idle(run)
+
+    def destroy(self) -> None:
+        """Cancel pending timers before the widgets go away."""
+        for after_id in self._idle_pending.values():
+            try:
+                self.after_cancel(after_id)
+            except tk.TclError:
+                pass
+        self._idle_pending.clear()
+        pending = getattr(self._highlighter, "_pending_highlight", None)
+        if pending:
+            try:
+                self.text.after_cancel(pending)
+            except tk.TclError:
+                pass
+            self._highlighter._pending_highlight = None
+        super().destroy()
+
+    @contextmanager
+    def _undo_group(self):
+        """Make all edits inside the block a single undo step."""
+        if self._undo_depth == 0:
+            self.text.edit_separator()
+            self.text.configure(autoseparators=False)
+        self._undo_depth += 1
+        try:
+            yield
+        finally:
+            self._undo_depth -= 1
+            if self._undo_depth == 0:
+                self.text.edit_separator()
+                self.text.configure(autoseparators=True)
+
+    def _tab_width(self) -> int:
+        width = self.settings.tab_width if self.settings else 4
+        return width if isinstance(width, int) and width > 0 else 4
+
+    def _delete_selection(self) -> None:
+        """Delete the selection (if any), as a normal Return/typing would."""
+        if self.text.tag_ranges("sel"):
+            self.text.delete("sel.first", "sel.last")
 
     def _apply_theme(self) -> None:
         """Apply the current theme to the editor."""
@@ -283,6 +344,8 @@ class CodeEditor(ttk.Frame):
         """Bind editor events."""
         # Text modification
         self.text.bind("<<Modified>>", self._on_text_modified)
+        self.text.bind("<<Undo>>", self._on_undo_redo, add="+")
+        self.text.bind("<<Redo>>", self._on_undo_redo, add="+")
 
         # Key bindings
         self.text.bind("<KeyRelease>", self._on_key_release)
@@ -319,22 +382,40 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Configure>", lambda e: self.line_numbers.redraw())
 
     def _on_text_modified(self, event) -> None:
-        """Handle text modification."""
-        if self.text.edit_modified():
-            if not self._modified:
-                self._modified = True
-                if self._on_modified:
-                    self._on_modified(True)
+        """Handle text modification.
 
-            # Schedule syntax highlighting
-            self._highlighter.schedule_highlight()
+        Tk only emits <<Modified>> when its flag flips to True, so the flag is
+        cleared here to get one event per edit. Dirty state is tracked in
+        self._modified instead.
+        """
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
 
-            # Update line numbers
-            self.line_numbers.redraw()
+        if not self._modified:
+            self._modified = True
+            if self._on_modified:
+                self._on_modified(True)
 
-            # Update minimap
-            if self._minimap_visible:
-                self.after_idle(self.minimap.update)
+        # Schedule syntax highlighting
+        self._highlighter.schedule_highlight()
+
+        # Update line numbers
+        self.line_numbers.redraw()
+
+        # Update minimap (debounced)
+        if self._minimap_visible:
+            self.minimap.schedule_update()
+
+    def _on_undo_redo(self, event=None) -> None:
+        """After undo/redo, clear the dirty flag if text matches the saved text."""
+        self._after_idle_once("undo_check", self._sync_modified_with_saved)
+
+    def _sync_modified_with_saved(self) -> None:
+        if self._modified and self.get_text() == self._saved_text:
+            self._modified = False
+            if self._on_modified:
+                self._on_modified(False)
 
     def _on_key_release(self, event) -> None:
         """Handle key release for highlighting."""
@@ -343,7 +424,7 @@ class CodeEditor(ttk.Frame):
 
         # Update completions as user types (if popup is visible)
         if self._completion_popup.is_visible():
-            if event.keysym.isalnum() or event.keysym == 'underscore':
+            if event.keysym.isalnum() or event.keysym in ('underscore', 'BackSpace'):
                 # Re-trigger completion to filter results
                 self._trigger_completion(event)
 
@@ -381,6 +462,12 @@ class CodeEditor(ttk.Frame):
             self._completion_popup.select_current()
             return "break"
 
+        with self._undo_group():
+            self._delete_selection()
+            self._insert_newline_with_indent()
+        return "break"
+
+    def _insert_newline_with_indent(self) -> None:
         # Get current line
         line_idx = self.text.index("insert linestart")
         current_line = self.text.get(line_idx, "insert")
@@ -395,17 +482,15 @@ class CodeEditor(ttk.Frame):
 
         # Increase indent after colon
         if current_line.rstrip().endswith(':'):
-            tab_width = self.settings.tab_width if self.settings else 4
             use_tabs = self.settings.get("use_tabs", False) if self.settings else False
             if use_tabs:
                 indent += '\t'
             else:
-                indent += ' ' * tab_width
+                indent += ' ' * self._tab_width()
 
         # Insert newline with indent
         self.text.insert("insert", "\n" + indent)
         self.text.see("insert")
-        return "break"
 
     def _on_tab(self, event) -> None:
         """Handle tab key."""
@@ -415,25 +500,22 @@ class CodeEditor(ttk.Frame):
 
         # If we're in snippet mode, move to next tab stop
         if self._snippet_tab_stops:
-            self._next_tab_stop()
-            return "break"
+            if self._cursor_in_snippet():
+                self._next_tab_stop()
+                return "break"
+            self._cancel_snippet()  # cursor left the snippet: Tab is a normal Tab
 
         # Check if there's a selection (but not from snippet)
-        try:
-            sel_start = self.text.index("sel.first")
-            sel_end = self.text.index("sel.last")
-            # Indent selection
+        if self.text.tag_ranges("sel"):
             self._indent_selection()
             return "break"
-        except tk.TclError:
-            pass
 
         # Try to expand snippet
         if self._try_expand_snippet():
             return "break"
 
         # Insert tab/spaces
-        tab_width = self.settings.tab_width if self.settings else 4
+        tab_width = self._tab_width()
         use_tabs = self.settings.get("use_tabs", False) if self.settings else False
 
         if use_tabs:
@@ -455,12 +537,10 @@ class CodeEditor(ttk.Frame):
 
         # Find the word (snippet trigger)
         word = ""
-        word_start_col = 0
         for i in range(len(line_text) - 1, -1, -1):
             char = line_text[i]
             if char.isalnum() or char == '_':
                 word = char + word
-                word_start_col = i
             else:
                 break
 
@@ -483,19 +563,20 @@ class CodeEditor(ttk.Frame):
         # Expand the snippet
         expanded = self._snippet_manager.expand(snippet, indent)
 
-        # Delete the trigger word
-        line_num = cursor.split('.')[0]
-        word_start = f"{line_num}.{word_start_col}"
-        self.text.delete(word_start, cursor)
+        # Delete the trigger word (relative to the cursor: columns computed
+        # from Python strings can disagree with Tk's for wide characters)
+        word_start = self.text.index(f"insert-{len(word)}c")
 
-        # Insert the expanded text
-        self.text.insert(word_start, expanded.text)
+        with self._undo_group():
+            self.text.delete(word_start, "insert")
+
+            # Insert the expanded text
+            self.text.insert(word_start, expanded.text)
 
         # Handle tab stops
+        self._clear_snippet_marks()
         if expanded.tab_stops:
-            self._snippet_tab_stops = expanded.tab_stops
-            self._snippet_tab_index = 0
-            self._snippet_start_pos = word_start
+            self._begin_snippet(word_start, expanded)
             self._select_tab_stop(0)
         else:
             # Move cursor to final position
@@ -504,23 +585,76 @@ class CodeEditor(ttk.Frame):
 
         return True
 
+    def _clear_snippet_marks(self) -> None:
+        for name in self._snippet_marks:
+            try:
+                self.text.mark_unset(name)
+            except tk.TclError:
+                pass
+        self._snippet_marks = []
+
+    def _begin_snippet(self, start_index: str, expanded) -> None:
+        """Track tab stops with marks so edits inside placeholders don't shift later stops."""
+        text = self.text
+        base = text.index(start_index)
+        groups: Dict[int, List[int]] = {}
+        order: List[int] = []
+        stops = expanded.tab_stops
+        for n, stop in enumerate(stops):
+            text.mark_set(f"snip_s{n}", f"{base}+{stop.start}c")
+            text.mark_set(f"snip_e{n}", f"{base}+{stop.end}c")
+            text.mark_gravity(f"snip_s{n}", "left")
+            text.mark_gravity(f"snip_e{n}", "right")
+            self._snippet_marks += [f"snip_s{n}", f"snip_e{n}"]
+            if stop.index not in groups:
+                groups[stop.index] = []
+                order.append(stop.index)
+            groups[stop.index].append(n)
+        text.mark_set("snip_begin", base)
+        text.mark_set("snip_end", f"{base}+{len(expanded.text)}c")
+        text.mark_gravity("snip_begin", "left")
+        text.mark_gravity("snip_end", "right")
+        self._snippet_marks += ["snip_begin", "snip_end"]
+        # One navigable stop per index; later same-index stops are mirrors.
+        self._snippet_tab_stops = [groups[i] for i in order]
+        self._snippet_tab_index = 0
+
+    def _cursor_in_snippet(self) -> bool:
+        try:
+            return (self.text.compare("insert", ">=", "snip_begin")
+                    and self.text.compare("insert", "<=", "snip_end"))
+        except tk.TclError:
+            return False
+
+    def _mirror_stop(self, group: List[int]) -> None:
+        """Copy the text of the group's first stop into its mirrors."""
+        if len(group) < 2:
+            return
+        text = self.text
+        value = text.get(f"snip_s{group[0]}", f"snip_e{group[0]}")
+        with self._undo_group():
+            for n in group[1:]:
+                if text.get(f"snip_s{n}", f"snip_e{n}") == value:
+                    continue
+                text.delete(f"snip_s{n}", f"snip_e{n}")
+                text.insert(f"snip_s{n}", value)
+
     def _select_tab_stop(self, index: int) -> None:
         """Select the tab stop at the given index."""
         if not self._snippet_tab_stops or index >= len(self._snippet_tab_stops):
             # Done with all tab stops, exit snippet mode
-            self._snippet_tab_stops = []
-            self._snippet_tab_index = 0
+            self._cancel_snippet()
             return
 
         self._snippet_tab_index = index
-        tab_stop = self._snippet_tab_stops[index]
-        start_pos = f"{self._snippet_start_pos}+{tab_stop.start}c"
-        end_pos = f"{self._snippet_start_pos}+{tab_stop.end}c"
+        n = self._snippet_tab_stops[index][0]
+        start_pos = f"snip_s{n}"
+        end_pos = f"snip_e{n}"
 
         # Clear any existing selection
         self.text.tag_remove("sel", "1.0", "end")
 
-        if tab_stop.placeholder:
+        if self.text.compare(start_pos, "<", end_pos):
             # Select the placeholder text
             self.text.tag_add("sel", start_pos, end_pos)
             self.text.mark_set("insert", end_pos)
@@ -535,13 +669,13 @@ class CodeEditor(ttk.Frame):
         if not self._snippet_tab_stops:
             return
 
-        # Move to next tab stop
-        next_index = self._snippet_tab_index + 1
+        # Propagate what was typed into the current stop to its mirrors
+        self._mirror_stop(self._snippet_tab_stops[self._snippet_tab_index])
 
+        next_index = self._snippet_tab_index + 1
         if next_index >= len(self._snippet_tab_stops):
-            # Done with snippet, clear state
-            self._snippet_tab_stops = []
-            self._snippet_tab_index = 0
+            # Done with snippet: leave the cursor at the last stop
+            self._cancel_snippet()
         else:
             self._select_tab_stop(next_index)
 
@@ -549,22 +683,24 @@ class CodeEditor(ttk.Frame):
         """Cancel the current snippet editing session."""
         self._snippet_tab_stops = []
         self._snippet_tab_index = 0
+        self._clear_snippet_marks()
 
-    def _on_backspace(self, event) -> None:
+    def _on_backspace(self, event) -> Optional[str]:
         """Handle backspace for smart dedent."""
-        # Get character before cursor
+        if self.text.tag_ranges("sel"):
+            return None  # default handling deletes the selection
         try:
             before = self.text.get("insert linestart", "insert")
             if before and before.isspace():
-                # Delete to previous indent level
-                tab_width = self.settings.tab_width if self.settings else 4
-                indent = len(before)
-                if indent > 0:
+                if '\t' in before:
+                    delete_count = 1  # tab indentation: one tab per press
+                else:
+                    tab_width = self._tab_width()
+                    indent = len(before)
                     # Delete to previous tab stop
-                    delete_count = indent % tab_width or tab_width
-                    delete_count = min(delete_count, indent)
-                    self.text.delete(f"insert-{delete_count}c", "insert")
-                    return "break"
+                    delete_count = min(indent % tab_width or tab_width, indent)
+                self.text.delete(f"insert-{delete_count}c", "insert")
+                return "break"
         except tk.TclError:
             pass
 
@@ -585,11 +721,11 @@ class CodeEditor(ttk.Frame):
 
     def _on_bracket(self, event) -> None:
         """Handle bracket input for matching."""
-        self.after_idle(self._highlighter.match_brackets)
+        self._after_idle_once("brackets", self._highlighter.match_brackets)
 
     def _on_mousewheel(self, event) -> None:
         """Handle mousewheel scrolling."""
-        self.after_idle(self.line_numbers.redraw)
+        self._after_idle_once("linenos", self.line_numbers.redraw)
 
     def _on_period(self, event) -> None:
         """Trigger completion after period."""
@@ -623,69 +759,63 @@ class CodeEditor(ttk.Frame):
 
     def _on_completion_select(self, completion: Completion) -> None:
         """Handle completion selection."""
-        # Find the partial word to replace
-        insert_pos = self.text.index("insert")
-        line_start = self.text.index("insert linestart")
-        line_text = self.text.get(line_start, insert_pos)
-
-        # Find word start
-        word_start = len(line_text)
-        for i in range(len(line_text) - 1, -1, -1):
-            char = line_text[i]
+        # Find the partial word to replace (measured before the cursor so Tk
+        # and Python column arithmetic can't disagree on wide characters)
+        line_text = self.text.get("insert linestart", "insert")
+        prefix_len = 0
+        for char in reversed(line_text):
             if not (char.isalnum() or char == '_'):
                 break
-            word_start = i
+            prefix_len += 1
 
-        # Calculate positions
-        word_start_pos = f"{insert_pos.split('.')[0]}.{word_start}"
+        with self._undo_group():
+            word_start_pos = self.text.index(f"insert-{prefix_len}c")
+            self.text.delete(word_start_pos, "insert")
+            self.text.insert(word_start_pos, completion.name)
 
-        # Replace partial word with completion
-        self.text.delete(word_start_pos, insert_pos)
-        self.text.insert(word_start_pos, completion.name)
+    def _selected_line_range(self) -> Optional[tuple]:
+        """First and last line touched by the selection (a selection ending at
+        column 0 does not include that last line)."""
+        if not self.text.tag_ranges("sel"):
+            return None
+        first = int(self.text.index("sel.first").split('.')[0])
+        last_line, last_col = map(int, self.text.index("sel.last").split('.'))
+        if last_col == 0 and last_line > first:
+            last_line -= 1
+        return first, last_line
 
     def _indent_selection(self) -> None:
         """Indent selected lines."""
-        try:
-            sel_start = self.text.index("sel.first linestart")
-            sel_end = self.text.index("sel.last lineend")
+        rng = self._selected_line_range()
+        if rng is None:
+            return
+        start_line, end_line = rng
+        use_tabs = self.settings.get("use_tabs", False) if self.settings else False
+        indent = '\t' if use_tabs else ' ' * self._tab_width()
 
-            tab_width = self.settings.tab_width if self.settings else 4
-            use_tabs = self.settings.get("use_tabs", False) if self.settings else False
-            indent = '\t' if use_tabs else ' ' * tab_width
-
-            # Get selected lines
-            start_line = int(sel_start.split('.')[0])
-            end_line = int(sel_end.split('.')[0])
-
+        with self._undo_group():
             for line_num in range(start_line, end_line + 1):
                 self.text.insert(f"{line_num}.0", indent)
 
-            # Restore selection
-            self.text.tag_add("sel", sel_start, f"{end_line}.end")
-
-        except tk.TclError:
-            pass
+        # Restore selection
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
 
     def dedent_selection(self) -> None:
         """Dedent selected lines."""
-        try:
-            sel_start = self.text.index("sel.first linestart")
-            sel_end = self.text.index("sel.last lineend")
+        rng = self._selected_line_range()
+        if rng is None:
+            return
+        start_line, end_line = rng
+        tab_width = self._tab_width()
 
-            tab_width = self.settings.tab_width if self.settings else 4
-
-            start_line = int(sel_start.split('.')[0])
-            end_line = int(sel_end.split('.')[0])
-
+        with self._undo_group():
             for line_num in range(start_line, end_line + 1):
                 line = self.text.get(f"{line_num}.0", f"{line_num}.end")
                 if line.startswith('\t'):
                     self.text.delete(f"{line_num}.0", f"{line_num}.1")
                 elif line.startswith(' ' * tab_width):
                     self.text.delete(f"{line_num}.0", f"{line_num}.{tab_width}")
-
-        except tk.TclError:
-            pass
 
     # Public API
 
@@ -700,11 +830,16 @@ class CodeEditor(ttk.Frame):
 
     def set_text(self, content: str) -> None:
         """Set text content."""
+        self._cancel_snippet()
         self.text.delete("1.0", "end")
         self.text.insert("1.0", content)
         self.text.edit_reset()  # Clear undo history
         self.text.edit_modified(False)
+        self._saved_text = self.get_text()
+        was_modified = self._modified
         self._modified = False
+        if was_modified and self._on_modified:
+            self._on_modified(False)
 
         # Highlight
         self._highlighter.highlight_all()
@@ -718,7 +853,7 @@ class CodeEditor(ttk.Frame):
 
     def set_cursor_position(self, line: int, column: int) -> None:
         """Set cursor position."""
-        self.text.mark_set("insert", f"{line}.{column - 1}")
+        self.text.mark_set("insert", f"{max(1, line)}.{max(0, column - 1)}")
         self.text.see("insert")
 
     def get_selection(self) -> Optional[tuple]:
@@ -749,7 +884,9 @@ class CodeEditor(ttk.Frame):
     def modified(self, value: bool) -> None:
         """Set modified state."""
         self._modified = value
-        self.text.edit_modified(value)
+        self.text.edit_modified(False)  # per-edit events need Tk's flag cleared
+        if not value:
+            self._saved_text = self.get_text()
         if self._on_modified:
             self._on_modified(value)
 
@@ -802,9 +939,12 @@ class CodeEditor(ttk.Frame):
 
     def replace_text(self, old: str, new: str, all_occurrences: bool = False) -> int:
         """Replace text. Returns count of replacements."""
+        with self._undo_group():
+            return self._replace_loop(old, new, all_occurrences)
+
+    def _replace_loop(self, old: str, new: str, all_occurrences: bool) -> int:
         count = 0
         start = "1.0"
-
         while True:
             pos = self.find_text(old, start=start)
             if not pos:
@@ -828,6 +968,7 @@ class CodeEditor(ttk.Frame):
             self.text.edit_undo()
         except tk.TclError:
             pass  # Nothing to undo
+        self._on_undo_redo()
 
     def redo(self) -> None:
         """Redo last undone change."""
@@ -835,6 +976,7 @@ class CodeEditor(ttk.Frame):
             self.text.edit_redo()
         except tk.TclError:
             pass  # Nothing to redo
+        self._on_undo_redo()
 
     def cut(self) -> None:
         """Cut selection to clipboard."""
