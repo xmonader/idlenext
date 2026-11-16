@@ -783,7 +783,8 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        return editor.replace_text(old, new, all_occurrences=True)
+        return editor.replace_text(old, new, all_occurrences=True,
+                                   case_sensitive=case_sensitive)
 
     def _show_goto(self) -> None:
         """Show go to line dialog."""

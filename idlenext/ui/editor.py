@@ -1071,41 +1071,63 @@ class CodeEditor(ttk.Frame):
         self.text.see("insert")
         self._on_cursor_change()
 
+    def find_match(self, pattern: str, case_sensitive: bool = False,
+                   regex: bool = False, start: str = "1.0",
+                   stop: Optional[str] = None) -> Optional[Tuple[str, str]]:
+        """Find the next non-empty match; returns (start_index, end_index).
+
+        The end comes from Tk's match length (``count``), so regex matches
+        are measured correctly. Invalid regexes yield None.
+        """
+        if not pattern:
+            return None
+        count = tk.IntVar(self.text)
+        search_args = {"forwards": True, "count": count}
+        if not case_sensitive:
+            search_args["nocase"] = True
+        if regex:
+            search_args["regexp"] = True
+        try:
+            while True:
+                pos = self.text.search(pattern, start, stop or "end", **search_args)
+                if not pos:
+                    return None
+                length = count.get()
+                if length > 0:
+                    return pos, f"{pos}+{length}c"
+                nxt = self.text.index(f"{pos}+1c")  # skip empty regex match
+                if nxt == self.text.index(pos):
+                    return None
+                start = nxt
+        except tk.TclError:
+            return None
+
     def find_text(self, pattern: str, case_sensitive: bool = False,
                   regex: bool = False, start: str = "1.0") -> Optional[str]:
         """Find text in the editor.
 
         Returns the index of the match or None.
         """
-        if not pattern:
-            return None
+        match = self.find_match(pattern, case_sensitive, regex, start)
+        return match[0] if match else None
 
-        search_args = {"forwards": True}
-        if not case_sensitive:
-            search_args["nocase"] = True
-        if regex:
-            search_args["regexp"] = True
-
-        try:
-            pos = self.text.search(pattern, start, "end", **search_args)
-            return pos if pos else None
-        except tk.TclError:
-            return None
-
-    def replace_text(self, old: str, new: str, all_occurrences: bool = False) -> int:
+    def replace_text(self, old: str, new: str, all_occurrences: bool = False,
+                     case_sensitive: bool = False, regex: bool = False) -> int:
         """Replace text. Returns count of replacements."""
         with self._undo_group():
-            return self._replace_loop(old, new, all_occurrences)
+            return self._replace_loop(old, new, all_occurrences,
+                                      case_sensitive, regex)
 
-    def _replace_loop(self, old: str, new: str, all_occurrences: bool) -> int:
+    def _replace_loop(self, old: str, new: str, all_occurrences: bool,
+                      case_sensitive: bool = False, regex: bool = False) -> int:
         count = 0
         start = "1.0"
         while True:
-            pos = self.find_text(old, start=start)
-            if not pos:
+            match = self.find_match(old, case_sensitive, regex, start)
+            if not match:
                 break
+            pos, end_pos = match
 
-            end_pos = f"{pos}+{len(old)}c"
             self.text.delete(pos, end_pos)
             self.text.insert(pos, new)
             count += 1
