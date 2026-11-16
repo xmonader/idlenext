@@ -17,7 +17,9 @@ class TabManager(ttk.Notebook):
         self._tab_ids: Dict[str, str] = {}  # filepath -> tab_id
         self._modified: Dict[str, bool] = {}  # tab_id -> modified
         self._filepaths: Dict[str, Optional[str]] = {}  # tab_id -> filepath (None for untitled)
+        self._titles: Dict[str, str] = {}  # tab_id -> base title (no modified marker)
         self._untitled_counter = 0
+        self._id_counter = 0
 
         self._on_tab_changed = on_tab_changed
         self._on_tab_close_request = on_tab_close_request
@@ -59,7 +61,10 @@ class TabManager(ttk.Notebook):
                 tab_id = self._tab_ids[filepath]
                 self.select(self._tabs[tab_id])
                 return tab_id
-            tab_id = f"tab_{hash(filepath)}"
+            # Counter, not hash(filepath): a hash id collides with a tab that was
+            # renamed via Save As and then had the old path reopened.
+            self._id_counter += 1
+            tab_id = f"tab_{self._id_counter}"
             self._tab_ids[filepath] = tab_id
         else:
             self._untitled_counter += 1
@@ -76,6 +81,7 @@ class TabManager(ttk.Notebook):
         self._tabs[tab_id] = frame
         self._filepaths[tab_id] = filepath
         self._modified[tab_id] = False
+        self._titles[tab_id] = title
 
         # Add to notebook
         self.add(frame, text=title)
@@ -106,12 +112,14 @@ class TabManager(ttk.Notebook):
         frame = self._tabs[tab_id]
         filepath = self._filepaths.get(tab_id)
 
-        # Remove from notebook
+        # Remove from notebook and destroy the editor so its timers stop
         self.forget(frame)
+        frame.destroy()
 
         # Clean up
         del self._tabs[tab_id]
         del self._modified[tab_id]
+        self._titles.pop(tab_id, None)
         if filepath and filepath in self._tab_ids:
             del self._tab_ids[filepath]
         if tab_id in self._filepaths:
@@ -155,11 +163,14 @@ class TabManager(ttk.Notebook):
     def set_tab_title(self, tab_id: str, title: str) -> None:
         """Set the title of a tab."""
         if tab_id in self._tabs:
-            frame = self._tabs[tab_id]
-            # Add modified indicator if needed
-            if self._modified.get(tab_id, False):
-                title = f"* {title}"
-            self.tab(frame, text=title)
+            self._titles[tab_id] = title
+            self._render_title(tab_id)
+
+    def _render_title(self, tab_id: str) -> None:
+        title = self._titles[tab_id]
+        if self._modified.get(tab_id, False):
+            title = f"* {title}"
+        self.tab(self._tabs[tab_id], text=title)
 
     def set_modified(self, tab_id: str, modified: bool) -> None:
         """Set the modified state of a tab."""
@@ -167,20 +178,7 @@ class TabManager(ttk.Notebook):
             return
 
         self._modified[tab_id] = modified
-        filepath = self._filepaths.get(tab_id)
-
-        # Update title with/without asterisk
-        if filepath:
-            title = Path(filepath).name
-        else:
-            # Find untitled number from tab_id
-            title = f"Untitled-{tab_id.split('_')[-1]}"
-
-        if modified:
-            title = f"* {title}"
-
-        frame = self._tabs[tab_id]
-        self.tab(frame, text=title)
+        self._render_title(tab_id)
 
     def is_modified(self, tab_id: str) -> bool:
         """Check if a tab is modified."""
@@ -247,12 +245,14 @@ class TabManager(ttk.Notebook):
             return
         for tab_id in self.get_all_tab_ids():
             if tab_id != self._context_tab_id:
-                self.remove_tab(tab_id)
+                if not self.remove_tab(tab_id):
+                    break
 
     def _close_all_tabs(self) -> None:
         """Close all tabs."""
         for tab_id in self.get_all_tab_ids():
-            self.remove_tab(tab_id)
+            if not self.remove_tab(tab_id):
+                break  # user cancelled a save prompt: stop closing
 
     def _copy_path(self) -> None:
         """Copy the filepath of the right-clicked tab to clipboard."""
