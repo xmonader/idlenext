@@ -2,9 +2,10 @@
 
 import gc
 import tkinter as tk
-from tkinter import ttk
 
 from idlenext.core.settings import Settings
+from idlenext.services.syntax.themes import appearance_for
+from idlenext.ui import design
 from idlenext.ui.main_window import MainWindow
 
 
@@ -28,8 +29,13 @@ class IdleNextApp:
         # Set minimum size
         self.root.minsize(800, 600)
 
-        # Configure ttk style
-        self._configure_style()
+        # Apply the design system (fonts, ttk styles, classic tk defaults)
+        design.apply_appearance(
+            self.root,
+            appearance_for(self.settings.theme),
+            code_family=self.settings.font_family,
+            code_size=self.settings.font_size,
+        )
 
         # Create main window
         self.main_window = MainWindow(self.root, self.settings)
@@ -39,23 +45,6 @@ class IdleNextApp:
 
         # Center window on screen
         self._center_window()
-
-    def _configure_style(self) -> None:
-        """Configure ttk style."""
-        style = ttk.Style()
-
-        # Try to use a modern theme
-        available_themes = style.theme_names()
-        preferred_themes = ['clam', 'alt', 'default']
-
-        for theme in preferred_themes:
-            if theme in available_themes:
-                style.theme_use(theme)
-                break
-
-        # Configure some styles
-        style.configure("TNotebook", tabmargins=[2, 5, 2, 0])
-        style.configure("TNotebook.Tab", padding=[10, 2])
 
     def _center_window(self) -> None:
         """Center the window on screen."""

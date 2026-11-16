@@ -10,6 +10,7 @@ from typing import Optional, Dict, List
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.core.utils import atomic_write_text, get_file_encoding
+from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
@@ -206,10 +207,9 @@ class MainWindow(ttk.Frame):
         """Create the main window layout."""
         # Main horizontal paned window (sidebar | main area | outline)
         self.main_paned = ttk.PanedWindow(self, orient="horizontal")
-        self.main_paned.pack(fill="both", expand=True)
 
         # Left sidebar (file tree + debug panel)
-        self.sidebar = ttk.Frame(self.main_paned)
+        self.sidebar = ttk.Frame(self.main_paned, style="Sidebar.TFrame")
         self.main_paned.add(self.sidebar, weight=0)
 
         # Sidebar notebook for file tree and debug panel
@@ -217,7 +217,7 @@ class MainWindow(ttk.Frame):
         self.sidebar_notebook.pack(fill="both", expand=True)
 
         # File tree tab
-        self.filetree_frame = ttk.Frame(self.sidebar_notebook)
+        self.filetree_frame = ttk.Frame(self.sidebar_notebook, style="Sidebar.TFrame")
         self.sidebar_notebook.add(self.filetree_frame, text="Files")
         self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select)
         self.filetree.pack(fill="both", expand=True)
@@ -237,7 +237,7 @@ class MainWindow(ttk.Frame):
         self.main_paned.add(self.center_paned, weight=1)
 
         # Editor area with tabs
-        self.editor_frame = ttk.Frame(self.center_paned)
+        self.editor_frame = ttk.Frame(self.center_paned, style="Editor.TFrame")
         self.center_paned.add(self.editor_frame, weight=3)
 
         self.tab_manager = TabManager(
@@ -248,16 +248,18 @@ class MainWindow(ttk.Frame):
         self.tab_manager.pack(fill="both", expand=True)
 
         # Shell
-        self.shell_frame = ttk.Frame(self.center_paned)
+        self.shell_frame = ttk.Frame(self.center_paned, style="Panel.TFrame")
         self.center_paned.add(self.shell_frame, weight=1)
 
-        ttk.Label(self.shell_frame, text="Python Shell",
-                  font=("Sans", 9, "bold")).pack(anchor="w", padx=5, pady=2)
+        shell_header = ttk.Frame(self.shell_frame, style="Panel.TFrame")
+        shell_header.pack(fill="x")
+        ttk.Label(shell_header, text="Python shell", style="PanelHeading.TLabel").pack(
+            anchor="w", padx=design.SP_3, pady=(design.SP_2, design.SP_1))
         self.shell = PythonShell(self.shell_frame, settings=self.settings)
         self.shell.pack(fill="both", expand=True)
 
         # Right sidebar - Symbol browser (outline)
-        self.outline_frame = ttk.Frame(self.main_paned, width=200)
+        self.outline_frame = ttk.Frame(self.main_paned, width=200, style="Sidebar.TFrame")
         self.main_paned.add(self.outline_frame, weight=0)
 
         self.symbol_browser = SymbolBrowser(
@@ -269,6 +271,10 @@ class MainWindow(ttk.Frame):
         # Status bar
         self.status_bar = StatusBar(self)
         self.status_bar.pack(fill="x", side="bottom")
+        # 1px hairline above the status bar
+        ttk.Frame(self, height=1, style="Hairline.TFrame").pack(fill="x", side="bottom")
+        # Packed last so the status bar keeps its space when the window is short
+        self.main_paned.pack(fill="both", expand=True)
 
     def _create_bindings(self) -> None:
         """Create keyboard bindings."""
@@ -307,6 +313,14 @@ class MainWindow(ttk.Frame):
     def _apply_theme(self) -> None:
         """Apply the current theme to all components."""
         theme = get_theme(self.settings.theme)
+
+        # Chrome (ttk styles, menus, classic tk defaults) follows the theme
+        design.apply_appearance(
+            self.parent,
+            theme.appearance,
+            code_family=self.settings.font_family,
+            code_size=self.settings.font_size,
+        )
 
         # Apply to all editors
         for editor in self._editors.values():
