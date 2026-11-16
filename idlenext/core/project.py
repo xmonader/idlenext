@@ -1,10 +1,14 @@
 """Project/workspace management for IdleNext."""
 
+import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from idlenext.core.utils import get_config_dir, is_python_file
+from idlenext.core.utils import atomic_write_text, get_config_dir, is_python_file
+
+logger = logging.getLogger(__name__)
 
 
 class Project:
@@ -41,7 +45,8 @@ class Project:
         if not self.root_path:
             return None
         # Use a hash of the path to create a unique filename
-        path_hash = str(hash(str(self.root_path.resolve())))
+        # (built-in hash() is salted per process, so it cannot be used here)
+        path_hash = hashlib.sha256(str(self.root_path.resolve()).encode('utf-8')).hexdigest()[:16]
         return get_config_dir() / "projects" / f"{path_hash}.json"
 
     def _load_metadata(self) -> None:
@@ -52,13 +57,21 @@ class Project:
         try:
             with open(self.metadata_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            self._open_files = data.get("open_files", [])
-            self._expanded_dirs = set(data.get("expanded_dirs", []))
-            # Load breakpoints
+            open_files = [str(f) for f in data.get("open_files", [])]
+            expanded = {str(d) for d in data.get("expanded_dirs", [])}
             bp_data = data.get("breakpoints", {})
-            self._breakpoints = {k: set(v) for k, v in bp_data.items()}
-        except (json.JSONDecodeError, IOError):
-            pass
+            breakpoints = {}
+            for k, v in bp_data.items():
+                lines = {n for n in v if isinstance(n, int) and not isinstance(n, bool)}
+                if lines:
+                    breakpoints[k] = lines
+        except (ValueError, TypeError, AttributeError, OSError) as e:
+            # Corrupt or malformed metadata: start with a clean project
+            logger.warning("Ignoring unreadable project metadata %s: %s", self.metadata_path, e)
+            return
+        self._open_files = open_files
+        self._expanded_dirs = expanded
+        self._breakpoints = breakpoints
 
     def save_metadata(self) -> None:
         """Save project metadata to disk."""
@@ -74,8 +87,7 @@ class Project:
             "breakpoints": {k: list(v) for k, v in self._breakpoints.items()},
         }
 
-        with open(self.metadata_path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2)
+        atomic_write_text(self.metadata_path, json.dumps(data, indent=2))
 
     def get_files(self, include_hidden: bool = False) -> List[Path]:
         """Get all Python files in the project.
@@ -98,7 +110,8 @@ class Project:
                     continue
                 # Skip common non-source directories
                 if any(part in ('__pycache__', 'venv', '.venv', 'node_modules',
-                               '.git', '.hg', '.svn', 'build', 'dist', '*.egg-info')
+                               '.git', '.hg', '.svn', 'build', 'dist')
+                       or part.endswith('.egg-info')
                        for part in parts):
                     continue
             files.append(path)
@@ -200,8 +213,8 @@ class Project:
     def get_breakpoints(self, filepath: Optional[str] = None) -> Dict[str, Set[int]]:
         """Get breakpoints, optionally for a specific file."""
         if filepath:
-            return {filepath: self._breakpoints.get(filepath, set())}
-        return self._breakpoints.copy()
+            return {filepath: set(self._breakpoints.get(filepath, set()))}
+        return {k: set(v) for k, v in self._breakpoints.items()}
 
     def clear_breakpoints(self, filepath: Optional[str] = None) -> None:
         """Clear breakpoints, optionally for a specific file."""

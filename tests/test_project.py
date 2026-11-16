@@ -199,3 +199,62 @@ class TestProject:
         """Test metadata path is None without root."""
         project = Project()
         assert project.metadata_path is None
+
+
+class TestProjectPersistence:
+    @pytest.fixture(autouse=True)
+    def _home(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        self.home = home
+
+    def test_metadata_path_stable_across_processes(self, tmp_path):
+        import subprocess, sys
+        code = ("from idlenext.core.project import Project;"
+                f"print(Project({str(tmp_path)!r}).metadata_path.name)")
+        outs = {
+            subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           env={"PYTHONHASHSEED": seed, "HOME": str(self.home),
+                                "PYTHONPATH": str(Path(__file__).parent.parent)},
+                           check=True).stdout
+            for seed in ("1", "2", "3")
+        }
+        assert len(outs) == 1
+
+    def test_roundtrip(self, tmp_path):
+        p = Project(tmp_path)
+        p.add_open_file("a.py")
+        p.add_breakpoint("a.py", 3)
+        p.set_expanded("d", True)
+        p.save_metadata()
+        q = Project(tmp_path)
+        assert q.get_open_files() == ["a.py"]
+        assert q.has_breakpoint("a.py", 3)
+        assert q.is_expanded("d")
+
+    @pytest.mark.parametrize("payload", [
+        "{not json", "[]", '{"open_files": 5}', '{"breakpoints": {"a": 3}}',
+        '{"breakpoints": []}', '{"expanded_dirs": null}',
+    ])
+    def test_malformed_metadata_does_not_crash(self, tmp_path, payload):
+        p = Project(tmp_path)
+        p.metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        p.metadata_path.write_text(payload, encoding="utf-8")
+        q = Project(tmp_path)
+        assert q.get_open_files() == []
+        assert q.get_breakpoints() == {}
+
+    def test_get_breakpoints_returns_copies(self, tmp_path):
+        p = Project(tmp_path)
+        p.add_breakpoint("a.py", 1)
+        p.get_breakpoints()["a.py"].add(99)
+        p.get_breakpoints("a.py")["a.py"].add(98)
+        assert p.get_breakpoints() == {"a.py": {1}}
+
+    def test_egg_info_skipped(self, tmp_path):
+        (tmp_path / "pkg.egg-info").mkdir()
+        (tmp_path / "pkg.egg-info" / "x.py").write_text("", encoding="utf-8")
+        (tmp_path / "ok.py").write_text("", encoding="utf-8")
+        assert [f.name for f in Project(tmp_path).get_files()] == ["ok.py"]
