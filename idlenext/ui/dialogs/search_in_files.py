@@ -307,7 +307,7 @@ class SearchInFilesDialog(Dialog):
         self._results = results
         self._search_snapshot = (self._search_key(), regex, self.regex_var.get())
         self._clear_results()
-        self._set_status("Searching...")
+        self._set_status("Searching\u2026")
         self.search_btn.configure(state="disabled")
 
         # Run search in background thread (no Tk access inside the worker)
@@ -334,7 +334,7 @@ class SearchInFilesDialog(Dialog):
         if thread is not self._search_thread:
             return  # superseded by a newer search
         if thread.is_alive():
-            self._set_status(f"Searching... {len(results)} results found")
+            self._set_status(f"Searching\u2026 {len(results)} results found")
             self.after(100, self._poll_results, thread, results)
         else:
             self._display_results()

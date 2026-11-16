@@ -1469,13 +1469,13 @@ class MainWindow(ttk.Frame):
         """Get all available commands for the palette."""
         return [
             # File commands
-            Command("New File", "Create a new file", "Ctrl+N", self._new_file, "File"),
-            Command("Open File", "Open a file", "Ctrl+O", self._open_file, "File"),
-            Command("Open Folder", "Open a folder as project", "", self._open_folder, "File"),
+            Command("New file", "Create a new file", "Ctrl+N", self._new_file, "File"),
+            Command("Open file\u2026", "Open a file", "Ctrl+O", self._open_file, "File"),
+            Command("Open folder\u2026", "Open a folder as project", "", self._open_folder, "File"),
             Command("Save", "Save current file", "Ctrl+S", self._save_file, "File"),
-            Command("Save As", "Save file with new name", "Ctrl+Shift+S", self._save_file_as, "File"),
-            Command("Save All", "Save all open files", "", self._save_all, "File"),
-            Command("Close Tab", "Close current tab", "Ctrl+W", self._close_tab, "File"),
+            Command("Save as\u2026", "Save file with new name", "Ctrl+Shift+S", self._save_file_as, "File"),
+            Command("Save all", "Save all open files", "", self._save_all, "File"),
+            Command("Close tab", "Close current tab", "Ctrl+W", self._close_tab, "File"),
 
             # Edit commands
             Command("Undo", "Undo last change", "Ctrl+Z", self._undo, "Edit"),
@@ -1483,52 +1483,52 @@ class MainWindow(ttk.Frame):
             Command("Cut", "Cut selection", "Ctrl+X", self._cut, "Edit"),
             Command("Copy", "Copy selection", "Ctrl+C", self._copy, "Edit"),
             Command("Paste", "Paste from clipboard", "Ctrl+V", self._paste, "Edit"),
-            Command("Select All", "Select all text", "Ctrl+A", self._select_all, "Edit"),
-            Command("Find", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
-            Command("Replace", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
-            Command("Find in Files", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),
-            Command("Go to Line", "Jump to a line number", "Ctrl+G", self._show_goto, "Edit"),
-            Command("Go to Symbol", "Jump to a symbol", "Ctrl+Shift+O", self._show_symbol_search, "Edit"),
-            Command("Go to Definition", "Jump to symbol definition", "F12", self._goto_definition, "Edit"),
-            Command("Find References", "Find all references", "Shift+F12", self._find_references, "Edit"),
+            Command("Select all", "Select all text", "Ctrl+A", self._select_all, "Edit"),
+            Command("Find\u2026", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
+            Command("Replace\u2026", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
+            Command("Find in files\u2026", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),
+            Command("Go to line\u2026", "Jump to a line number", "Ctrl+G", self._show_goto, "Edit"),
+            Command("Go to symbol\u2026", "Jump to a symbol", "Ctrl+Shift+O", self._show_symbol_search, "Edit"),
+            Command("Go to definition", "Jump to symbol definition", "F12", self._goto_definition, "Edit"),
+            Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
 
             # View commands
-            Command("Toggle Sidebar", "Show/hide file sidebar", "", self._toggle_sidebar, "View"),
-            Command("Toggle Outline", "Show/hide symbol outline", "", self._toggle_outline, "View"),
-            Command("Toggle Shell", "Show/hide Python shell", "", self._toggle_shell, "View"),
-            Command("Toggle Debug Panel", "Show/hide debug panel", "", self._toggle_debug, "View"),
-            Command("Toggle Minimap", "Show/hide code minimap", "", self._toggle_minimap, "View"),
-            Command("Zen Mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
-            Command("Preferences", "Open preferences dialog", "", self._show_preferences, "View"),
+            Command("Toggle sidebar", "Show/hide file sidebar", "", self._toggle_sidebar, "View"),
+            Command("Toggle outline", "Show/hide symbol outline", "", self._toggle_outline, "View"),
+            Command("Toggle shell", "Show/hide Python shell", "", self._toggle_shell, "View"),
+            Command("Toggle debug panel", "Show/hide debug panel", "", self._toggle_debug, "View"),
+            Command("Toggle minimap", "Show/hide code minimap", "", self._toggle_minimap, "View"),
+            Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
+            Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
             # Theme commands
-            Command("Theme: Light", "Switch to light theme", "", lambda: self._set_theme("light"), "Theme"),
-            Command("Theme: Dark", "Switch to dark theme", "", lambda: self._set_theme("dark"), "Theme"),
+            Command("Theme: light", "Switch to light theme", "", lambda: self._set_theme("light"), "Theme"),
+            Command("Theme: dark", "Switch to dark theme", "", lambda: self._set_theme("dark"), "Theme"),
             Command("Theme: Monokai", "Switch to Monokai theme", "", lambda: self._set_theme("monokai"), "Theme"),
-            Command("Theme: Solarized Light", "Switch to Solarized Light", "", lambda: self._set_theme("solarized_light"), "Theme"),
-            Command("Theme: Solarized Dark", "Switch to Solarized Dark", "", lambda: self._set_theme("solarized_dark"), "Theme"),
+            Command("Theme: Solarized light", "Switch to Solarized Light", "", lambda: self._set_theme("solarized_light"), "Theme"),
+            Command("Theme: Solarized dark", "Switch to Solarized Dark", "", lambda: self._set_theme("solarized_dark"), "Theme"),
 
             # Run commands
-            Command("Run File", "Run current file", "F5", self._run_file, "Run"),
-            Command("Run Selection", "Run selected code", "", self._run_selection, "Run"),
-            Command("Stop Execution", "Kill the running program", "", self._stop_run, "Run"),
-            Command("Clear Shell", "Clear the shell output", "", self._clear_shell, "Run"),
-            Command("Reset Shell", "Reset the Python shell", "", self._reset_shell, "Run"),
+            Command("Run file", "Run current file", "F5", self._run_file, "Run"),
+            Command("Run selection", "Run selected code", "", self._run_selection, "Run"),
+            Command("Stop execution", "Kill the running program", "", self._stop_run, "Run"),
+            Command("Clear shell", "Clear the shell output", "", self._clear_shell, "Run"),
+            Command("Reset shell", "Reset the Python shell", "", self._reset_shell, "Run"),
 
             # Debug commands
-            Command("Start Debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
-            Command("Stop Debugging", "Stop debugging", "Shift+F5", self._stop_debug, "Debug"),
-            Command("Step Into", "Step into function", "F11", self._debug_step, "Debug"),
-            Command("Step Over", "Step over current line", "F10", self._debug_step_over, "Debug"),
-            Command("Step Out", "Step out of function", "Shift+F11", self._debug_step_out, "Debug"),
-            Command("Toggle Breakpoint", "Toggle breakpoint on current line", "F9", self._toggle_breakpoint, "Debug"),
-            Command("Clear Breakpoints", "Remove all breakpoints", "", self._clear_breakpoints, "Debug"),
+            Command("Start debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
+            Command("Stop debugging", "Stop debugging", "Shift+F5", self._stop_debug, "Debug"),
+            Command("Step into", "Step into function", "F11", self._debug_step, "Debug"),
+            Command("Step over", "Step over current line", "F10", self._debug_step_over, "Debug"),
+            Command("Step out", "Step out of function", "Shift+F11", self._debug_step_out, "Debug"),
+            Command("Toggle breakpoint", "Toggle breakpoint on current line", "F9", self._toggle_breakpoint, "Debug"),
+            Command("Clear breakpoints", "Remove all breakpoints", "", self._clear_breakpoints, "Debug"),
 
             # Tools
-            Command("Regex Tester", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
+            Command("Regex tester\u2026", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
 
             # Help
-            Command("About", "About IdleNext", "", self._show_about, "Help"),
+            Command("About IdleNext\u2026", "About IdleNext", "", self._show_about, "Help"),
         ]
 
     # Zen Mode

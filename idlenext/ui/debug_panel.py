@@ -172,7 +172,7 @@ class DebugPanel(ttk.Frame):
             self.btn_step_over.configure(state="disabled")
             self.btn_step_out.configure(state="disabled")
             self.btn_stop.configure(state="normal")
-            self.status_label.configure(text="Running...")
+            self.status_label.configure(text="Running\u2026")
         elif state == "paused":
             self.btn_continue.configure(state="normal")
             self.btn_step.configure(state="normal")
@@ -294,7 +294,7 @@ class DebugPanel(ttk.Frame):
     def _add_variable(self, parent: str, name: str, value: str, type_name: str) -> None:
         """Add a variable (already a repr string) to the tree."""
         if len(value) > 100:
-            value = value[:100] + "..."
+            value = value[:100] + "\u2026"
         self.variables_tree.insert(parent, "end", text=name,
                                    values=(value, type_name), tags=("var",))
 
