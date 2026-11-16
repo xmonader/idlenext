@@ -1,10 +1,13 @@
 """Search in files dialog for project-wide search."""
 
+import fnmatch
 import os
 import re
+import shutil
+import tempfile
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, List, Tuple
+from typing import Optional, Callable, List
 from dataclasses import dataclass
 import threading
 
@@ -18,6 +21,110 @@ class SearchResult:
     line_text: str
     match_start: int
     match_end: int
+
+
+MAX_RESULTS = 1000
+MAX_FILE_SIZE = 5 * 1024 * 1024
+SKIP_DIRS = frozenset(('__pycache__', 'node_modules', 'venv', '.venv', 'env', '.git'))
+
+
+def build_search_regex(query: str, case_sensitive: bool, use_regex: bool,
+                       whole_word: bool) -> "re.Pattern":
+    """Compile the search pattern. Raises re.error on an invalid regex."""
+    pattern = query if use_regex else re.escape(query)
+    if whole_word:
+        pattern = r'\b(?:' + pattern + r')\b'
+    return re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
+
+
+def build_file_matcher(file_filter: str) -> Callable[[str], bool]:
+    """Return a predicate for comma-separated glob patterns (empty = all files)."""
+    patterns = [p.strip() for p in file_filter.split(',') if p.strip()]
+    if not patterns:
+        return lambda name: True
+    regexes = [re.compile(fnmatch.translate(p), re.IGNORECASE) for p in patterns]
+    return lambda name: any(r.match(name) for r in regexes)
+
+
+def _is_binary(filepath: str) -> bool:
+    with open(filepath, 'rb') as f:
+        return b'\0' in f.read(8192)
+
+
+def search_files(root_path: str, regex, file_matcher: Callable[[str], bool],
+                 cancel: Optional[threading.Event] = None):
+    """Yield SearchResult for each match under root_path.
+
+    Skips hidden/vendor directories, symlinked directories, binary files and
+    files larger than MAX_FILE_SIZE. Unreadable files are skipped.
+    """
+    cancel = cancel or threading.Event()
+    for root, dirs, files in os.walk(root_path, followlinks=False):
+        if cancel.is_set():
+            return
+        dirs[:] = [d for d in dirs
+                   if not d.startswith('.') and d not in SKIP_DIRS]
+        for filename in files:
+            if cancel.is_set():
+                return
+            if not file_matcher(filename):
+                continue
+            filepath = os.path.join(root, filename)
+            try:
+                if os.path.getsize(filepath) > MAX_FILE_SIZE or _is_binary(filepath):
+                    continue
+                with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+                    for line_num, line in enumerate(f, 1):
+                        if cancel.is_set():
+                            return
+                        for match in regex.finditer(line):
+                            yield SearchResult(
+                                filepath=filepath,
+                                line_num=line_num,
+                                column=match.start() + 1,
+                                line_text=line.rstrip(),
+                                match_start=match.start(),
+                                match_end=match.end(),
+                            )
+            except OSError:
+                continue
+
+
+def replace_in_file(filepath: str, regex, replacement: str, use_regex: bool) -> int:
+    """Replace matches in one file, line by line (as the search does).
+
+    Preserves line endings, refuses undecodable files, and writes atomically.
+    Returns the number of substitutions. Raises OSError, UnicodeDecodeError
+    or re.error (bad replacement template) without modifying the file.
+    """
+    real = os.path.realpath(filepath)
+    with open(real, 'r', encoding='utf-8', newline='') as f:
+        content = f.read()
+
+    total = 0
+    out = []
+    repl = replacement if use_regex else (lambda m: replacement)
+    for line in content.splitlines(keepends=True):
+        body = line.rstrip('\r\n')
+        eol = line[len(body):]
+        new_body, n = regex.subn(repl, body)
+        total += n
+        out.append(new_body + eol)
+    if total == 0:
+        return 0
+
+    directory = os.path.dirname(real)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix='.idlenext-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            f.write(''.join(out))
+        shutil.copymode(real, tmp)
+        os.replace(tmp, real)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return total
 
 
 class SearchInFilesDialog(tk.Toplevel):
@@ -42,7 +149,7 @@ class SearchInFilesDialog(tk.Toplevel):
         self._on_result_select = on_result_select
         self._results: List[SearchResult] = []
         self._search_thread: Optional[threading.Thread] = None
-        self._cancel_search = False
+        self._cancel_event: Optional[threading.Event] = None
 
         self._create_widgets()
         self._bind_events()
@@ -149,6 +256,12 @@ class SearchInFilesDialog(tk.Toplevel):
         """Set the project path to search in."""
         self._project_path = path
 
+    def destroy(self) -> None:
+        """Stop any running search before tearing down the window."""
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        super().destroy()
+
     def _do_search(self) -> None:
         """Execute the search."""
         query = self.search_var.get()
@@ -159,107 +272,55 @@ class SearchInFilesDialog(tk.Toplevel):
             self.status_var.set("No project folder open")
             return
 
-        # Cancel any running search
-        self._cancel_search = True
-        if self._search_thread and self._search_thread.is_alive():
-            self._search_thread.join(timeout=0.5)
+        try:
+            regex = build_search_regex(query, self.case_sensitive_var.get(),
+                                       self.regex_var.get(), self.whole_word_var.get())
+        except re.error as e:
+            self.status_var.set(f"Invalid regex pattern: {e}")
+            return
 
-        self._cancel_search = False
-        self._results = []
+        file_matcher = build_file_matcher(self.file_filter_var.get())
+
+        # Cancel any running search; it owns its own event so it can never
+        # be revived by the flag reset below.
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+
+        cancel = threading.Event()
+        self._cancel_event = cancel
+        results: List[SearchResult] = []
+        self._results = results
         self.results_tree.delete(*self.results_tree.get_children())
         self.status_var.set("Searching...")
         self.search_btn.configure(state="disabled")
 
-        # Run search in background thread
-        self._search_thread = threading.Thread(target=self._search_worker, args=(query,))
+        # Run search in background thread (no Tk access inside the worker)
+        self._search_thread = threading.Thread(
+            target=self._search_worker,
+            args=(self._project_path, regex, file_matcher, results, cancel),
+            daemon=True)
         self._search_thread.start()
 
-        # Poll for results
-        self._poll_results()
+        self._poll_results(self._search_thread, results)
 
-    def _search_worker(self, query: str) -> None:
+    @staticmethod
+    def _search_worker(root_path: str, regex, file_matcher, results: list,
+                       cancel: threading.Event) -> None:
         """Worker thread for searching files."""
-        case_sensitive = self.case_sensitive_var.get()
-        use_regex = self.regex_var.get()
-        whole_word = self.whole_word_var.get()
-        file_pattern = self.file_filter_var.get()
-
-        # Build regex pattern
-        if use_regex:
-            pattern = query
-        else:
-            pattern = re.escape(query)
-
-        if whole_word:
-            pattern = r'\b' + pattern + r'\b'
-
-        flags = 0 if case_sensitive else re.IGNORECASE
-
-        try:
-            regex = re.compile(pattern, flags)
-        except re.error as e:
-            self._results.append(None)  # Signal error
-            return
-
-        # Convert file pattern to regex
-        file_patterns = [p.strip() for p in file_pattern.split(',')]
-        file_regexes = []
-        for fp in file_patterns:
-            fp_regex = fp.replace('.', r'\.').replace('*', '.*').replace('?', '.')
-            file_regexes.append(re.compile(fp_regex + '$', re.IGNORECASE))
-
-        # Walk the project directory
-        for root, dirs, files in os.walk(self._project_path):
-            if self._cancel_search:
+        for result in search_files(root_path, regex, file_matcher, cancel):
+            results.append(result)
+            if len(results) >= MAX_RESULTS:
+                cancel.set()
                 break
 
-            # Skip hidden and common non-code directories
-            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in
-                       ('__pycache__', 'node_modules', 'venv', '.venv', 'env', '.git')]
-
-            for filename in files:
-                if self._cancel_search:
-                    break
-
-                # Check file pattern
-                if not any(fr.match(filename) for fr in file_regexes):
-                    continue
-
-                filepath = os.path.join(root, filename)
-
-                try:
-                    with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                        for line_num, line in enumerate(f, 1):
-                            if self._cancel_search:
-                                break
-
-                            for match in regex.finditer(line):
-                                result = SearchResult(
-                                    filepath=filepath,
-                                    line_num=line_num,
-                                    column=match.start() + 1,
-                                    line_text=line.rstrip(),
-                                    match_start=match.start(),
-                                    match_end=match.end(),
-                                )
-                                self._results.append(result)
-
-                                # Limit results
-                                if len(self._results) >= 1000:
-                                    self._cancel_search = True
-                                    break
-                except (IOError, OSError):
-                    continue
-
-    def _poll_results(self) -> None:
+    def _poll_results(self, thread: threading.Thread, results: list) -> None:
         """Poll for search results and update UI."""
-        if self._search_thread and self._search_thread.is_alive():
-            # Update count while searching
-            count = len(self._results)
-            self.status_var.set(f"Searching... {count} results found")
-            self.after(100, self._poll_results)
+        if thread is not self._search_thread:
+            return  # superseded by a newer search
+        if thread.is_alive():
+            self.status_var.set(f"Searching... {len(results)} results found")
+            self.after(100, self._poll_results, thread, results)
         else:
-            # Search complete
             self._display_results()
             self.search_btn.configure(state="normal")
 
@@ -268,10 +329,6 @@ class SearchInFilesDialog(tk.Toplevel):
         self.results_tree.delete(*self.results_tree.get_children())
 
         for i, result in enumerate(self._results):
-            if result is None:
-                self.status_var.set("Invalid regex pattern")
-                return
-
             # Make path relative to project
             rel_path = os.path.relpath(result.filepath, self._project_path)
 
@@ -284,7 +341,7 @@ class SearchInFilesDialog(tk.Toplevel):
                                       values=(rel_path, result.line_num, line_text))
 
         count = len(self._results)
-        if count >= 1000:
+        if count >= MAX_RESULTS:
             self.status_var.set(f"Found {count}+ results (limited)")
         else:
             self.status_var.set(f"Found {count} results")
@@ -313,62 +370,45 @@ class SearchInFilesDialog(tk.Toplevel):
         if not query:
             return
 
-        # Build pattern
-        case_sensitive = self.case_sensitive_var.get()
         use_regex = self.regex_var.get()
-        whole_word = self.whole_word_var.get()
-
-        if use_regex:
-            pattern = query
-        else:
-            pattern = re.escape(query)
-
-        if whole_word:
-            pattern = r'\b' + pattern + r'\b'
-
-        flags = 0 if case_sensitive else re.IGNORECASE
-
         try:
-            regex = re.compile(pattern, flags)
-        except re.error:
-            self.status_var.set("Invalid regex pattern")
+            regex = build_search_regex(query, self.case_sensitive_var.get(),
+                                       use_regex, self.whole_word_var.get())
+        except re.error as e:
+            self.status_var.set(f"Invalid regex pattern: {e}")
             return
 
         # Group results by file
         files_to_modify = {}
         for result in self._results:
-            if result:
-                if result.filepath not in files_to_modify:
-                    files_to_modify[result.filepath] = []
-                files_to_modify[result.filepath].append(result)
+            files_to_modify.setdefault(result.filepath, []).append(result)
 
-        # Confirm
         file_count = len(files_to_modify)
         result_count = len(self._results)
+        limited = " (results were limited; other matches may exist)" \
+            if result_count >= MAX_RESULTS else ""
 
         import tkinter.messagebox as messagebox
-        if not messagebox.askyesno("Confirm Replace",
-                                    f"Replace {result_count} occurrences in {file_count} files?"):
+        if not messagebox.askyesno(
+                "Confirm Replace",
+                f"Replace {result_count} occurrences in {file_count} files?{limited}\n"
+                "This cannot be undone.", parent=self):
             return
 
-        # Perform replacements
         replaced_count = 0
-        for filepath, results in files_to_modify.items():
+        failed = []
+        for filepath in files_to_modify:
             try:
-                with open(filepath, 'r', encoding='utf-8') as f:
-                    content = f.read()
+                replaced_count += replace_in_file(filepath, regex, replace_text, use_regex)
+            except (OSError, UnicodeDecodeError, re.error) as e:
+                failed.append(f"{os.path.basename(filepath)}: {e}")
 
-                new_content = regex.sub(replace_text, content)
-
-                if new_content != content:
-                    with open(filepath, 'w', encoding='utf-8') as f:
-                        f.write(new_content)
-                    replaced_count += len(results)
-
-            except (IOError, OSError) as e:
-                continue
-
-        self.status_var.set(f"Replaced {replaced_count} occurrences in {file_count} files")
+        msg = f"Replaced {replaced_count} occurrences in {file_count} files"
+        if failed:
+            msg += f" ({len(failed)} failed)"
+            messagebox.showwarning("Replace failed for some files",
+                                   "\n".join(failed[:15]), parent=self)
+        self.status_var.set(msg)
 
         # Re-run search to update results
         self._do_search()
