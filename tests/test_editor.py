@@ -9,8 +9,10 @@ from idlenext.ui.editor import CodeEditor
 
 @pytest.fixture
 def ed(root):
+    root.geometry("600x400")  # real size: bbox() is None inside a 1px window
     e = CodeEditor(root)
-    e.pack()
+    e.pack(fill="both", expand=True)
+    root.deiconify()
     root.update()
     yield e
     if e.winfo_exists():
@@ -397,3 +399,70 @@ def test_programmatic_edit_away_from_cursor_is_rehighlighted(ed, root):
     first = int(spans[0][0].split(".")[0])
     last = int(spans[-1][1].split(".")[0])
     assert first <= 8 <= last
+
+
+def _themed_editor(root):
+    from idlenext.ui import design
+    from idlenext.ui.editor import CodeEditor
+    design.apply_appearance(root, "light")
+    root.geometry("600x400")
+    ed = CodeEditor(root)
+    ed.pack(fill="both", expand=True)
+    ed.set_text("\n".join(f"x = {i}" for i in range(200)))
+    ed.show_minimap(True)
+    root.deiconify()
+    root.update()
+    return ed
+
+
+def test_appearance_switch_retheme_gutter_text_minimap(root):
+    from idlenext.ui import design
+    ed = _themed_editor(root)
+    light = (ed.text.cget("background"), ed.line_numbers.cget("bg"),
+             ed.minimap.cget("bg"), ed.line_numbers._fg_color)
+    design.apply_appearance(root, "dark")
+    root.update()
+    dark = (ed.text.cget("background"), ed.line_numbers.cget("bg"),
+            ed.minimap.cget("bg"), ed.line_numbers._fg_color)
+    assert ed.text.cget("background") == "#1e1e1e"
+    assert ed.line_numbers.cget("bg") == "#1e1e1e"
+    assert ed.minimap.cget("bg") != "#1e1e1e"      # slightly shifted from editor bg
+    assert all(a != b for a, b in zip(light, dark, strict=True))
+    assert ed.line_numbers._error_color == design.current(root)["error"]
+    design.apply_appearance(root, "light")
+    root.update()
+    assert ed.text.cget("background") == "#ffffff"
+    ed.destroy()
+
+
+def test_gutter_width_stable_and_cursor_line_emphasised(root):
+    ed = _themed_editor(root)
+    w = ed.line_numbers.winfo_reqwidth()
+    ed.set_cursor_position(150, 0)
+    ed.line_numbers.redraw()
+    assert ed.line_numbers.winfo_reqwidth() == w   # 3-digit floor: no jitter
+    ed.set_cursor_position(7, 0)
+    ed._on_cursor_change()
+    ed.text.see("1.0")
+    root.update()
+    ed.line_numbers.redraw()
+    fills = {ed.line_numbers.itemcget(i, "text"): ed.line_numbers.itemcget(i, "fill")
+             for i in ed.line_numbers.find_withtag("line_number")}
+    assert fills["7"] == ed.line_numbers._text_color
+    assert fills["8"] == ed.line_numbers._fg_color
+    ed.destroy()
+
+
+def test_breakpoint_marker_uses_error_token_and_scrollbar_autohides(root):
+    from idlenext.ui import design
+    ed = _themed_editor(root)
+    ed.set_breakpoints({3})
+    ovals = ed.line_numbers.find_withtag("breakpoint")
+    assert len(ovals) == 1
+    assert ed.line_numbers.itemcget(ovals[0], "fill") == design.current(root)["error"]
+    assert not ed._h_scrollbar.winfo_ismapped()      # short lines, no x-scroll
+    assert ed._v_scrollbar.winfo_ismapped()          # 200 lines overflow
+    ed.set_text("a = 1")
+    root.update()
+    assert not ed._v_scrollbar.winfo_ismapped()
+    ed.destroy()

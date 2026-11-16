@@ -3,6 +3,7 @@
 import re
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 from contextlib import contextmanager
 from typing import Optional, Callable, Set, List, Dict, Tuple
@@ -12,31 +13,41 @@ from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
 from idlenext.services.snippets.manager import SnippetManager
-from idlenext.ui.minimap import Minimap
+from idlenext.ui import design
+from idlenext.ui.design import SP_1, SP_2, SP_3, SP_4
+from idlenext.ui.minimap import Minimap, _mix
 
 
 class LineNumbers(tk.Canvas):
-    """Canvas widget displaying line numbers."""
+    """Gutter canvas: right-aligned line numbers, breakpoints, debug arrow."""
+
+    _MARKER_W = SP_4 + SP_1   # left column reserved for breakpoint/arrow
+    _MIN_DIGITS = 3           # keeps width stable up to 999 lines
 
     def __init__(self, parent, text_widget: tk.Text, **kwargs):
+        kwargs.setdefault("highlightthickness", 0)
+        kwargs.setdefault("borderwidth", 0)
         super().__init__(parent, **kwargs)
 
         self.text_widget = text_widget
         self._line_count = 0
-        self._font = ("Monospace", 11)
+        self._font = design.font(self, "code_small")
         self._fg_color = "#999999"
-        self._bg_color = "#f0f0f0"
+        self._bg_color = "#ffffff"
+        self._text_color = "#000000"
+        self._error_color = "#cc0000"
+        self._debug_color = "#aa7700"
         self._breakpoints: Set[int] = set()
         self._current_line: Optional[int] = None
+        self._cursor_line: Optional[int] = None
+        self._hover_line: Optional[int] = None
+        self._width = 0
 
-        self.configure(
-            width=50,
-            highlightthickness=0,
-            bg=self._bg_color,
-        )
+        self.configure(width=50, bg=self._bg_color)
 
-        # Bind click for breakpoints
         self.bind("<Button-1>", self._on_click)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
 
         self._on_breakpoint_toggle: Optional[Callable[[int], None]] = None
 
@@ -45,13 +56,17 @@ class LineNumbers(tk.Canvas):
         self._on_breakpoint_toggle = callback
 
     def set_theme(self, theme: Theme) -> None:
-        """Update colors from theme."""
+        """Update colors from the syntax theme and design tokens."""
+        tokens = design.current(self)
         self._bg_color = theme.line_numbers_bg
         self._fg_color = theme.line_numbers_fg
+        self._text_color = theme.foreground
+        self._error_color = tokens["error"]
+        self._debug_color = tokens["warning"]
         self.configure(bg=self._bg_color)
         self.redraw()
 
-    def set_font(self, font: tuple) -> None:
+    def set_font(self, font) -> None:
         """Set the font for line numbers."""
         self._font = font
         self.redraw()
@@ -66,77 +81,95 @@ class LineNumbers(tk.Canvas):
         self._current_line = line
         self.redraw()
 
+    def set_cursor_line(self, line: Optional[int]) -> None:
+        """Emphasise the number of the line holding the text cursor."""
+        if line != self._cursor_line:
+            self._cursor_line = line
+            self.redraw()
+
+    def _gutter_width(self, total_lines: int) -> int:
+        digits = max(self._MIN_DIGITS, len(str(total_lines)))
+        try:
+            char_w = tkfont.Font(font=self._font).measure("0")
+        except tk.TclError:
+            char_w = 8
+        return self._MARKER_W + digits * char_w + SP_3
+
     def redraw(self) -> None:
-        """Redraw all line numbers."""
+        """Redraw all visible line numbers and markers."""
         self.delete("all")
 
-        # Get visible line range
-        first_visible = self.text_widget.index("@0,0")
-        last_visible = self.text_widget.index(f"@0,{self.text_widget.winfo_height()}")
-
-        first_line = int(first_visible.split('.')[0])
-        last_line = int(last_visible.split('.')[0])
-
-        # Get total lines
+        first_line = int(self.text_widget.index("@0,0").split('.')[0])
+        last_line = int(self.text_widget.index(
+            f"@0,{self.text_widget.winfo_height()}").split('.')[0])
         total_lines = int(self.text_widget.index('end-1c').split('.')[0])
 
-        # Adjust canvas width based on number of digits
-        digits = len(str(total_lines))
-        width = max(40, digits * 10 + 20)
-        self.configure(width=width)
+        width = self._gutter_width(total_lines)
+        if width != self._width:
+            self._width = width
+            self.configure(width=width)
 
-        # Draw line numbers
+        if self._cursor_line is None:
+            self._cursor_line = int(self.text_widget.index("insert").split('.')[0])
+
         for line_num in range(first_line, last_line + 1):
-            # Get y coordinate for this line
             try:
                 bbox = self.text_widget.bbox(f"{line_num}.0")
-                if bbox is None:
-                    continue
-                y = bbox[1]
             except tk.TclError:
                 continue
+            if bbox is None:
+                continue
+            y, h = bbox[1], bbox[3]
+            cy = y + h / 2
 
-            # Draw breakpoint indicator
-            if line_num in self._breakpoints:
-                self.create_oval(
-                    3, y + 2,
-                    13, y + 12,
-                    fill="#ff0000",
-                    outline="#cc0000",
-                    tags="breakpoint"
-                )
-
-            # Draw current line indicator
             if line_num == self._current_line:
                 self.create_polygon(
-                    16, y + 7,
-                    24, y + 3,
-                    24, y + 11,
-                    fill="#00aa00",
-                    outline="#008800",
-                    tags="current"
+                    SP_1, cy - 5, SP_1 + 9, cy, SP_1, cy + 5,
+                    fill=self._debug_color, outline=self._debug_color,
+                    tags="current",
+                )
+            if line_num in self._breakpoints:
+                r = 3 if line_num == self._current_line else 5
+                self.create_oval(
+                    SP_2 - r + 2, cy - r, SP_2 + r + 2, cy + r,
+                    fill=self._error_color, outline=self._error_color,
+                    tags="breakpoint",
+                )
+            elif line_num == self._hover_line:
+                faint = _mix(self._error_color, self._bg_color, 0.30)
+                self.create_oval(
+                    SP_2 - 3, cy - 5, SP_2 + 7, cy + 5,
+                    fill=faint, outline=faint, tags="hover",
                 )
 
-            # Draw line number
             self.create_text(
-                width - 5, y,
-                anchor="ne",
+                width - SP_3, cy,
+                anchor="e",
                 text=str(line_num),
                 font=self._font,
-                fill=self._fg_color,
-                tags="line_number"
+                fill=self._text_color if line_num == self._cursor_line else self._fg_color,
+                tags="line_number",
             )
+
+    def _line_at(self, y: int) -> int:
+        return int(self.text_widget.index(f"@0,{y}").split('.')[0])
+
+    def _on_motion(self, event) -> None:
+        self.configure(cursor="hand2")
+        line = self._line_at(event.y)
+        if line != self._hover_line:
+            self._hover_line = line
+            self.redraw()
+
+    def _on_leave(self, event) -> None:
+        self.configure(cursor="")
+        if self._hover_line is not None:
+            self._hover_line = None
+            self.redraw()
 
     def _on_click(self, event) -> None:
         """Handle click to toggle breakpoint."""
-        # Find which line was clicked
-        # Get the y coordinate relative to text widget
-        y = event.y
-
-        # Find corresponding line in text widget
-        index = self.text_widget.index(f"@0,{y}")
-        line = int(index.split('.')[0])
-
+        line = self._line_at(event.y)
         if self._on_breakpoint_toggle:
             self._on_breakpoint_toggle(line)
 
@@ -188,8 +221,11 @@ class CodeEditor(ttk.Frame):
         self._snippet_tab_index = 0
         self._snippet_marks: List[str] = []
 
-        # Apply theme
+        # Apply theme, and follow appearance switches
         self._apply_theme()
+        self._toplevel = self.winfo_toplevel()
+        self._appearance_bind = self._toplevel.bind(
+            design.APPEARANCE_EVENT, self._on_appearance_changed, add="+")
 
         # Bind events
         self._bind_events()
@@ -199,56 +235,79 @@ class CodeEditor(ttk.Frame):
         self.text.focus_set()
 
     def _create_widgets(self) -> None:
-        """Create editor widgets."""
-        # Main container with line numbers and text
-        self._container = ttk.Frame(self)
+        """Create editor widgets (gutter | text | minimap | scrollbar grid)."""
+        self._container = ttk.Frame(self, style="Editor.TFrame")
         self._container.pack(fill="both", expand=True)
+        self._container.grid_rowconfigure(0, weight=1)
+        self._container.grid_columnconfigure(1, weight=1)
+        # Slim ttk scrollbars request ~1px; the grid slot gives them real width.
+        self._container.grid_columnconfigure(3, minsize=SP_2 + 2)
 
-        # Text widget with scrollbars
         self.text = tk.Text(
             self._container,
             wrap="none",
             undo=True,
             autoseparators=True,
             maxundo=-1,
-            font=("Monospace", 11),
-            padx=5,
-            pady=5,
+            font=design.font(self, "code"),
+            padx=SP_3,
+            pady=SP_2,
+            spacing1=1,
+            spacing3=1,
+            insertwidth=2,
+            insertofftime=0,
+            borderwidth=0,
+            highlightthickness=0,
+            relief="flat",
         )
 
-        # Vertical scrollbar
         self._v_scrollbar = ttk.Scrollbar(self._container, orient="vertical",
                                            command=self._on_scrollbar)
-        self._v_scrollbar.pack(side="right", fill="y")
+        self._h_scrollbar = ttk.Scrollbar(self._container, orient="horizontal",
+                                           command=self.text.xview)
 
-        # Minimap (initially hidden)
-        self.minimap = Minimap(self._container, self.text, width=80)
+        self.minimap = Minimap(self._container, self.text, width=88)
         self.minimap.set_scroll_callback(self._on_minimap_scroll)
         self._minimap_visible = False
 
-        # Horizontal scrollbar
-        h_scrollbar = ttk.Scrollbar(self._container, orient="horizontal",
-                                     command=self.text.xview)
-        h_scrollbar.pack(side="bottom", fill="x")
-
-        # Line numbers
         self.line_numbers = LineNumbers(self._container, self.text)
-        self.line_numbers.pack(side="left", fill="y")
 
-        # Pack text widget
-        self.text.pack(side="left", fill="both", expand=True)
+        self.line_numbers.grid(row=0, column=0, sticky="ns")
+        self.text.grid(row=0, column=1, sticky="nsew")
+        self._v_scrollbar.grid(row=0, column=3, sticky="ns")
+        self._h_scrollbar.grid(row=1, column=0, columnspan=3, sticky="ew")
 
-        # Configure scrollbars
         self.text.configure(
             yscrollcommand=self._on_scroll,
-            xscrollcommand=h_scrollbar.set
+            xscrollcommand=self._on_xscroll,
         )
+
+    def _autohide(self, bar: ttk.Scrollbar, lo: str, hi: str) -> None:
+        """Set a scrollbar and hide it when everything fits.
+
+        The vertical bar keeps its column (no horizontal text jitter); the
+        horizontal bar gives its row back so no empty strip remains.
+        """
+        bar.set(lo, hi)
+        fits = float(lo) <= 0.0 and float(hi) >= 1.0
+        horizontal = bar is self._h_scrollbar
+        if fits:
+            if bar.winfo_ismapped():
+                bar.grid_remove()
+                if horizontal:
+                    self._container.grid_rowconfigure(1, minsize=0)
+        elif not bar.winfo_ismapped():
+            bar.grid()
+            if horizontal:
+                self._container.grid_rowconfigure(1, minsize=SP_2 + 2)
+
+    def _on_xscroll(self, lo, hi) -> None:
+        self._autohide(self._h_scrollbar, lo, hi)
 
     def _on_scroll(self, *args) -> None:
         """Handle vertical scroll - update line numbers and minimap."""
-        # Update scrollbar
         if len(args) == 2:
-            self._v_scrollbar.set(*args)
+            self._autohide(self._v_scrollbar, *args)
 
         # Redraw line numbers
         self.line_numbers.redraw()
@@ -276,11 +335,11 @@ class CodeEditor(ttk.Frame):
     def show_minimap(self, show: bool = True) -> None:
         """Show or hide the minimap."""
         if show and not self._minimap_visible:
-            self.minimap.pack(side="right", fill="y", before=self._v_scrollbar)
+            self.minimap.grid(row=0, column=2, sticky="ns")
             self._minimap_visible = True
             self.minimap.schedule_update()
         elif not show and self._minimap_visible:
-            self.minimap.pack_forget()
+            self.minimap.grid_remove()
             self._minimap_visible = False
 
     def toggle_minimap(self) -> None:
@@ -324,6 +383,10 @@ class CodeEditor(ttk.Frame):
                 pass
             self._completion_poll = None
         self._completer.shutdown()
+        try:
+            self._toplevel.unbind(design.APPEARANCE_EVENT, self._appearance_bind)
+        except (tk.TclError, AttributeError):
+            pass
         pending = getattr(self._highlighter, "_pending_highlight", None)
         if pending:
             try:
@@ -359,14 +422,32 @@ class CodeEditor(ttk.Frame):
 
     def _apply_theme(self) -> None:
         """Apply the current theme to the editor."""
+        theme = self._theme
         self.text.configure(
-            background=self._theme.background,
-            foreground=self._theme.foreground,
-            insertbackground=self._theme.cursor,
-            selectbackground=self._theme.selection,
+            background=theme.background,
+            foreground=theme.foreground,
+            insertbackground=theme.cursor,
+            selectbackground=theme.selection,
+            selectforeground=theme.foreground,
+            inactiveselectbackground=theme.selection,
         )
-        self.line_numbers.set_theme(self._theme)
-        self._highlighter.set_theme(self._theme)
+        self.line_numbers.set_theme(theme)
+        self.minimap.set_theme(theme)
+        self._highlighter.set_theme(theme)
+
+    def _on_appearance_changed(self, event=None) -> None:
+        """Re-theme when the app-wide light/dark appearance flips."""
+        try:
+            if not self.winfo_exists():
+                return
+            mode = design.mode(self)
+            if self._theme.appearance != mode:
+                self._theme = get_theme(mode)
+            self.text.configure(font=design.font(self, "code"))
+            self.line_numbers.set_font(design.font(self, "code_small"))
+            self._apply_theme()
+        except tk.TclError:
+            pass
 
     def _bind_events(self) -> None:
         """Bind editor events."""
@@ -845,6 +926,9 @@ class CodeEditor(ttk.Frame):
         """Handle cursor position change."""
         # Update current line highlight
         self._highlighter.highlight_current_line()
+
+        self.line_numbers.set_cursor_line(
+            int(self.text.index("insert").split(".")[0]))
 
         # Update bracket matching
         self._highlighter.match_brackets()
