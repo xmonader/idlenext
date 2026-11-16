@@ -3,7 +3,7 @@
 import ast
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, List, Dict, Any
+from typing import Optional, Callable, List, Dict
 from dataclasses import dataclass
 
 
@@ -46,6 +46,7 @@ class SymbolExtractor(ast.NodeVisitor):
         self.symbols: List[Symbol] = []
         self._current_class: Optional[str] = None
         self._source_lines: List[str] = []
+        self.last_error: Optional[Exception] = None
 
     def extract(self, source: str) -> List[Symbol]:
         """Extract symbols from source code.
@@ -60,14 +61,37 @@ class SymbolExtractor(ast.NodeVisitor):
         self._current_class = None
         self._source_lines = source.split('\n')
 
-        try:
-            tree = ast.parse(source)
-            self.visit(tree)
-        except SyntaxError:
-            # Return partial results on syntax error
-            pass
+        tree, self.last_error = self._parse_tolerant(source)
+        if tree is not None:
+            try:
+                self.visit(tree)
+            except RecursionError as e:
+                self.last_error = e
 
         return self.symbols
+
+    @staticmethod
+    def _parse_tolerant(source: str):
+        """Parse source; on SyntaxError blank the offending line and retry.
+
+        Returns (tree or None, first error or None) so that a half-typed line
+        does not blank the whole outline.
+        """
+        lines = source.split('\n')
+        first_error = None
+        for _ in range(25):
+            try:
+                return ast.parse('\n'.join(lines)), first_error
+            except SyntaxError as e:
+                first_error = first_error or e
+                idx = (e.lineno or 0) - 1
+                if not 0 <= idx < len(lines) or not lines[idx].strip():
+                    break
+                lines[idx] = ''
+            except (ValueError, RecursionError, MemoryError) as e:
+                first_error = first_error or e
+                break
+        return None, first_error
 
     def _get_docstring(self, node) -> str:
         """Extract docstring from a node."""
@@ -80,20 +104,27 @@ class SymbolExtractor(ast.NodeVisitor):
         """Get function signature."""
         args = []
 
-        # Regular args
-        for arg in node.args.args:
-            arg_str = arg.arg
+        def fmt(arg: ast.arg) -> str:
             if arg.annotation:
-                arg_str += f": {ast.unparse(arg.annotation)}"
-            args.append(arg_str)
+                return f"{arg.arg}: {ast.unparse(arg.annotation)}"
+            return arg.arg
 
-        # *args
+        # Positional-only, regular args
+        args.extend(fmt(a) for a in node.args.posonlyargs)
+        if node.args.posonlyargs:
+            args.append("/")
+        args.extend(fmt(a) for a in node.args.args)
+
+        # *args / bare * before keyword-only args
         if node.args.vararg:
-            args.append(f"*{node.args.vararg.arg}")
+            args.append(f"*{fmt(node.args.vararg)}")
+        elif node.args.kwonlyargs:
+            args.append("*")
+        args.extend(fmt(a) for a in node.args.kwonlyargs)
 
         # **kwargs
         if node.args.kwarg:
-            args.append(f"**{node.args.kwarg.arg}")
+            args.append(f"**{fmt(node.args.kwarg)}")
 
         sig = f"({', '.join(args)})"
 
@@ -129,7 +160,7 @@ class SymbolExtractor(ast.NodeVisitor):
         self._current_class = node.name
 
         for child in node.body:
-            if isinstance(child, ast.FunctionDef):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 method = Symbol(
                     name=child.name,
                     type='method',
@@ -307,7 +338,9 @@ class SymbolBrowser(ttk.Frame):
         classes = []
 
         for symbol in self._symbols:
-            if filter_text and filter_text not in symbol.name.lower():
+            if filter_text and filter_text not in symbol.name.lower() and not (
+                    symbol.type == 'class'
+                    and any(filter_text in c.name.lower() for c in symbol.children)):
                 continue
 
             if symbol.type == 'import':
@@ -431,19 +464,11 @@ class SymbolBrowser(ttk.Frame):
             return
 
         # Find and select the tree item
-        def find_item(parent: str, target_name: str) -> Optional[str]:
-            for item in self.tree.get_children(parent):
-                text = self.tree.item(item, "text")
-                if target_name in text:
-                    return item
-                # Check children
-                child_result = find_item(item, target_name)
-                if child_result:
-                    return child_result
-            return None
-
-        item = find_item("", symbol.name)
+        item = next((n for n, sym in self._node_to_symbol.items() if sym is symbol), None)
         if item:
+            parent = self.tree.parent(item)
+            if parent:
+                self.tree.item(parent, open=True)
             self.tree.selection_set(item)
             self.tree.see(item)
 
