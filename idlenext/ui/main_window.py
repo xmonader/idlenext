@@ -444,8 +444,7 @@ class MainWindow(ttk.Frame):
         editor.set_breakpoints(bp_lines)
 
         # Add to recent files
-        self.settings.add_recent_file(filepath)
-        self._update_recent_menu()
+        self._record_recent(filepath)
 
         # Update symbol browser
         self._update_symbol_browser()
@@ -580,8 +579,7 @@ class MainWindow(ttk.Frame):
             self.tab_manager.set_tab_filepath(tab_id, filepath)
             self.tab_manager.set_modified(tab_id, False)
 
-            self.settings.add_recent_file(filepath)
-            self._update_recent_menu()
+            self._record_recent(filepath)
 
             self.status_bar.set_message(f"Saved {filepath}", 3000)
             return True
@@ -589,6 +587,15 @@ class MainWindow(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
+
+    def _record_recent(self, filepath: str) -> None:
+        """Recent-files bookkeeping must never fail an open or a completed save."""
+        try:
+            self.settings.add_recent_file(filepath)
+            self._update_recent_menu()
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Could not record %s in recent files", filepath)
 
     def _rekey_breakpoints(self, old_path: str, new_path: str) -> None:
         """Move a file's breakpoints to its new path (Save As)."""

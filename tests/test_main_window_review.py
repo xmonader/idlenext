@@ -174,3 +174,20 @@ def test_breakpoint_in_untitled_tab_tells_the_user(env):
     win._toggle_breakpoint()
     assert "Save the file" in win.status_bar.message_var.get()
     assert win.breakpoint_manager.get_all() == {}
+
+
+def test_recent_files_failure_does_not_fail_a_completed_save(env, tmp_path, monkeypatch):
+    _, win = env
+    p = tmp_path / "a.py"
+    p.write_text("old\n", encoding="utf-8")
+    win._open_file(str(p))
+    ed = win._get_current_editor()
+    ed.set_text("new\n")
+
+    def boom(_path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(win.settings, "add_recent_file", boom)
+    assert win._save_file() is True
+    assert p.read_text(encoding="utf-8") == "new\n"
+    assert not win.tab_manager.is_modified(win.tab_manager.get_current_tab_id())
