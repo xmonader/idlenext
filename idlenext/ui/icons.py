@@ -106,14 +106,14 @@ def _circle_points(cx, cy, r, start, end, step=15):
 
 # Hand-drawn letters on the 16x16 grid for the outline's kind badges.
 _GLYPHS = {
-    "class": [_poly(_circle_points(8.4, 8, 3.7, 40, 320))],
+    "class": [_poly(_circle_points(8.2, 8, 4.4, 40, 320))],
     "function": [_poly([(7.6, 12.5), (7.6, 5.8), (8.3, 4.3), (9.7, 3.8), (11, 4.1)]),
                  _poly([(5.6, 7.6), (9.9, 7.6)])],
     "method": [_poly([(4.2, 6.6), (4.2, 11.6)]), _poly([(8, 8.2), (8, 11.6)]),
                _poly([(11.8, 8.2), (11.8, 11.6)]),
                _poly([(4.2, 8.2), (5, 6.9), (6.1, 6.6), (7.1, 6.9), (8, 8.2)]),
                _poly([(8, 8.2), (8.9, 6.9), (10, 6.6), (11, 6.9), (11.8, 8.2)])],
-    "variable": [_poly([(4.5, 6), (8, 11.6), (11.5, 6)])],
+    "variable": [_poly([(5.2, 6.6), (8, 11.6), (10.8, 6.6)])],
     "constant": [_poly([(5.5, 4), (5.5, 12)]), _poly([(10.6, 4), (5.5, 8.4)]),
                  _poly([(7.3, 7.1), (10.9, 12)])],
     "import": [_poly([(8, 4.5), (8, 11.5)]), _poly([(6.2, 4.5), (9.8, 4.5)]),
@@ -122,7 +122,7 @@ _GLYPHS = {
 }
 
 
-def badge_image(master: tk.Misc, kind: str, fg: str, size: int = 16) -> tk.PhotoImage:
+def badge_image(master: tk.Misc, kind: str, fg: str, size: int = 14) -> tk.PhotoImage:
     """Rounded square tinted with ``fg`` (18% alpha) carrying the kind's letter."""
     shapes = [(rrect(1.5, 1.5, 14.5, 14.5, 3.2), 0.18)] + _GLYPHS.get(kind, _GLYPHS["variable"])
     return render_png(master, shapes, size, fg)

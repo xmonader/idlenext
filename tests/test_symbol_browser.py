@@ -263,3 +263,12 @@ def test_filter_border_turns_accent_on_focus(browser, root):
     root.update()
     b._paint_filter_state()
     assert b.filter_border.cget("background") == t["accent"]
+
+
+def test_class_rows_do_not_show_bases(browser):
+    b = browser
+    b.update_symbols("import tk\nclass Foo(tk.Canvas):\n    def m(self): pass\n")
+    b.update()
+    shown = b.text.get("1.0", "end")
+    assert "Foo" in shown and "tk.Canvas" not in shown
+    assert "(self)" in shown

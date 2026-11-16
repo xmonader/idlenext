@@ -636,7 +636,9 @@ class SymbolBrowser(ttk.Frame):
                 name = _ellipsize(ui, sym.name, avail)
                 rest = avail - ui.measure(name) - space
                 sig = ""
-                if sym.signature and name == sym.name and rest > 3 * space:
+                # class bases are noise in the outline; only callables get a signature
+                if (sym.signature and sym.type != "class"
+                        and name == sym.name and rest > 3 * space):
                     sig = _ellipsize(ui, sym.signature, rest)
                 chunks.append((" ", ()))
                 chunks.append((name, ("muted",) if row.muted else ("name",)))
