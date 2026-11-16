@@ -180,3 +180,37 @@ class TestShouldDecreaseIndent:
         assert not should_decrease_indent("x = 5")
         assert not should_decrease_indent("returns = []")  # Not return keyword
         assert not should_decrease_indent("breakpoint()")  # Not break keyword
+
+
+class TestFileHelpers:
+    def test_get_file_encoding_bom(self, tmp_path):
+        from idlenext.core.utils import get_file_encoding
+        f = tmp_path / "a.py"
+        f.write_bytes(b"\xef\xbb\xbfx = 1\n")
+        assert get_file_encoding(str(f)) == "utf-8-sig"
+        f.write_bytes("x".encode("utf-16"))
+        assert get_file_encoding(str(f)) == "utf-16"
+        f.write_bytes(b"x = 1\n")
+        assert get_file_encoding(str(f)) == "utf-8"
+        assert get_file_encoding(str(tmp_path / "missing.py")) == "utf-8"
+
+    def test_atomic_write_preserves_newlines_mode_and_symlink(self, tmp_path):
+        import os
+        from idlenext.core.utils import atomic_write_text
+        real = tmp_path / "real.py"
+        real.write_bytes(b"old")
+        os.chmod(real, 0o640)
+        link = tmp_path / "link.py"
+        link.symlink_to(real)
+        atomic_write_text(link, "a\r\nb\r\n", newline="")
+        assert link.is_symlink()
+        assert real.read_bytes() == b"a\r\nb\r\n"
+        assert (real.stat().st_mode & 0o777) == 0o640
+        assert [p.name for p in tmp_path.iterdir()] == ["link.py", "real.py"] or \
+            sorted(p.name for p in tmp_path.iterdir()) == ["link.py", "real.py"]
+
+    def test_atomic_write_new_file_unicode(self, tmp_path):
+        from idlenext.core.utils import atomic_write_text
+        f = tmp_path / "n.py"
+        atomic_write_text(f, "héllo ✓\n")
+        assert f.read_text(encoding="utf-8") == "héllo ✓\n"

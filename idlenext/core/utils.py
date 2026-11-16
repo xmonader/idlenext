@@ -1,8 +1,11 @@
 """Utility functions for IdleNext."""
 
+import codecs
 import os
+import stat
 import sys
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -90,13 +93,56 @@ def is_python_file(filepath: str) -> bool:
 
 
 def get_file_encoding(filepath: str) -> str:
-    """Detect the encoding of a file.
+    """Detect the encoding of a file from its BOM.
 
-    Currently returns 'utf-8' as default. Could be extended to detect
-    encoding from file content or BOM.
+    Returns 'utf-8-sig' for a UTF-8 BOM, 'utf-16' for a UTF-16 BOM and
+    'utf-8' otherwise (including unreadable files).
     """
-    # TODO: Implement proper encoding detection
+    try:
+        with open(filepath, 'rb') as f:
+            head = f.read(4)
+    except OSError:
+        return 'utf-8'
+    if head.startswith(codecs.BOM_UTF8):
+        return 'utf-8-sig'
+    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return 'utf-16'
     return 'utf-8'
+
+
+def atomic_write_text(path, text: str, encoding: str = 'utf-8',
+                      newline: Optional[str] = None) -> None:
+    """Write text to path atomically (temp file in same dir + os.replace).
+
+    A crash or full disk mid-write leaves the original file untouched.
+    Symlinks are followed so the link itself is preserved, and the
+    permissions of an existing file are kept.
+    """
+    target = os.path.realpath(os.fspath(path))
+    directory = os.path.dirname(target) or '.'
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix='.idlenext-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding=encoding, newline=newline) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp_path, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            os.chmod(tmp_path, 0o666 & ~_current_umask())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _current_umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
 
 
 def normalize_line_endings(text: str) -> str:
