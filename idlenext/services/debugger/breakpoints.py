@@ -1,7 +1,10 @@
 """Breakpoint management."""
 
+import logging
 from typing import Dict, Set, Optional, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -107,7 +110,9 @@ class BreakpointManager:
 
     def get_all(self) -> Dict[str, Dict[int, Breakpoint]]:
         """Get all breakpoints."""
-        return self._breakpoints.copy()
+        # Copy the inner dicts too: the debugger thread iterates this while
+        # the UI thread may toggle breakpoints.
+        return {fp: dict(bps) for fp, bps in self._breakpoints.items()}
 
     def clear(self, filepath: Optional[str] = None) -> None:
         """Clear breakpoints.
@@ -115,7 +120,7 @@ class BreakpointManager:
         Args:
             filepath: Specific file to clear, or None for all
         """
-        if filepath:
+        if filepath is not None:
             self._breakpoints.pop(filepath, None)
         else:
             self._breakpoints.clear()
@@ -145,13 +150,16 @@ class BreakpointManager:
         if bp:
             bp.hit_count += 1
 
-    def should_break(self, filepath: str, line: int, frame_locals: dict) -> bool:
+    def should_break(self, filepath: str, line: int, frame_locals: dict,
+                     frame_globals: Optional[dict] = None) -> bool:
         """Check if execution should break at a breakpoint.
 
         Args:
             filepath: Current file path
             line: Current line number
             frame_locals: Local variables from the frame
+            frame_globals: Globals of the frame, so conditions can see
+                module-level names from inside functions
 
         Returns:
             True if should break
@@ -168,11 +176,15 @@ class BreakpointManager:
         # Check condition
         if bp.condition:
             try:
-                if not eval(bp.condition, {}, frame_locals):
+                if not eval(bp.condition,
+                            {} if frame_globals is None else frame_globals,
+                            frame_locals):
                     return False
             except Exception:
-                # Condition failed to evaluate, break anyway
-                pass
+                # Condition failed to evaluate: break anyway so the user
+                # notices the bad condition rather than silently skipping.
+                logger.warning("breakpoint condition %r at %s:%d failed",
+                               bp.condition, filepath, line, exc_info=True)
 
         bp.hit_count += 1
         return True
@@ -191,15 +203,44 @@ class BreakpointManager:
             ]
         return result
 
+    def shift_lines(self, filepath: str, start_line: int, delta: int) -> None:
+        """Move breakpoints at or after ``start_line`` by ``delta`` lines.
+
+        Call when lines are inserted (delta > 0) or deleted (delta < 0) so
+        breakpoints keep following their code. Breakpoints inside a deleted
+        range ``[start_line, start_line - delta)`` are dropped.
+        """
+        bps = self._breakpoints.get(filepath)
+        if not bps or delta == 0:
+            return
+        moved: Dict[int, Breakpoint] = {}
+        for line, bp in bps.items():
+            if line < start_line:
+                moved[line] = bp
+            elif delta < 0 and line < start_line - delta:
+                continue
+            else:
+                bp.line = line + delta
+                moved[bp.line] = bp
+        if moved:
+            self._breakpoints[filepath] = moved
+        else:
+            del self._breakpoints[filepath]
+        if self._on_change:
+            self._on_change()
+
     def from_dict(self, data: dict) -> None:
-        """Load from dictionary."""
+        """Load from dictionary. Malformed entries are skipped."""
         self._breakpoints.clear()
         for filepath, bps in data.items():
             for bp_data in bps:
-                self.add(
-                    filepath,
-                    bp_data['line'],
-                    condition=bp_data.get('condition'),
-                )
+                try:
+                    line = int(bp_data['line'])
+                except (KeyError, TypeError, ValueError):
+                    logger.warning("skipping malformed breakpoint %r", bp_data)
+                    continue
+                if line < 1:
+                    continue
+                self.add(filepath, line, condition=bp_data.get('condition'))
                 if not bp_data.get('enabled', True):
-                    self.enable(filepath, bp_data['line'], False)
+                    self.enable(filepath, line, False)

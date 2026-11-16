@@ -267,3 +267,51 @@ class TestBreakpointManager:
         bp20 = manager.get("/path/to/file.py", 20)
         assert bp20.enabled is False
         assert bp20.condition == "x > 5"
+
+
+class TestBreakpointRobustness:
+    def test_clear_empty_string_filepath_does_not_clear_everything(self):
+        m = BreakpointManager()
+        m.add("/a.py", 1)
+        m.clear("")
+        assert m.has("/a.py", 1)
+
+    def test_get_all_is_safe_against_concurrent_mutation(self):
+        m = BreakpointManager()
+        m.add("/a.py", 1)
+        snapshot = m.get_all()
+        m.add("/a.py", 2)
+        assert set(snapshot["/a.py"]) == {1}
+
+    def test_condition_sees_frame_globals(self):
+        m = BreakpointManager()
+        m.add("/a.py", 1, condition="n == LIMIT")
+        assert m.should_break("/a.py", 1, {"n": 2}, {"LIMIT": 2})
+        assert not m.should_break("/a.py", 1, {"n": 1}, {"LIMIT": 2})
+
+    def test_from_dict_skips_malformed_entries(self):
+        m = BreakpointManager()
+        m.from_dict({"/a.py": [{"line": 3}, {"nope": 1}, {"line": "x"}, {"line": 0}]})
+        assert m.get_lines_for_file("/a.py") == {3}
+
+    def test_shift_lines_insert(self):
+        m = BreakpointManager()
+        m.add("/a.py", 2)
+        m.add("/a.py", 10)
+        m.shift_lines("/a.py", 5, 3)
+        assert m.get_lines_for_file("/a.py") == {2, 13}
+        assert m.get("/a.py", 13).line == 13
+
+    def test_shift_lines_delete_drops_breakpoints_in_range(self):
+        m = BreakpointManager()
+        for ln in (2, 5, 6, 9):
+            m.add("/a.py", ln)
+        m.shift_lines("/a.py", 5, -2)  # lines 5,6 deleted
+        assert m.get_lines_for_file("/a.py") == {2, 7}
+
+    def test_shift_lines_fires_on_change(self):
+        calls = []
+        m = BreakpointManager(on_change=lambda: calls.append(1))
+        m.add("/a.py", 4)
+        m.shift_lines("/a.py", 1, 1)
+        assert len(calls) == 2
