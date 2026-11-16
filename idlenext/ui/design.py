@@ -20,8 +20,8 @@ SPACING = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24}
 
 LIGHT: Dict[str, str] = {
     # surfaces
-    "window_bg": "#F5F5F7",
-    "sidebar_bg": "#F5F5F7",
+    "window_bg": "#F0F0F3",
+    "sidebar_bg": "#F0F0F3",
     "editor_bg": "#FFFFFF",
     "panel_bg": "#FAFAFB",
     "elevated_bg": "#FFFFFF",
@@ -46,8 +46,8 @@ LIGHT: Dict[str, str] = {
     "success": "#1A7F37",
     "info": "#0A64D6",
     # interaction
-    "hover_bg": "#E9E9ED",
-    "pressed_bg": "#DEDEE3",
+    "hover_bg": "#E4E4E9",
+    "pressed_bg": "#D9D9DF",
     "selection_bg": "#DCE9FB",
     "selection_fg": "#1D1D1F",
     "scroll_thumb": "#C9C9CF",
@@ -214,6 +214,7 @@ def _build_fonts(root: tk.Tk, st: _State, code_family: Optional[str] = None,
         "ui_small": (ui, 9, "normal"),
         "ui_heading": (ui, 9, "bold"),
         "ui_title": (ui, 13, "bold"),
+        "ui_hero": (ui, 26, "bold"),
         "code": (mono, size, "normal"),
         "code_small": (mono, max(size - 2, 8), "normal"),
     }
@@ -363,6 +364,13 @@ def _configure_ttk(root, style: ttk.Style, st: _State, t, f) -> None:
     style.configure("SidebarHeading.TLabel", background=t["sidebar_bg"],
                     foreground=t["text_muted"], font=f["ui_heading"])
     style.configure("Title.TLabel", foreground=fg, font=f["ui_title"])
+    style.configure("Hero.TLabel", foreground=fg, font=f["ui_hero"])
+    # Labels that sit directly on the editor surface (welcome screen)
+    for name, base in (("EditorHero", "Hero"), ("EditorMuted", "Muted"),
+                       ("EditorSmall", "Small"), ("EditorHeading", "Heading")):
+        style.configure(f"{name}.TLabel", background=t["editor_bg"],
+                        foreground=style.lookup(f"{base}.TLabel", "foreground"),
+                        font=style.lookup(f"{base}.TLabel", "font"))
     style.configure("Error.TLabel", foreground=t["error"])
     style.configure("Success.TLabel", foreground=t["success"])
     style.configure("Warning.TLabel", foreground=t["warning"])
@@ -390,6 +398,29 @@ def _configure_ttk(root, style: ttk.Style, st: _State, t, f) -> None:
               bordercolor=[("disabled", t["border"]), ("pressed", t["accent_pressed"]),
                            ("active", t["accent_hover"])],
               foreground=[("disabled", t["text_disabled"])])
+    # Secondary: quiet bordered button for non-primary actions (welcome screen)
+    style.configure("Secondary.TButton", background=t["editor_bg"], foreground=fg,
+                    bordercolor=t["border_strong"], lightcolor=t["editor_bg"],
+                    darkcolor=t["editor_bg"], borderwidth=1,
+                    relief="raised")  # clam only draws the 1px border when not flat
+    style.map("Secondary.TButton",
+              background=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+              lightcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+              darkcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+              bordercolor=[("focus", t["accent"])])
+    # Compact header buttons that sit on a given surface (sidebar / panel)
+    for name, surface in (("SidebarGhost.TButton", t["sidebar_bg"]),
+                          ("PanelGhost.TButton", t["panel_bg"])):
+        style.configure(name, background=surface, foreground=t["text_muted"],
+                        bordercolor=surface, lightcolor=surface, darkcolor=surface,
+                        padding=(SP_2, 2), borderwidth=0, font=f["ui_small"])
+        style.map(name,
+                  background=[("disabled", surface), ("pressed", t["pressed_bg"]),
+                              ("active", t["hover_bg"])],
+                  lightcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  darkcolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  bordercolor=[("pressed", t["pressed_bg"]), ("active", t["hover_bg"])],
+                  foreground=[("disabled", t["text_disabled"]), ("active", t["text"])])
     for name in ("Toolbar.TButton", "Ghost.TButton"):
         style.configure(name, background=bg, foreground=fg, bordercolor=bg,
                         lightcolor=bg, darkcolor=bg, padding=(8, 2), borderwidth=0)
