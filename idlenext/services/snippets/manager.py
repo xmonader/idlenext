@@ -1,8 +1,7 @@
 """Snippet manager for code templates with tab stops."""
 
-from typing import List, Dict, Optional, Tuple
-from dataclasses import dataclass, field
-import re
+from typing import List, Dict, Optional
+from dataclasses import dataclass
 
 
 @dataclass
@@ -146,7 +145,7 @@ class SnippetManager:
                 body="[${1:x} for ${2:x} in ${3:items} if ${4:condition}]$0",
             ),
             Snippet(
-                prefix="dc",
+                prefix="dictc",
                 name="Dict comprehension",
                 description="Dictionary comprehension",
                 body="{${1:k}: ${2:v} for ${3:k}, ${4:v} in ${5:items}}$0",
