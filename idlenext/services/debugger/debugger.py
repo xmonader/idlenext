@@ -265,13 +265,20 @@ class IdleNextDebugger:
 
     # -- public API -------------------------------------------------------
 
-    def start_file(self, filepath: str) -> None:
-        """Start debugging a file (decoded by the child per PEP 263)."""
-        self._launch({"path": os.path.abspath(filepath), "code": None})
+    def start_file(self, filepath: str, stop_on_entry: bool = False) -> None:
+        """Start debugging a file (decoded by the child per PEP 263).
 
-    def start(self, code: str, filename: str = "<string>") -> None:
-        """Start debugging a source string."""
-        self._launch({"path": None, "code": code, "filename": filename})
+        By default runs until the first breakpoint/exception or completion;
+        with stop_on_entry=True it pauses on the first line.
+        """
+        self._launch({"path": os.path.abspath(filepath), "code": None,
+                      "stop_on_entry": stop_on_entry})
+
+    def start(self, code: str, filename: str = "<string>",
+              stop_on_entry: bool = False) -> None:
+        """Start debugging a source string (see start_file)."""
+        self._launch({"path": None, "code": code, "filename": filename,
+                      "stop_on_entry": stop_on_entry})
 
     def _launch(self, init: dict) -> None:
         if self._session is not None:

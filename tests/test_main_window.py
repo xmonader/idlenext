@@ -356,13 +356,10 @@ def test_real_debug_run_output_reaches_shell(env, tmp_path):
     win._start_debug()
     end = time.monotonic() + 15
     shell_text = lambda: win.shell.text.get("1.0", "end-1c")
-    continued = False
     while time.monotonic() < end and "[Debug session finished]" not in shell_text():
         root.update()
-        if "line" in seen and not continued:  # paused on entry
-            continued = True
-            win._debug_continue()
         time.sleep(0.02)
+    assert "line" not in seen  # no breakpoints: runs straight through
     out = shell_text()
     assert "hello-out" in out and "hello-err" in out
     assert "[Debug session finished]" in out

@@ -65,8 +65,8 @@ def test_breakpoint_hit_and_output(tmp_path):
     rec = Recorder(dbg)
     dbg.start_file(path)
     assert rec.finished.wait(15)
-    assert rec.lines() == [1, 3]  # bdb pauses on the first line, then the bp
-    bp_ev = [e for e in rec.events if e.type == "line"][1]
+    assert rec.lines() == [3]
+    bp_ev = [e for e in rec.events if e.type == "line"][0]
     assert bp_ev.breakpoint and mgr.get(path, 3).hit_count == 1
     assert dbg._session.proc.poll() == 0
     assert rec.output() == "hello\ndone\n"
@@ -83,7 +83,7 @@ def test_step_and_step_over(tmp_path):
     dbg = IdleNextDebugger()
     steps = iter(["step_over", "step", "continue_execution"])
     rec = Recorder(dbg, on_line=lambda ev: getattr(dbg, next(steps))())
-    dbg.start_file(path)
+    dbg.start_file(path, stop_on_entry=True)
     assert rec.finished.wait(15)
     # first line is `def`, next() -> line 3, step() enters f -> line 2
     assert rec.lines()[:3] == [1, 3, 2]
@@ -103,12 +103,13 @@ def test_conditional_breakpoint_and_globals_in_condition(tmp_path):
     rec = Recorder(dbg)
     dbg.start_file(path)
     assert rec.finished.wait(15)
-    assert rec.lines() == [1, 3]
+    assert rec.lines() == [3]
 
 
 def test_breakpoint_added_while_paused_is_hit(tmp_path):
     path = write(tmp_path, "a = 1\nb = 2\nc = 3\nd = 4\n")
     mgr = BreakpointManager()
+    mgr.add(path, 1)
     dbg = IdleNextDebugger(mgr)
 
     def respond(ev):
@@ -127,7 +128,7 @@ def test_evaluate_execute_and_locals(tmp_path):
     mgr = BreakpointManager()
     dbg = IdleNextDebugger(mgr)
     rec = Recorder(dbg, on_line=None)
-    dbg.start_file(path)
+    dbg.start_file(path, stop_on_entry=True)
     assert rec.paused.wait(15)
     dbg.step_over()
     time.sleep(0.5)
@@ -179,7 +180,7 @@ def test_stop_while_paused(tmp_path):
     path = write(tmp_path, "a = 1\nb = 2\n")
     dbg = IdleNextDebugger()
     rec = Recorder(dbg, on_line=None)
-    dbg.start_file(path)
+    dbg.start_file(path, stop_on_entry=True)
     assert rec.paused.wait(15)
     dbg.stop()
     assert rec.finished.wait(10)
@@ -293,7 +294,7 @@ def test_resume_commands_ignored_when_not_paused(tmp_path):
     for _ in range(3):
         dbg.step()  # running: must not queue up steps
     assert rec.finished.wait(15)
-    assert rec.lines() == [1]
+    assert rec.lines() == []
 
 
 def test_large_output_and_huge_variable_do_not_hang(tmp_path):
@@ -339,3 +340,44 @@ def test_no_orphan_when_parent_dies(tmp_path):
     else:
         os.kill(pid, 9)
         raise AssertionError("orphaned debuggee survived parent death")
+
+
+def test_default_runs_to_completion_without_pausing(tmp_path):
+    path = write(tmp_path, "print('a')\nprint('b')\n")
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    assert rec.lines() == [] and rec.output() == "a\nb\n"
+
+
+def test_breakpoint_on_first_line_pauses_by_default(tmp_path):
+    path = write(tmp_path, "x = 1\ny = 2\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 1)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    assert rec.lines() == [1]
+    assert [e for e in rec.events if e.type == "line"][0].breakpoint
+
+
+def test_false_condition_on_first_line_does_not_pause(tmp_path):
+    path = write(tmp_path, "x = 1\ny = 2\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 1, condition="False")
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    assert rec.lines() == []
+
+
+def test_stop_on_entry_pauses_on_first_line(tmp_path):
+    path = write(tmp_path, "x = 1\ny = 2\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(path, stop_on_entry=True)
+    assert rec.finished.wait(15)
+    assert rec.lines() == [1]

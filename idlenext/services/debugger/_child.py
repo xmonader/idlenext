@@ -5,7 +5,8 @@ Standard library only; deliberately does not import idlenext. The debuggee's
 own stdout/stderr are ordinary pipes handled by the parent; stdin is /dev/null.
 
 Parent -> child (cmd_fd), one JSON object per line:
-  {"cmd": "init", "path": str, "code": str|null, "filename": str, "breakpoints": BPS}
+  {"cmd": "init", "path": str, "code": str|null, "filename": str, "breakpoints": BPS,
+   "stop_on_entry": bool}
   {"cmd": "breakpoints", "breakpoints": BPS}
   {"cmd": "continue"|"step"|"next"|"return"}
   {"cmd": "eval"|"exec", "id": int, "expr": str}
@@ -83,6 +84,7 @@ class _Debuggee(bdb.Bdb):
         # (abspath, line) -> {"cond": str|None, "ignore": int}
         self.bps = {}
         self._frame = None
+        self.skip_entry = False  # run to the first breakpoint instead of pausing on line 1
 
     # -- breakpoints -------------------------------------------------
     def set_breakpoints(self, spec):
@@ -146,6 +148,14 @@ class _Debuggee(bdb.Bdb):
 
     # -- bdb hooks ---------------------------------------------------
     def user_line(self, frame):
+        if self.skip_entry:
+            self.skip_entry = False
+            hit = self._breakpoint_hit(frame)
+            if not hit:
+                self.set_continue()
+                return
+            self._stopped(frame, "line", breakpoint=True)
+            return
         stepping = self.stop_here(frame)
         hit = (not stepping) and self._breakpoint_hit(frame)
         if stepping or hit:
@@ -221,6 +231,7 @@ def main():
                 code = f.read()
         compiled = compile(code, filename, "exec")
         dbg.set_breakpoints(init.get("breakpoints") or {})
+        dbg.skip_entry = not init.get("stop_on_entry")
         globs = {"__name__": "__main__", "__file__": filename,
                  "__builtins__": __builtins__}
         dbg.run(compiled, globs)
