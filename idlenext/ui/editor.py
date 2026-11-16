@@ -4,7 +4,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 from contextlib import contextmanager
-from typing import Optional, Callable, Set, List, Dict
+from typing import Optional, Callable, Set, List, Dict, Tuple
 
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
@@ -170,6 +170,8 @@ class CodeEditor(ttk.Frame):
         self._completion_req = 0  # id of the newest completion request
         self._completion_ctx: Optional[tuple] = None  # (id, index, line prefix)
         self._completion_poll: Optional[str] = None
+        self._edit_span: Optional[Tuple[int, int]] = None  # dirty lines awaiting re-highlight
+        self._edit_hl_id: Optional[str] = None
         self._snippet_manager = SnippetManager()
 
         # Create popups
@@ -250,6 +252,9 @@ class CodeEditor(ttk.Frame):
         # Redraw line numbers
         self.line_numbers.redraw()
 
+        # Newly exposed lines may be stale/untagged
+        self._highlighter.schedule_highlight()
+
         # Update minimap
         if self._minimap_visible:
             self.minimap.schedule_update()
@@ -257,6 +262,7 @@ class CodeEditor(ttk.Frame):
     def _on_scrollbar(self, *args) -> None:
         """Handle scrollbar movement."""
         self.text.yview(*args)
+        self._highlighter.schedule_highlight()
         self.line_numbers.redraw()
         if self._minimap_visible:
             self.minimap.schedule_update()
@@ -304,6 +310,12 @@ class CodeEditor(ttk.Frame):
                 pass
         self._idle_pending.clear()
         self._completion_ctx = None
+        if self._edit_hl_id is not None:
+            try:
+                self.after_cancel(self._edit_hl_id)
+            except tk.TclError:
+                pass
+            self._edit_hl_id = None
         if self._completion_poll is not None:
             try:
                 self.after_cancel(self._completion_poll)
@@ -488,8 +500,11 @@ class CodeEditor(ttk.Frame):
             if self._on_modified:
                 self._on_modified(True)
 
-        # Schedule syntax highlighting
+        # Schedule syntax highlighting: the visible region, plus the edited
+        # lines themselves (an edit far above the viewport can change string
+        # state for the viewport).
         self._highlighter.schedule_highlight()
+        self._mark_edited_line()
 
         # Update line numbers
         self.line_numbers.redraw()
@@ -497,6 +512,24 @@ class CodeEditor(ttk.Frame):
         # Update minimap (debounced)
         if self._minimap_visible:
             self.minimap.schedule_update()
+
+    def _mark_edited_line(self) -> None:
+        line = int(self.text.index("insert").split('.')[0])
+        first, last = self._edit_span or (line, line)
+        self._edit_span = (min(first, line), max(last, line))
+        if self._edit_hl_id is None:
+            self._edit_hl_id = self.after(40, self._rehighlight_edit)
+
+    def _rehighlight_edit(self) -> None:
+        """Debounced: re-tokenise the edited lines (extends to end of
+        document by itself when string state below them changed)."""
+        self._edit_hl_id = None
+        span, self._edit_span = self._edit_span, None
+        if span is None:
+            return
+        last = int(self.text.index("end-1c").split('.')[0])
+        first, end = min(span[0], last), min(span[1], last)
+        self._highlighter.highlight_region(f"{first}.0", f"{end}.end")
 
     def _on_undo_redo(self, event=None) -> None:
         """After undo/redo, clear the dirty flag if text matches the saved text."""

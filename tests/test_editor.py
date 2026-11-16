@@ -334,3 +334,47 @@ def test_typing_cost_on_20k_line_file_is_bounded(ed, root):
         root.update_idletasks()
     per_key = (time.perf_counter() - t0) / n
     assert per_key < 0.05, f"{per_key * 1000:.1f} ms per keystroke"
+
+
+# --- highlighting after scroll / far-away edits --------------------------------
+
+def _tags_at(ed, index):
+    return set(ed.text.tag_names(index)) & {"string", "comment", "keyword"}
+
+
+def _settle(root, ms=250):
+    end = time.time() + ms / 1000
+    while time.time() < end:
+        root.update()
+        time.sleep(0.005)
+
+
+def test_scrolling_highlights_newly_exposed_lines(ed, root):
+    ed.pack(fill="both", expand=True)
+    root.geometry("600x300")
+    root.deiconify()
+    ed.set_text("\n".join(f"def f{i}(): return 1" for i in range(3000)))
+    _settle(root)
+    ed.text.tag_remove("keyword", "1.0", "end")  # simulate lines left stale
+    ed._on_scrollbar("moveto", "0.66")
+    _settle(root)
+    first = ed.text.index("@0,0")
+    assert "keyword" in _tags_at(ed, first.split(".")[0] + ".0")
+
+
+def test_triple_quote_far_above_viewport_restyles_viewport(ed, root):
+    ed.pack(fill="both", expand=True)
+    root.geometry("600x300")
+    root.deiconify()
+    lines = [f"x{i} = 1" for i in range(3000)]
+    lines[2499] = 's = "closing \'\'\' here"'
+    ed.set_text("\n".join(lines))
+    ed.text.yview_moveto(2490 / 3000)
+    _settle(root)
+    assert "string" not in _tags_at(ed, "2495.0")
+    ed.text.mark_set("insert", "10.0")
+    ed.text.insert("insert", "'''")
+    _settle(root)
+    # Everything from line 10 down to the next ''' (line 2500) is now a string
+    assert "string" in _tags_at(ed, "2495.1")
+    assert "keyword" not in _tags_at(ed, "2495.1")
