@@ -218,3 +218,37 @@ def test_find_next_not_found_returns_none_without_wrap_message(env):
     assert win._do_find("zzz", False, False) is None
     assert msgs == []
     assert ed.text.tag_ranges("sel") == ()
+
+
+def test_regex_replace_all_expands_backreferences(env):
+    _, win = env
+    ed = new_editor(win, "joe@example bob@test\n")
+    assert win._do_replace_all(r"(\w+)@(\w+)", r"\2 at \1", False, True) == 2
+    assert ed.get_text() == "example at joe test at bob\n"
+
+
+def test_regex_replace_single_expands_named_group(env):
+    _, win = env
+    ed = new_editor(win, "joe@example bob@test\n")
+    ed.text.mark_set("insert", "1.0")
+    assert win._do_replace(r"(?P<u>\w+)@(\w+)", r"\g<2>:\g<u>", False, True) == 1
+    assert ed.get_text() == "example:joe bob@test\n"
+
+
+def test_regex_replace_skips_empty_matches_like_find(env):
+    _, win = env
+    ed = new_editor(win, "a1b\n")
+    assert win._do_replace_all(r"x*", "-", False, True) == 0
+    assert ed.get_text() == "a1b\n"
+
+
+def test_regex_invalid_pattern_or_template_leaves_text_unchanged(env):
+    _, win = env
+    msgs = []
+    win.status_bar.set_message = lambda msg, *a, **k: msgs.append(msg)
+    ed = new_editor(win, "abc ab\n")
+    assert win._do_replace_all("(", "x", False, True) == 0
+    assert win._do_replace("(", "x", False, True) == 0
+    assert win._do_replace_all("(a)", r"\9", False, True) == 0  # bad group ref
+    assert ed.get_text() == "abc ab\n"
+    assert len(msgs) == 3 and all(m.startswith("Invalid regex") for m in msgs)

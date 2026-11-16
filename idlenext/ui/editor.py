@@ -1,5 +1,6 @@
 """Code editor widget with line numbers and syntax highlighting."""
 
+import re
 import sys
 import tkinter as tk
 from tkinter import ttk
@@ -1123,7 +1124,17 @@ class CodeEditor(ttk.Frame):
 
     def replace_text(self, old: str, new: str, all_occurrences: bool = False,
                      case_sensitive: bool = False, regex: bool = False) -> int:
-        """Replace text. Returns count of replacements."""
+        """Replace text. Returns count of replacements.
+
+        In regex mode ``new`` is a Python ``re`` template (``\\1``,
+        ``\\g<name>``); an invalid pattern or template raises re.error
+        and leaves the text unchanged.
+        """
+        if regex:
+            spans = self._regex_spans(old, case_sensitive)
+            if not all_occurrences:
+                spans = spans[:1]
+            return len(self._apply_regex_replacements(spans, new))
         with self._undo_group():
             return self._replace_loop(old, new, all_occurrences,
                                       case_sensitive, regex)
@@ -1132,6 +1143,8 @@ class CodeEditor(ttk.Frame):
                      regex: bool = False) -> int:
         """Replace the selection if it is a match, else the next match after
         the cursor (wrapping to the top). Returns 0 or 1."""
+        if regex:
+            return self._replace_next_regex(old, new, case_sensitive)
         match = None
         sel = self.text.tag_ranges("sel")
         if sel:
@@ -1151,6 +1164,53 @@ class CodeEditor(ttk.Frame):
             self.text.insert(pos, new)
         self.text.tag_remove("sel", "1.0", "end")
         self.text.mark_set("insert", f"{pos}+{len(new)}c")
+        self.text.see("insert")
+        return 1
+
+    def _regex_spans(self, pattern: str,
+                     case_sensitive: bool) -> List[Tuple[int, int, "re.Match[str]"]]:
+        """Non-empty Python-re matches as (start, end, match) character offsets.
+
+        Empty matches are skipped to mirror find_match. Raises re.error on an
+        invalid pattern.
+        """
+        text = self.text.get("1.0", "end-1c")
+        flags = 0 if case_sensitive else re.IGNORECASE
+        return [(m.start(), m.end(), m)
+                for m in re.finditer(pattern, text, flags)
+                if m.end() > m.start()]
+
+    def _apply_regex_replacements(self, spans, new: str) -> List[str]:
+        """Replace each span with its expanded template, in one undo group.
+
+        Every expansion is computed before the first edit, so a bad template
+        changes nothing. Edits run back to front so earlier offsets stay valid.
+        """
+        replacements = [m.expand(new) for _, _, m in spans]
+        with self._undo_group():
+            for (start, end, _), repl in reversed(list(zip(spans, replacements, strict=True))):
+                first, last = f"1.0+{start}c", f"1.0+{end}c"
+                self.text.delete(first, last)
+                self.text.insert(first, repl)
+        return replacements
+
+    def _replace_next_regex(self, old: str, new: str, case_sensitive: bool) -> int:
+        spans = self._regex_spans(old, case_sensitive)
+        if not spans:
+            return 0
+        pick = None
+        sel = self.text.tag_ranges("sel")
+        if sel:
+            sel_start = len(self.text.get("1.0", str(sel[0])))
+            sel_end = len(self.text.get("1.0", str(sel[1])))
+            pick = next((sp for sp in spans
+                         if (sp[0], sp[1]) == (sel_start, sel_end)), None)
+        if pick is None:
+            cursor = len(self.text.get("1.0", "insert"))
+            pick = next((sp for sp in spans if sp[0] >= cursor), spans[0])
+        (repl,) = self._apply_regex_replacements([pick], new)
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.mark_set("insert", f"1.0+{pick[0] + len(repl)}c")
         self.text.see("insert")
         return 1
 
