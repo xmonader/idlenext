@@ -147,3 +147,30 @@ def test_debug_line_event_reuses_symlinked_tab(env, tmp_path):
     base = len(win.tab_manager.get_all_tab_ids())
     win._handle_debug_event(DebugEvent(type="line", filename=str(p), lineno=2))
     assert len(win.tab_manager.get_all_tab_ids()) == base
+
+
+def test_save_as_rekeys_breakpoints(env, tmp_path, monkeypatch):
+    from tkinter import filedialog
+    _, win = env
+    p = tmp_path / "a.py"
+    p.write_text("x=1\ny=2\n", encoding="utf-8")
+    win._open_file(str(p))
+    ed = win._get_current_editor()
+    win.breakpoint_manager.toggle(str(p), 2)
+    win.breakpoint_manager.set_condition(str(p), 2, "y > 1")
+    new = tmp_path / "b.py"
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(new))
+    assert win._save_file_as() is True
+    assert win.breakpoint_manager.get_lines_for_file(str(p)) == set()
+    assert win.breakpoint_manager.get_lines_for_file(str(new)) == {2}
+    assert win.breakpoint_manager.get(str(new), 2).condition == "y > 1"
+    assert ed.line_numbers._breakpoints == {2}
+
+
+def test_breakpoint_in_untitled_tab_tells_the_user(env):
+    _, win = env
+    ed = new_editor(win, "x=1\n")
+    ed.text.mark_set("insert", "1.0")
+    win._toggle_breakpoint()
+    assert "Save the file" in win.status_bar.message_var.get()
+    assert win.breakpoint_manager.get_all() == {}

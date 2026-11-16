@@ -155,8 +155,6 @@ class TabManager(ttk.Notebook):
 
     def set_tab_filepath(self, tab_id: str, filepath: str) -> None:
         """Update the filepath for a tab (e.g., after Save As)."""
-        old_filepath = self._filepaths.get(tab_id)
-
         # Update filepath mappings
         self._forget_path(tab_id)
 

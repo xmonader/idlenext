@@ -572,8 +572,11 @@ class MainWindow(ttk.Frame):
                 encoding=getattr(editor, 'file_encoding', 'utf-8'),
                 newline=getattr(editor, 'file_newline', '\n'))
 
+            old_path = editor.filepath
             editor.filepath = filepath
             editor.modified = False
+            if old_path and old_path != filepath:
+                self._rekey_breakpoints(old_path, filepath)
             self.tab_manager.set_tab_filepath(tab_id, filepath)
             self.tab_manager.set_modified(tab_id, False)
 
@@ -586,6 +589,16 @@ class MainWindow(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
+
+    def _rekey_breakpoints(self, old_path: str, new_path: str) -> None:
+        """Move a file's breakpoints to its new path (Save As)."""
+        old = list(self.breakpoint_manager.get_for_file(old_path).values())
+        if not old:
+            return
+        self.breakpoint_manager.clear(old_path)
+        for bp in old:
+            moved = self.breakpoint_manager.add(new_path, bp.line, bp.condition)
+            moved.enabled = bp.enabled
 
     def _save_all(self) -> bool:
         """Save all modified files. Returns True if every one was saved.
@@ -1064,11 +1077,18 @@ class MainWindow(ttk.Frame):
     def _toggle_breakpoint(self) -> None:
         """Toggle breakpoint at current line."""
         editor = self._get_current_editor()
-        if not editor or not editor.filepath:
+        if not editor:
+            return
+        if not editor.filepath:
+            self._warn_unsaved_breakpoint()
             return
 
         line, _ = editor.get_cursor_position()
         self.breakpoint_manager.toggle(editor.filepath, line)
+
+    def _warn_unsaved_breakpoint(self) -> None:
+        self.status_bar.set_message(
+            "Save the file before setting breakpoints", 4000)
 
     def _clear_breakpoints(self) -> None:
         """Clear all breakpoints."""
@@ -1079,6 +1099,8 @@ class MainWindow(ttk.Frame):
         editor = self._editors.get(tab_id)
         if editor and editor.filepath:
             self.breakpoint_manager.toggle(editor.filepath, line)
+        elif editor:
+            self._warn_unsaved_breakpoint()
 
     def _on_lines_changed(self, editor: CodeEditor, start: int, delta: int) -> None:
         """Keep breakpoints attached to their code when lines are added/removed.
