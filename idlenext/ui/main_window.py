@@ -2,13 +2,13 @@
 
 import logging
 import os
-import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional, Dict, List
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
+from idlenext.core.utils import atomic_write_text, get_file_encoding
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
@@ -69,6 +69,8 @@ class MainWindow(ttk.Frame):
 
         # Create initial untitled tab
         self._new_file()
+
+        self._restore_last_project()
 
     def _create_menu(self) -> None:
         """Create the menu bar."""
@@ -366,15 +368,21 @@ class MainWindow(ttk.Frame):
             return
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                content = f.read()
-        except Exception as e:
+            content, encoding, newline = self._read_text_file(filepath)
+        except OSError as e:
             messagebox.showerror("Error", f"Could not open file:\n{e}")
             return
+        if encoding == 'latin-1':
+            messagebox.showwarning(
+                "Encoding",
+                f"{os.path.basename(filepath)} is not valid UTF-8.\n"
+                "It was opened as Latin-1 and will be saved back as Latin-1.")
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
         editor.filepath = filepath
+        editor.file_encoding = encoding
+        editor.file_newline = newline
         editor.set_text(content)
 
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
@@ -402,17 +410,54 @@ class MainWindow(ttk.Frame):
 
         editor.focus()
 
+    @staticmethod
+    def _read_text_file(filepath: str):
+        """Read a file; return (text with LF newlines, encoding, newline style).
+
+        Detects a BOM, falls back to Latin-1 (lossless) for non-UTF-8 bytes.
+        """
+        encoding = get_file_encoding(filepath)
+        with open(filepath, 'rb') as f:
+            raw = f.read()
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            encoding = 'latin-1'
+            text = raw.decode(encoding)
+        if '\r\n' in text:
+            newline = '\r\n'
+        elif '\n' not in text and '\r' in text:
+            newline = '\r'
+        else:
+            newline = '\n'
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+        return text, encoding, newline
+
     def _open_folder(self) -> None:
         """Open a folder as project."""
         folder = filedialog.askdirectory()
         if folder:
-            self.project = Project(folder)
-            self.filetree.set_root(folder)
-            self.settings.set("last_project", folder)
-            self._project_path = folder
-            # Update all editor completers with the project path
-            for editor in self._editors.values():
-                editor._completer.set_project_path(folder)
+            self._set_project(folder)
+
+    def _set_project(self, folder: str) -> None:
+        self.project = Project(folder)
+        self.filetree.set_root(folder)
+        self.settings.set("last_project", folder)
+        self._project_path = folder
+        # Update all editor completers with the project path
+        for editor in self._editors.values():
+            editor._completer.set_project_path(folder)
+
+    def _restore_last_project(self) -> None:
+        """Reopen the last project folder if it still exists."""
+        folder = self.settings.get("last_project")
+        if not folder or not os.path.isdir(folder):
+            return
+        try:
+            self._set_project(folder)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Could not restore last project %s", folder)
 
     def _save_file(self) -> bool:
         """Save the current file. Returns True if saved."""
@@ -461,7 +506,10 @@ class MainWindow(ttk.Frame):
 
         try:
             content = editor.get_text()
-            self._atomic_write(filepath, content)
+            atomic_write_text(
+                filepath, content,
+                encoding=getattr(editor, 'file_encoding', 'utf-8'),
+                newline=getattr(editor, 'file_newline', '\n'))
 
             editor.filepath = filepath
             editor.modified = False
@@ -477,29 +525,6 @@ class MainWindow(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
-
-    @staticmethod
-    def _atomic_write(filepath: str, content: str) -> None:
-        """Write via a temp file + rename so a failure never truncates the file."""
-        target = os.path.realpath(filepath)
-        directory = os.path.dirname(target) or "."
-        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".idlenext-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())
-            try:
-                os.chmod(tmp, os.stat(target).st_mode & 0o7777)
-            except FileNotFoundError:
-                pass
-            os.replace(tmp, target)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
 
     def _save_all(self) -> None:
         """Save all modified files."""

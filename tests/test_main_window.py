@@ -111,3 +111,40 @@ def test_callback_exception_is_surfaced(env, monkeypatch):
     for _ in range(5):
         root.update()
     assert shown and "kaboom" in shown[0][1]
+
+
+def test_open_preserves_crlf_and_bom_on_save(env, tmp_path):
+    root, win = env
+    p = tmp_path / "c.py"
+    p.write_bytes(b"\xef\xbb\xbfa = 1\r\nb = 2\r\n")
+    win._open_file(str(p))
+    tab_id = win.tab_manager.get_current_tab_id()
+    ed = win._editors[tab_id]
+    assert ed.file_newline == "\r\n" and ed.file_encoding == "utf-8-sig"
+    assert "\r" not in ed.get_text()
+    assert win._do_save(tab_id, str(p))
+    assert p.read_bytes() == b"\xef\xbb\xbf" + ed.get_text().replace("\n", "\r\n").encode()
+
+
+def test_open_latin1_file_warns_and_roundtrips(env, tmp_path, monkeypatch):
+    root, win = env
+    warned = []
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warned.append(a))
+    p = tmp_path / "l.py"
+    p.write_bytes(b"s = '\xe9'\n")
+    win._open_file(str(p))
+    tab_id = win.tab_manager.get_current_tab_id()
+    assert warned
+    assert win._do_save(tab_id, str(p))
+    assert p.read_bytes() == b"s = '\xe9'\n"
+
+
+def test_restore_last_project(env, tmp_path):
+    root, win = env
+    win.settings.set("last_project", str(tmp_path))
+    win._restore_last_project()
+    assert win._project_path == str(tmp_path)
+    win._project_path = None
+    win.settings.set("last_project", str(tmp_path / "gone"))
+    win._restore_last_project()
+    assert win._project_path is None
