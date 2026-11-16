@@ -63,7 +63,7 @@ User code never runs inside the IDE process.
 - **Step Over** (F10), **Step Out** (Shift+F11), **Continue** (F5), **Stop Debugging** (Shift+F5).
 - **Toggle Breakpoint**: F9 or click the line-number margin.
 
-Known limitation: the debuggee's stdin is `/dev/null`, so `input()` raises EOFError.
+While debugging, lines typed in the shell are sent to the debuggee's stdin, so `input()` reads from the shell; Ctrl+D closes it.
 
 ## Settings
 
