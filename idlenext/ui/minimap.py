@@ -167,7 +167,6 @@ class Minimap(tk.Canvas):
             first_line = int(first_visible.split('.')[0])
             last_line = int(last_visible.split('.')[0])
 
-            canvas_height = self.winfo_height()
             canvas_width = self.winfo_width()
 
             if total_lines <= 0:

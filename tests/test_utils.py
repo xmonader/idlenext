@@ -1,6 +1,5 @@
 """Tests for utility functions."""
 
-import pytest
 
 from idlenext.core.utils import (
     is_python_file,

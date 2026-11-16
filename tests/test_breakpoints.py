@@ -1,6 +1,5 @@
 """Tests for breakpoint management."""
 
-import pytest
 
 from idlenext.services.debugger.breakpoints import Breakpoint, BreakpointManager
 

@@ -1,6 +1,5 @@
 """Tests for theme system."""
 
-import pytest
 
 from idlenext.services.syntax.themes import (
     Theme,
