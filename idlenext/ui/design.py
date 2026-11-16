@@ -151,6 +151,11 @@ def resolve_mono_family(root: tk.Misc, requested: Optional[str] = None) -> str:
     return resolve_family(MONO_FONT_PREFERENCE, fams) or "TkFixedFont"
 
 
+def header_height(widget: tk.Misc) -> int:
+    """Height shared by the tab strip and the side-panel header rows so they align."""
+    return font(widget, "ui").metrics("linespace") + 2 * SP_2 + 4
+
+
 SCROLLBAR_WIDTH = 10  # px; ttk scrollbars request this (clam thumb size = arrowsize)
 
 

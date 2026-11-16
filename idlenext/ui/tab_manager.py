@@ -53,7 +53,7 @@ class _TabBar(tk.Canvas):
 
     # ---- geometry
     def bar_height(self) -> int:
-        return design.font(self, "ui").metrics("linespace") + 2 * design.SP_2 + 4
+        return design.header_height(self)
 
     def _measure(self, tab_id: str) -> int:
         label = truncate_title(self._owner._titles[tab_id])

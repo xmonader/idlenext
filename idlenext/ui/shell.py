@@ -375,9 +375,17 @@ class PythonShell(ttk.Frame):
         scrollbar = ttk.Scrollbar(container, orient="vertical",
                                    command=self.text.yview)
         scrollbar.pack(side="right", fill="y")
-
         self.text.pack(side="left", fill="both", expand=True)
-        self.text.configure(yscrollcommand=scrollbar.set)
+
+        def on_yscroll(lo: str, hi: str) -> None:
+            """Drive the scrollbar; hide it while all output fits."""
+            scrollbar.set(lo, hi)
+            if float(lo) <= 0.0 and float(hi) >= 1.0:
+                scrollbar.pack_forget()
+            elif not scrollbar.winfo_manager():
+                scrollbar.pack(side="right", fill="y", before=self.text)
+
+        self.text.configure(yscrollcommand=on_yscroll)
 
         # Bind events
         self.text.bind("<Return>", self._on_return)

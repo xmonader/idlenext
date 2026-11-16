@@ -94,8 +94,9 @@ class FileTree(ttk.Frame):
         sp = design.SP_2
         # Header: "Explorer" + right-aligned ghost icon buttons
         self.header_row = ttk.Frame(self, style="Sidebar.TFrame")
-        self.header_row.pack(fill="x", padx=(design.SP_3, design.SP_1),
-                             pady=(design.SP_2, design.SP_1))
+        self.header_row.configure(height=design.header_height(self))
+        self.header_row.pack_propagate(False)
+        self.header_row.pack(fill="x", padx=(design.SP_3, design.SP_1))
         self.title = ttk.Label(self.header_row, text="Explorer", style="SidebarHeading.TLabel")
         self.title.pack(side="left")
         self.actions = ttk.Frame(self.header_row, style="Sidebar.TFrame")
@@ -114,8 +115,8 @@ class FileTree(ttk.Frame):
         self.tree.pack(side="left", fill="both", expand=True, padx=(sp // 2, 0))
         self.scrollbar = ttk.Scrollbar(self.container, orient="vertical",
                                        command=self.tree.yview)
-        self.scrollbar.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=self.scrollbar.set)
+        self.scrollbar.pack(side="right", fill="y", before=self.tree)
+        self.tree.configure(yscrollcommand=self._on_yscroll)
 
         # Empty state (shown until a folder is set)
         self.empty = ttk.Frame(self, style="Sidebar.TFrame")
@@ -133,6 +134,14 @@ class FileTree(ttk.Frame):
         self.recent_frame = ttk.Frame(inner, style="Sidebar.TFrame")
         self.recent_frame.pack(pady=(design.SP_3, 0))
         self._show_empty(True)
+
+    def _on_yscroll(self, lo: str, hi: str) -> None:
+        """Drive the scrollbar and hide it while the whole tree fits."""
+        self.scrollbar.set(lo, hi)
+        if float(lo) <= 0.0 and float(hi) >= 1.0:
+            self.scrollbar.pack_forget()
+        elif not self.scrollbar.winfo_manager():
+            self.scrollbar.pack(side="right", fill="y", before=self.tree)
 
     def _icon_button(self, kind: str, command: Callable[[], None]) -> ttk.Button:
         btn = ttk.Button(self.actions, style="Ghost.TButton", cursor="hand2",

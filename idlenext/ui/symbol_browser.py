@@ -375,8 +375,10 @@ class SymbolBrowser(ttk.Frame):
     # --- construction -------------------------------------------------------
 
     def _create_widgets(self) -> None:
-        ttk.Label(self, text="Outline", style="SidebarHeading.TLabel").pack(
-            fill="x", padx=design.SP_3, pady=(design.SP_2, design.SP_1))
+        header = ttk.Frame(self, style="Sidebar.TFrame", height=design.header_height(self))
+        header.pack_propagate(False)
+        header.pack(fill="x", padx=design.SP_3)
+        ttk.Label(header, text="Outline", style="SidebarHeading.TLabel").pack(side="left")
 
         # Filter field: 1px border frame (accent on focus) around a flat entry
         self.filter_border = tk.Frame(self, bd=0, highlightthickness=0)
@@ -403,8 +405,16 @@ class SymbolBrowser(ttk.Frame):
         self.text.pack(side="left", fill="both", expand=True)
         self.scrollbar = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
         self.scrollbar.pack(side="right", fill="y")
-        self.text.configure(yscrollcommand=self.scrollbar.set)
+        self.text.configure(yscrollcommand=self._on_yscroll)
         self.empty_label = tk.Label(self.text, text="No symbols", bd=0)
+
+    def _on_yscroll(self, lo: str, hi: str) -> None:
+        """Drive the scrollbar; hide it while every row fits."""
+        self.scrollbar.set(lo, hi)
+        if float(lo) <= 0.0 and float(hi) >= 1.0:
+            self.scrollbar.pack_forget()
+        elif not self.scrollbar.winfo_manager():
+            self.scrollbar.pack(side="right", fill="y", before=self.text)
 
     def _bind_events(self) -> None:
         self.text.bind("<Button-1>", self._on_click)
