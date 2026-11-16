@@ -7,60 +7,7 @@ from typing import Optional, Callable, Dict, List
 
 from idlenext.services.debugger.debugger import DebugEvent, StackFrame
 from idlenext.ui import design
-
-
-class Tooltip:
-    """Small flat tooltip shown after hovering a widget for a moment."""
-
-    DELAY_MS = 500
-
-    def __init__(self, widget: tk.Misc, text: str):
-        self.widget = widget
-        self.text = text
-        self._after: Optional[str] = None
-        self._tip: Optional[tk.Toplevel] = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<ButtonPress>", self._hide, add="+")
-        widget.bind("<Destroy>", self._hide, add="+")
-
-    def _schedule(self, _event=None) -> None:
-        self._hide()
-        self._after = self.widget.after(self.DELAY_MS, self._show)
-
-    def _show(self) -> None:
-        self._after = None
-        try:
-            if not self.widget.winfo_exists() or self._tip is not None:
-                return
-            t = design.current(self.widget)
-            tip = tk.Toplevel(self.widget)
-            tip.wm_overrideredirect(True)
-            tip.configure(background=t["border_strong"])
-            tk.Label(tip, text=self.text, font=design.font(self.widget, "ui_small"),
-                     background=t["elevated_bg"], foreground=t["text"],
-                     padx=design.SP_2, pady=design.SP_1, borderwidth=0).pack(
-                         padx=1, pady=1)
-            x = self.widget.winfo_rootx()
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + design.SP_1
-            tip.wm_geometry(f"+{x}+{y}")
-            self._tip = tip
-        except tk.TclError:
-            self._tip = None
-
-    def _hide(self, _event=None) -> None:
-        if self._after is not None:
-            try:
-                self.widget.after_cancel(self._after)
-            except tk.TclError:
-                pass
-            self._after = None
-        if self._tip is not None:
-            try:
-                self._tip.destroy()
-            except tk.TclError:
-                pass
-            self._tip = None
+from idlenext.ui.widgets import Tooltip
 
 
 class DebugPanel(ttk.Frame):

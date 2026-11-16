@@ -109,6 +109,7 @@ class Tooltip:
         self.delay = delay
         self._after: Optional[str] = None
         self._tip: Optional[tk.Toplevel] = None
+        self._at: Optional[tuple] = None  # (text, x_root, y_root) from show_at
         widget.bind("<Enter>", self._schedule, "+")
         widget.bind("<Leave>", self.hide, "+")
         widget.bind("<ButtonPress>", self.hide, "+")
@@ -116,6 +117,13 @@ class Tooltip:
 
     def is_visible(self) -> bool:
         return self._tip is not None
+
+    def show_at(self, text: str, x_root: int, y_root: int) -> None:
+        """Schedule ``text`` just below the given pointer position (for hit-tested
+        widgets such as a canvas tab strip whose tip depends on the item hovered)."""
+        self.hide()
+        self._at = (text, x_root, y_root)
+        self._schedule()
 
     def _schedule(self, _event=None) -> None:
         self._cancel()
@@ -137,7 +145,8 @@ class Tooltip:
         if self._tip is not None:
             return
         try:
-            text = self.text() if callable(self.text) else self.text
+            at, self._at = self._at, None
+            text = at[0] if at else (self.text() if callable(self.text) else self.text)
             if not text or not self.widget.winfo_exists():
                 return
             t = design.current(self.widget)
@@ -153,8 +162,11 @@ class Tooltip:
                      foreground=t["text"], font=design.font(self.widget, "ui_small"),
                      padx=design.SP_2, pady=design.SP_1, borderwidth=0).pack(padx=1, pady=1)
             tip.update_idletasks()
-            x = self.widget.winfo_rootx() + 8
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            if at:
+                x, y = at[1] + 8, at[2] + 18
+            else:
+                x = self.widget.winfo_rootx() + 8
+                y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
             sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
             x = max(0, min(x, sw - tip.winfo_reqwidth()))
             if y + tip.winfo_reqheight() > sh:
@@ -167,6 +179,7 @@ class Tooltip:
 
     def hide(self, _event=None) -> None:
         self._cancel()
+        self._at = None
         tip, self._tip = self._tip, None
         if tip is not None:
             try:

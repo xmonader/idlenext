@@ -53,6 +53,23 @@ def test_tooltip_leave_before_delay_never_shows(root):
     assert not tip.is_visible()
 
 
+def test_tooltip_show_at_uses_given_text_and_hides(root):
+    b = ttk.Button(root, text="x")
+    b.pack()
+    root.update()
+    tip = Tooltip(b, "", delay=40)
+    tip.show_at("Tab path", 100, 100)
+    assert not tip.is_visible()
+    _pump(root, 120)
+    assert tip.is_visible()
+    tip.hide()
+    assert not tip.is_visible()
+    tip.show_at("Gone", 0, 0)
+    tip.hide()  # cancels the pending show
+    _pump(root, 120)
+    assert not tip.is_visible()
+
+
 class _D(Dialog):
     def __init__(self, parent):
         super().__init__(parent, "T")

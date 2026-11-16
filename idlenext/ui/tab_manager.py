@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from idlenext.ui import design
+from idlenext.ui.widgets import Tooltip
 
 MAX_TITLE_CHARS = 24
 _TAB_PAD_X = 12
@@ -24,48 +25,6 @@ def truncate_title(title: str, limit: int = MAX_TITLE_CHARS) -> str:
     return title[:limit - 1].rstrip() + "\u2026"
 
 
-class _Tip:
-    """Minimal themed tooltip shown below the pointer after a short delay."""
-
-    def __init__(self, widget: tk.Misc) -> None:
-        self._widget = widget
-        self._win: Optional[tk.Toplevel] = None
-        self._after: Optional[str] = None
-
-    def schedule(self, text: str, x_root: int, y_root: int) -> None:
-        self.hide()
-        self._after = self._widget.after(
-            _TIP_DELAY_MS, lambda: self._show(text, x_root, y_root))
-
-    def _show(self, text: str, x_root: int, y_root: int) -> None:
-        self._after = None
-        t = design.current(self._widget)
-        win = tk.Toplevel(self._widget)
-        win.withdraw()
-        win.wm_overrideredirect(True)
-        win.configure(background=t["border_strong"])
-        tk.Label(win, text=text, background=t["elevated_bg"], foreground=t["text"],
-                 font=design.font(self._widget, "ui_small"),
-                 padx=design.SP_2, pady=design.SP_1).pack(padx=1, pady=1)
-        win.wm_geometry(f"+{x_root + 8}+{y_root + 18}")
-        win.deiconify()
-        self._win = win
-
-    def hide(self) -> None:
-        if self._after is not None:
-            try:
-                self._widget.after_cancel(self._after)
-            except tk.TclError:
-                pass
-            self._after = None
-        if self._win is not None:
-            try:
-                self._win.destroy()
-            except tk.TclError:
-                pass
-            self._win = None
-
-
 class _TabBar(tk.Canvas):
     """Canvas that draws the tab strip and reports hits back to its owner."""
 
@@ -77,7 +36,7 @@ class _TabBar(tk.Canvas):
         self._hover: Optional[str] = None
         self._hover_close = False
         self._hover_overflow = False
-        self._tip = _Tip(self)
+        self._tip = Tooltip(self, "", delay=_TIP_DELAY_MS)
         self._tip_for: Optional[str] = None
         self._extent = 0
         self.bind("<Configure>", lambda e: self._on_configure())
@@ -253,7 +212,7 @@ class _TabBar(tk.Canvas):
             if tab_id is not None:
                 tip = self._owner._tooltip_text(tab_id)
                 if tip:
-                    self._tip.schedule(tip, event.x_root, event.y_root)
+                    self._tip.show_at(tip, event.x_root, event.y_root)
 
     def _on_leave(self, event) -> None:
         self._tip.hide()
