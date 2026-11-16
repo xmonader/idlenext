@@ -6,6 +6,9 @@ from tkinter import ttk
 from typing import Optional, Callable, List, Dict
 from dataclasses import dataclass
 
+from idlenext.ui import design
+from idlenext.ui.icons import badge_image
+
 
 @dataclass
 class Symbol:
@@ -299,8 +302,42 @@ class SymbolExtractor(ast.NodeVisitor):
                 self.symbols.append(symbol)
 
 
+_BADGE_TOKEN = {"function": "symbol_function", "class": "symbol_class",
+                "method": "symbol_method", "variable": "symbol_variable",
+                "constant": "warning", "import": "text_muted", "module": "text_muted"}
+_PLACEHOLDER = "Filter symbols"
+_SLOT = 16  # px per indent level / disclosure arrow slot
+
+
+def _ellipsize(font, text: str, px: int) -> str:
+    """Longest prefix of ``text`` (plus an ellipsis) that fits in ``px`` pixels."""
+    if px <= 0:
+        return ""
+    if font.measure(text) <= px:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.measure(text[:mid] + "…") <= px:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…" if lo else "…"
+
+
+@dataclass
+class _Row:
+    key: str
+    symbol: Optional[Symbol]
+    depth: int
+    label: str = ""          # section rows only
+    expandable: bool = False
+    muted: bool = False
+    default_open: bool = True
+
+
 class SymbolBrowser(ttk.Frame):
-    """Widget for browsing code symbols (outline view)."""
+    """Outline view: coloured kind badges, name, muted signature."""
 
     def __init__(self, parent, on_symbol_select: Optional[Callable[[int, int], None]] = None,
                  **kwargs):
@@ -310,54 +347,195 @@ class SymbolBrowser(ttk.Frame):
             parent: Parent widget
             on_symbol_select: Callback (line, column) when symbol is selected
         """
+        kwargs.setdefault("style", "Sidebar.TFrame")
         super().__init__(parent, **kwargs)
 
         self._on_symbol_select = on_symbol_select
         self._symbols: List[Symbol] = []
         self._extractor = SymbolExtractor()
-        self._node_to_symbol: Dict[str, Symbol] = {}  # node_id -> Symbol
+        self._node_to_symbol: Dict[str, Symbol] = {}  # row id -> Symbol (visible rows)
+        self._rows: List[_Row] = []
+        self._open: Dict[str, bool] = {}
+        self._selected_key: Optional[str] = None
+        self._hover_row: Optional[int] = None
+        self._filter_text = ""
+        self._placeholder_on = False
+        self._entry_focused = False
+        self._render_width = 0
+        self._resize_job: Optional[str] = None
 
         self._create_widgets()
         self._bind_events()
+        self._apply_colors()
+        self._toplevel = self.winfo_toplevel()
+        self._appearance_bind = self._toplevel.bind(
+            design.APPEARANCE_EVENT, self._on_appearance_changed, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    # --- construction -------------------------------------------------------
 
     def _create_widgets(self) -> None:
-        """Create browser widgets."""
-        # Header
-        header_frame = ttk.Frame(self)
-        header_frame.pack(fill="x", padx=5, pady=5)
+        ttk.Label(self, text="Outline", style="SidebarHeading.TLabel").pack(
+            fill="x", padx=design.SP_3, pady=(design.SP_2, design.SP_1))
 
-        ttk.Label(header_frame, text="Outline", font=("Sans", 10, "bold")).pack(side="left")
-
-        # Filter entry
+        # Filter field: 1px border frame (accent on focus) around a flat entry
+        self.filter_border = tk.Frame(self, bd=0, highlightthickness=0)
+        self.filter_border.pack(fill="x", padx=design.SP_3, pady=(0, design.SP_2))
+        self.filter_box = tk.Frame(self.filter_border, bd=0, highlightthickness=0)
+        self.filter_box.pack(fill="x", padx=1, pady=1)
         self.filter_var = tk.StringVar()
-        self.filter_entry = ttk.Entry(header_frame, textvariable=self.filter_var, width=15)
-        self.filter_entry.pack(side="right", padx=5)
-        ttk.Label(header_frame, text="Filter:").pack(side="right")
+        self._entry_var = tk.StringVar()
+        self.filter_entry = tk.Entry(self.filter_box, textvariable=self._entry_var, bd=0,
+                                     relief="flat", highlightthickness=0, takefocus=True)
+        self.filter_entry.pack(side="left", fill="x", expand=True,
+                               padx=(design.SP_2, 0), pady=4)
+        self.clear_button = tk.Label(self.filter_box, text="×", cursor="hand2", bd=0,
+                                     padx=design.SP_2)
+        self._sync_entry()
 
-        # Treeview
-        tree_frame = ttk.Frame(self)
-        tree_frame.pack(fill="both", expand=True)
-
-        self.tree = ttk.Treeview(tree_frame, show="tree", selectmode="browse")
-        self.tree.pack(side="left", fill="both", expand=True)
-
-        scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=scrollbar.set)
-
-        # Configure tags for different symbol types
-        self.tree.tag_configure("class", foreground="#0000CC")
-        self.tree.tag_configure("function", foreground="#006600")
-        self.tree.tag_configure("method", foreground="#006600")
-        self.tree.tag_configure("variable", foreground="#666666")
-        self.tree.tag_configure("constant", foreground="#CC6600")
-        self.tree.tag_configure("import", foreground="#999999")
+        # Symbol list
+        body = ttk.Frame(self, style="Sidebar.TFrame")
+        body.pack(fill="both", expand=True)
+        self.text = tk.Text(body, width=1, height=1, wrap="none", bd=0, relief="flat", highlightthickness=0,
+                            cursor="arrow", state="disabled", exportselection=False,
+                            padx=design.SP_1, pady=0, spacing1=4, spacing3=4,
+                            insertwidth=0, takefocus=True, undo=False)
+        self.text.pack(side="left", fill="both", expand=True)
+        self.scrollbar = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
+        self.scrollbar.pack(side="right", fill="y")
+        self.text.configure(yscrollcommand=self.scrollbar.set)
+        self.empty_label = tk.Label(self.text, text="No symbols", bd=0)
 
     def _bind_events(self) -> None:
-        """Bind events."""
-        self.tree.bind("<Double-1>", self._on_double_click)
-        self.tree.bind("<Return>", self._on_return)
-        self.filter_var.trace_add("write", lambda *args: self._filter_symbols())
+        self.text.bind("<Button-1>", self._on_click)
+        self.text.bind("<Double-1>", self._on_double_click)
+        for seq in ("<B1-Motion>", "<Double-B1-Motion>", "<Triple-1>", "<Shift-Button-1>"):
+            self.text.bind(seq, lambda e: "break")
+        self.text.bind("<Motion>", self._on_motion)
+        self.text.bind("<Leave>", lambda e: self._set_hover(None))
+        self.text.bind("<Return>", self._on_return)
+        self.text.bind("<Up>", lambda e: self._move_selection(-1))
+        self.text.bind("<Down>", lambda e: self._move_selection(1))
+        self.text.bind("<Left>", lambda e: self._set_expanded_selected(False))
+        self.text.bind("<Right>", lambda e: self._set_expanded_selected(True))
+        self.text.bind("<Configure>", self._on_configure)
+        self.filter_var.trace_add("write", lambda *a: self._on_filter_var())
+        self._entry_var.trace_add("write", lambda *a: self._on_entry_var())
+        self.filter_entry.bind("<FocusIn>", self._on_filter_focus_in)
+        self.filter_entry.bind("<FocusOut>", self._on_filter_focus_out)
+        self.filter_entry.bind("<Escape>", lambda e: self._clear_filter())
+        self.filter_entry.bind("<Down>", lambda e: (self.text.focus_set(), "break")[1])
+        self.clear_button.bind("<Button-1>", lambda e: self._clear_filter())
+
+    # --- theming ------------------------------------------------------------
+
+    def _apply_colors(self) -> None:
+        t = design.current(self)
+        self._tokens = t
+        ui, ui_med = design.font(self, "ui"), design.font(self, "ui_medium")
+        bg = t["sidebar_bg"]
+        self.text.configure(background=bg, foreground=t["text"], font=ui,
+                            selectbackground=bg, selectforeground=t["text"],
+                            tabs=(_SLOT,))
+        # Tag creation order is priority order: row backgrounds first, content after.
+        self.text.tag_configure("hover", background=t["hover_bg"])
+        self.text.tag_configure("selected", background=t["selection_bg"])
+        self.text.tag_configure("arrow", foreground=t["text_muted"])
+        self.text.tag_configure("name", foreground=t["text"], font=ui)
+        self.text.tag_configure("sig", foreground=t["text_muted"], font=ui)
+        self.text.tag_configure("muted", foreground=t["text_muted"], font=ui)
+        self.text.tag_configure("section", foreground=t["text_muted"], font=ui_med)
+        self._badges = {kind: badge_image(self, kind, t[token])
+                        for kind, token in _BADGE_TOKEN.items()}
+        self.empty_label.configure(background=bg, foreground=t["text_muted"], font=ui)
+        self.clear_button.configure(background=t["input_bg"], foreground=t["text_muted"],
+                                    font=ui)
+        self.filter_box.configure(background=t["input_bg"])
+        self.filter_entry.configure(background=t["input_bg"], font=ui,
+                                    insertbackground=t["text"],
+                                    selectbackground=t["selection_bg"],
+                                    selectforeground=t["selection_fg"],
+                                    disabledbackground=t["input_bg"])
+        self._paint_filter_state()
+        self._render()
+
+    def _paint_filter_state(self) -> None:
+        t = self._tokens
+        self.filter_border.configure(
+            background=t["accent"] if self._entry_focused else t["border"])
+        self.filter_entry.configure(
+            foreground=t["text_muted"] if self._placeholder_on else t["text"])
+
+    def _on_appearance_changed(self, event=None) -> None:
+        try:
+            if self.winfo_exists():
+                self._apply_colors()
+        except tk.TclError:
+            pass
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            if self._resize_job:
+                try:
+                    self.after_cancel(self._resize_job)
+                except tk.TclError:
+                    pass
+            try:
+                self._toplevel.unbind(design.APPEARANCE_EVENT, self._appearance_bind)
+            except (tk.TclError, AttributeError):
+                pass
+
+    # --- filter field -------------------------------------------------------
+
+    def _sync_entry(self) -> None:
+        """Make the entry mirror ``filter_var`` (or the placeholder when idle)."""
+        text = self.filter_var.get()
+        if not text and not self._entry_focused:
+            self._placeholder_on = True
+            self._entry_var.set(_PLACEHOLDER)
+        else:
+            self._placeholder_on = False
+            if self._entry_var.get() != text:
+                self._entry_var.set(text)
+        if text:
+            self.clear_button.pack(side="right")
+        else:
+            self.clear_button.pack_forget()
+        if hasattr(self, "_tokens"):
+            self._paint_filter_state()
+
+    def _on_entry_var(self) -> None:
+        if self._placeholder_on:
+            return
+        if self.filter_var.get() != self._entry_var.get():
+            self.filter_var.set(self._entry_var.get())
+
+    def _on_filter_var(self) -> None:
+        self._sync_entry()
+        self._filter_symbols()
+
+    def _on_filter_focus_in(self, event=None) -> None:
+        self._entry_focused = True
+        if self._placeholder_on:
+            self._placeholder_on = False
+            self._entry_var.set("")
+        self._paint_filter_state()
+
+    def _on_filter_focus_out(self, event=None) -> None:
+        self._entry_focused = False
+        if not self.filter_var.get():
+            self._placeholder_on = True
+            self._entry_var.set(_PLACEHOLDER)
+        self.filter_border.configure(background=self._tokens["border"])
+        self.filter_entry.configure(
+            foreground=self._tokens["text_muted"] if self._placeholder_on
+            else self._tokens["text"])
+
+    def _clear_filter(self) -> str:
+        self.filter_var.set("")
+        return "break"
+
+    # --- model --------------------------------------------------------------
 
     def update_symbols(self, source: str) -> None:
         """Update symbols from source code.
@@ -366,123 +544,208 @@ class SymbolBrowser(ttk.Frame):
             source: Python source code
         """
         self._symbols = self._extractor.extract(source)
-        self._populate_tree()
+        self._populate_tree(self.filter_var.get())
+
+    @staticmethod
+    def _matches(symbol: Symbol, needle: str) -> bool:
+        return needle in symbol.name.lower() or any(
+            needle in d.name.lower() for d in symbol.descendants())
 
     def _populate_tree(self, filter_text: str = "") -> None:
-        """Populate the tree with symbols."""
-        self.tree.delete(*self.tree.get_children())
+        """Rebuild the visible row model from the symbols and filter."""
+        needle = filter_text.lower()
+        self._filter_text = needle
+        rows: List[_Row] = []
+
+        def add(symbol: Symbol, depth: int, parent_key: str) -> None:
+            key = f"{parent_key}/{symbol.type}:{symbol.name}:{symbol.line}"
+            kids = [c for c in symbol.children if not needle or self._matches(c, needle)]
+            rows.append(_Row(key, symbol, depth, expandable=bool(kids)))
+            if kids and self._open.get(key, True):
+                for child in kids:
+                    add(child, depth + 1, key)
+
+        imports = [s for s in self._symbols if s.type == "import"]
+        if imports and not needle:
+            rows.append(_Row("section:imports", None, 0, label=f"Imports  {len(imports)}",
+                             expandable=True, muted=True, default_open=False))
+            if self._open.get("section:imports", False):
+                for s in imports:
+                    rows.append(_Row(f"import:{s.name}:{s.line}", s, 1, muted=True))
+
+        for kind in ("constant", "variable", "function", "class"):
+            if needle and kind == "variable":
+                continue  # module variables are hidden while filtering
+            for s in self._symbols:
+                if s.type == kind and (not needle or self._matches(s, needle)):
+                    add(s, 0, "")
+        self._rows = rows
+        self._render()
+
+    # --- rendering ----------------------------------------------------------
+
+    def _on_configure(self, event) -> None:
+        if event.width != self._render_width and self._rows:
+            if self._resize_job:
+                self.after_cancel(self._resize_job)
+            self._resize_job = self.after(30, self._render)
+
+    def _render(self) -> None:
+        self._resize_job = None
+        text = self.text
+        ui = design.font(self, "ui")
+        top = text.yview()[0]
+        width = text.winfo_width()
+        self._render_width = width
+        # winfo_width is 1 before the first layout: fall back to a sane width
+        avail_total = (width if width > 1 else 220) - 2 * design.SP_1 - 6
+
+        text.configure(state="normal")
+        text.delete("1.0", "end")
         self._node_to_symbol.clear()
+        badge_w = self._badges["function"].width()
+        space = ui.measure(" ")
+        for i, row in enumerate(self._rows):
+            self._node_to_symbol_add(i, row)
+            prefix_w = (row.depth + 1) * _SLOT
+            chunks = []
+            if row.depth:
+                chunks.append(("\t" * row.depth, ()))
+            if row.expandable:
+                is_open = self._open.get(row.key, row.default_open)
+                chunks.append(("▾" if is_open else "▸", ("arrow",)))
+            chunks.append(("\t", ()))
+            if row.symbol is None:
+                chunks.append((_ellipsize(ui, row.label, avail_total - prefix_w),
+                               ("section",)))
+            else:
+                sym = row.symbol
+                kind = sym.type if sym.type in _BADGE_TOKEN else "variable"
+                chunks.append((kind, "badge"))
+                avail = avail_total - prefix_w - badge_w - space
+                name = _ellipsize(ui, sym.name, avail)
+                rest = avail - ui.measure(name) - space
+                sig = ""
+                if sym.signature and name == sym.name and rest > 3 * space:
+                    sig = _ellipsize(ui, sym.signature, rest)
+                chunks.append((" ", ()))
+                chunks.append((name, ("muted",) if row.muted else ("name",)))
+                if sig:
+                    chunks.append((sig, ("sig",)))
+            for chunk, tags in chunks:
+                if tags == "badge":
+                    text.image_create("end", image=self._badges[chunk], align="center")
+                else:
+                    text.insert("end", chunk, tags)
+            if i < len(self._rows) - 1:
+                text.insert("end", "\n")
+        text.configure(state="disabled")
+        self._hover_row = None
+        self._apply_selection()
+        text.yview_moveto(top)
 
-        filter_text = filter_text.lower()
-
-        # Group symbols by type
-        imports = []
-        constants = []
-        variables = []
-        functions = []
-        classes = []
-
-        for symbol in self._symbols:
-            if filter_text and filter_text not in symbol.name.lower() and not (
-                    symbol.type == 'class'
-                    and any(filter_text in c.name.lower() for c in symbol.descendants())):
-                continue
-
-            if symbol.type == 'import':
-                imports.append(symbol)
-            elif symbol.type == 'constant':
-                constants.append(symbol)
-            elif symbol.type == 'variable':
-                variables.append(symbol)
-            elif symbol.type == 'function':
-                functions.append(symbol)
-            elif symbol.type == 'class':
-                classes.append(symbol)
-
-        # Add sections
-        if imports and not filter_text:
-            imports_node = self.tree.insert("", "end", text="Imports", open=False,
-                                             tags=("section",))
-            for sym in imports:
-                self._add_symbol(imports_node, sym)
-
-        if constants:
-            for sym in constants:
-                self._add_symbol("", sym)
-
-        if variables and not filter_text:
-            for sym in variables:
-                self._add_symbol("", sym)
-
-        if functions:
-            for sym in functions:
-                self._add_symbol("", sym)
-
-        if classes:
-            for sym in classes:
-                class_node = self._add_symbol("", sym)
-                self._add_children(class_node, sym, filter_text)
-
-    def _add_children(self, node: str, symbol: Symbol, filter_text: str) -> None:
-        """Add members of `symbol` (recursing into nested classes)."""
-        for child in symbol.children:
-            if filter_text and filter_text not in child.name.lower() and not any(
-                    filter_text in d.name.lower() for d in child.descendants()):
-                continue
-            child_node = self._add_symbol(node, child)
-            self._add_children(child_node, child, filter_text)
-
-    def _add_symbol(self, parent: str, symbol: Symbol) -> str:
-        """Add a symbol to the tree.
-
-        Returns the node ID.
-        """
-        # Format display text
-        icon = symbol.icon
-        if symbol.signature:
-            text = f"[{icon}] {symbol.name}{symbol.signature}"
+        if self._rows:
+            self.empty_label.place_forget()
         else:
-            text = f"[{icon}] {symbol.name}"
+            self.empty_label.configure(
+                text="No matching symbols" if self._filter_text else "No symbols")
+            self.empty_label.place(relx=0.5, rely=0.3, anchor="center")
 
-        # Truncate if too long
-        if len(text) > 50:
-            text = text[:47] + "..."
+    def _node_to_symbol_add(self, index: int, row: _Row) -> None:
+        if row.symbol is not None:
+            self._node_to_symbol[str(index)] = row.symbol
 
-        node_id = self.tree.insert(
-            parent, "end",
-            text=text,
-            tags=(symbol.type,),
-            open=True,
-        )
+    def _row_index(self, key: Optional[str]) -> Optional[int]:
+        if key is None:
+            return None
+        return next((i for i, r in enumerate(self._rows) if r.key == key), None)
 
-        # Store symbol data in dictionary
-        self._node_to_symbol[node_id] = symbol
+    def _apply_selection(self) -> None:
+        self.text.tag_remove("selected", "1.0", "end")
+        idx = self._row_index(self._selected_key)
+        if idx is not None:
+            self.text.tag_add("selected", f"{idx + 1}.0", f"{idx + 1}.end+1c")
 
-        return node_id
+    def _set_hover(self, idx: Optional[int]) -> None:
+        if idx == self._hover_row:
+            return
+        self.text.tag_remove("hover", "1.0", "end")
+        self._hover_row = idx
+        if idx is not None:
+            self.text.tag_add("hover", f"{idx + 1}.0", f"{idx + 1}.end+1c")
+
+    def _row_at(self, event) -> Optional[int]:
+        idx = int(self.text.index(f"@0,{event.y}").split(".")[0]) - 1
+        if not 0 <= idx < len(self._rows):
+            return None
+        info = self.text.dlineinfo(f"{idx + 1}.0")
+        if info is None or event.y > info[1] + info[3]:
+            return None  # blank area below the last row
+        return idx
+
+    # --- interaction --------------------------------------------------------
+
+    def _on_motion(self, event) -> None:
+        self._set_hover(self._row_at(event))
+
+    def _on_click(self, event) -> str:
+        self.text.focus_set()
+        idx = self._row_at(event)
+        if idx is None:
+            return "break"
+        row = self._rows[idx]
+        self._selected_key = row.key
+        if row.expandable and (row.symbol is None
+                               or event.x < (row.depth + 1) * _SLOT + design.SP_1 + 4):
+            self._toggle(row)
+        else:
+            self._apply_selection()
+        return "break"
+
+    def _toggle(self, row: _Row, expand: Optional[bool] = None) -> None:
+        cur = self._open.get(row.key, row.default_open)
+        self._open[row.key] = (not cur) if expand is None else expand
+        self._populate_tree(self.filter_var.get())
+
+    def _on_double_click(self, event) -> str:
+        idx = self._row_at(event)
+        if idx is not None and self._rows[idx].symbol is not None:
+            self._selected_key = self._rows[idx].key
+            self._navigate_to_selected()
+        return "break"
+
+    def _on_return(self, event) -> str:
+        self._navigate_to_selected()
+        return "break"
+
+    def _move_selection(self, delta: int) -> str:
+        if not self._rows:
+            return "break"
+        idx = self._row_index(self._selected_key)
+        idx = 0 if idx is None else max(0, min(len(self._rows) - 1, idx + delta))
+        self._selected_key = self._rows[idx].key
+        self._apply_selection()
+        self.text.see(f"{idx + 1}.0")
+        return "break"
+
+    def _set_expanded_selected(self, expand: bool) -> str:
+        idx = self._row_index(self._selected_key)
+        if idx is not None and self._rows[idx].expandable:
+            self._toggle(self._rows[idx], expand)
+        return "break"
 
     def _filter_symbols(self) -> None:
         """Filter symbols based on filter text."""
-        filter_text = self.filter_var.get()
-        self._populate_tree(filter_text)
+        self._populate_tree(self.filter_var.get())
 
-    def _on_double_click(self, event) -> None:
-        """Handle double-click to navigate to symbol."""
-        self._navigate_to_selected()
-
-    def _on_return(self, event) -> None:
-        """Handle return key to navigate to symbol."""
-        self._navigate_to_selected()
+    @property
+    def selected_symbol(self) -> Optional[Symbol]:
+        idx = self._row_index(self._selected_key)
+        return self._rows[idx].symbol if idx is not None else None
 
     def _navigate_to_selected(self) -> None:
         """Navigate to the selected symbol."""
-        selection = self.tree.selection()
-        if not selection:
-            return
-
-        item = selection[0]
-
-        # Get symbol from dictionary
-        symbol = self._node_to_symbol.get(item)
+        symbol = self.selected_symbol
         if symbol and self._on_symbol_select:
             self._on_symbol_select(symbol.line, symbol.column + 1)
 
@@ -511,8 +774,11 @@ class SymbolBrowser(ttk.Frame):
                 return SymbolBrowser._deepest_at(child, line)
         return symbol
 
+    def _row_of(self, symbol: Symbol) -> Optional[int]:
+        return next((i for i, r in enumerate(self._rows) if r.symbol is symbol), None)
+
     def select_symbol_at_line(self, line: int) -> None:
-        """Select the symbol at the given line in the tree.
+        """Highlight the symbol containing ``line`` (the cursor's current symbol).
 
         Args:
             line: Line number
@@ -520,21 +786,31 @@ class SymbolBrowser(ttk.Frame):
         symbol = self.get_symbol_at_line(line)
         if not symbol:
             return
-
-        # Find and select the tree item
-        item = next((n for n, sym in self._node_to_symbol.items() if sym is symbol), None)
-        if item:
-            parent = self.tree.parent(item)
-            if parent:
-                self.tree.item(parent, open=True)
-            self.tree.selection_set(item)
-            self.tree.see(item)
+        idx = self._row_of(symbol)
+        while idx is None:
+            # Possibly hidden inside collapsed classes: open ancestors level by level
+            closed = [r for r in self._rows
+                      if r.symbol is not None and r.expandable
+                      and not self._open.get(r.key, True)
+                      and symbol in r.symbol.descendants()]
+            if not closed:
+                return
+            for r in closed:
+                self._open[r.key] = True
+            self._populate_tree(self.filter_var.get())
+            idx = self._row_of(symbol)
+        key = self._rows[idx].key
+        if key != self._selected_key:
+            self._selected_key = key
+            self._apply_selection()
+        self.text.see(f"{idx + 1}.0")
 
     def clear(self) -> None:
         """Clear all symbols."""
-        self.tree.delete(*self.tree.get_children())
         self._symbols = []
-        self._node_to_symbol.clear()
+        self._rows = []
+        self._selected_key = None
+        self._render()
 
 
 class SymbolSearchDialog(tk.Toplevel):
