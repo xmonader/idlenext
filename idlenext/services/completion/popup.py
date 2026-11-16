@@ -1,10 +1,23 @@
-"""Completion popup widget."""
+"""Completion popup and calltip widgets (themed, code font)."""
 
+import re
 import tkinter as tk
 from tkinter import ttk
-from typing import List, Callable, Optional
+from typing import Callable, Dict, List, Optional
 
 from idlenext.services.completion.completer import Completion
+from idlenext.ui import design
+from idlenext.ui.widgets import register_themed, tint
+
+MAX_ROWS = 10
+MAX_DOC_CHARS = 200
+
+# Token used to colour each completion kind's glyph chip
+KIND_COLORS: Dict[str, str] = {
+    "function": "accent_text", "class": "warning", "module": "success",
+    "variable": "info", "param": "info", "instance": "info", "property": "success",
+    "keyword": "text_muted", "statement": "text_muted",
+}
 
 
 class CompletionPopup(tk.Toplevel):
@@ -24,49 +37,61 @@ class CompletionPopup(tk.Toplevel):
         self._completions: List[Completion] = []
         self._selected_index = 0
 
-        # Configure window
         self.withdraw()  # Start hidden
         self.overrideredirect(True)  # No window decorations
         self.wm_attributes("-topmost", True)
 
-        # Create listbox with scrollbar
-        frame = ttk.Frame(self)
-        frame.pack(fill="both", expand=True)
+        code = design.font(self, "code")
+        self._row_h = code.metrics("linespace") + 2 * design.SP_1
 
-        self.listbox = tk.Listbox(
-            frame,
-            width=50,
-            height=10,
-            font=("Monospace", 10),
-            activestyle="dotbox",
-            selectmode="single",
-            exportselection=False,
-        )
+        # 1px hairline frame around an elevated surface
+        self._surface = ttk.Frame(self, style="Elevated.TFrame")
+        self._surface.pack(fill="both", expand=True, padx=1, pady=1)
+
+        self._list_frame = ttk.Frame(self._surface, style="Elevated.TFrame",
+                                     height=self._row_h)
+        self._list_frame.pack_propagate(False)
+        self._list_frame.pack(side="top", fill="x", padx=design.SP_1, pady=design.SP_1)
+        self.listbox = tk.Text(
+            self._list_frame, wrap="none", cursor="arrow", takefocus=0, borderwidth=0,
+            highlightthickness=0, insertwidth=0, exportselection=False, state="disabled",
+            font=code, spacing1=design.SP_1, spacing3=design.SP_1, padx=0, pady=0,
+            height=MAX_ROWS, width=40)
+        self._scroll = ttk.Scrollbar(self._list_frame, orient="vertical",
+                                     command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=self._scroll.set)
         self.listbox.pack(side="left", fill="both", expand=True)
 
-        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.listbox.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.listbox.configure(yscrollcommand=scrollbar.set)
-
-        # Docstring preview (optional, shown at bottom)
+        # Docstring pane: muted small text under a hairline, shown when there is a docstring
+        self._doc_rule = ttk.Frame(self._surface, style="Hairline.TFrame", height=1)
         self.docstring_label = tk.Label(
-            self,
-            text="",
-            font=("Monospace", 9),
-            anchor="w",
-            justify="left",
-            wraplength=400,
-            bg="#ffffdd",
-            relief="solid",
-            borderwidth=1,
-            padx=5,
-            pady=3,
-        )
+            self._surface, text="", font=design.font(self, "ui_small"), anchor="w",
+            justify="left", wraplength=380, borderwidth=0,
+            padx=design.SP_3, pady=design.SP_2)
 
-        # Bindings
+        self.listbox.bind("<Button-1>", self._on_click)
         self.listbox.bind("<Double-Button-1>", self._on_double_click)
-        self.listbox.bind("<<ListboxSelect>>", self._on_selection_change)
+        register_themed(self)
+        self._apply_colors()
 
+    def _apply_colors(self) -> None:
+        t = design.current(self)
+        self.configure(background=t["border"])
+        self.listbox.configure(background=t["elevated_bg"], foreground=t["text"])
+        self.docstring_label.configure(background=t["elevated_bg"], foreground=t["text_muted"])
+        lb = self.listbox
+        lb.tag_configure("name", foreground=t["text"])
+        lb.tag_configure("sig", foreground=t["text_muted"])
+        lb.tag_configure("selected", background=t["accent_subtle"])
+        for kind, token in KIND_COLORS.items():
+            lb.tag_configure(f"kind_{kind}", foreground=t[token],
+                             background=tint(t[token], t["elevated_bg"], 0.14),
+                             font=design.font(self, "code_small"))
+        lb.tag_configure("kind_other", foreground=t["text_muted"],
+                         background=tint(t["text_muted"], t["elevated_bg"], 0.14),
+                         font=design.font(self, "code_small"))
+        for kind in list(KIND_COLORS) + ["other"]:
+            lb.tag_raise(f"kind_{kind}")
 
     def show(self, completions: List[Completion], x: int, y: int):
         """Show the popup with completions at the given position.
@@ -83,16 +108,8 @@ class CompletionPopup(tk.Toplevel):
             self.hide()
             return
 
-        # Clear and populate listbox
-        self.listbox.delete(0, tk.END)
-        for comp in completions:
-            # Format: [type] name
-            display = f"[{comp.icon}] {comp.display_text}"
-            self.listbox.insert(tk.END, display)
-
-        # Select first item
-        self.listbox.selection_set(0)
-        self.listbox.see(0)
+        self._render()
+        self._paint_selection()
 
         # Docstring preview changes the popup height, so update it before measuring
         self._update_docstring()
@@ -119,9 +136,45 @@ class CompletionPopup(tk.Toplevel):
         self.deiconify()
         self.lift()
 
+    def _render(self) -> None:
+        """Fill the list: kind chip, name, muted signature; size the pane."""
+        lb = self.listbox
+        lb.configure(state="normal")
+        lb.delete("1.0", "end")
+        code = design.font(self, "code")
+        widest = 0
+        for i, comp in enumerate(self._completions):
+            kind = comp.type if comp.type in KIND_COLORS else "other"
+            lb.insert("end", f" {comp.icon} ", f"kind_{kind}")
+            lb.insert("end", " ", "name")
+            lb.insert("end", comp.name, "name")
+            if comp.signature:
+                lb.insert("end", comp.signature, "sig")
+            lb.insert("end", "  ", "name")
+            if i < len(self._completions) - 1:
+                lb.insert("end", "\n")
+            widest = max(widest, len(comp.display_text) + 6)
+        lb.configure(state="disabled", width=max(28, min(widest, 70)))
+        rows = min(len(self._completions), MAX_ROWS)
+        self._list_frame.configure(height=rows * self._row_h,
+                                   width=max(28, min(widest, 70)) * code.measure("0"))
+        if len(self._completions) > MAX_ROWS:
+            self._scroll.pack(side="right", fill="y")
+        else:
+            self._scroll.pack_forget()
+
+    def _paint_selection(self) -> None:
+        lb = self.listbox
+        lb.tag_remove("selected", "1.0", "end")
+        if 0 <= self._selected_index < len(self._completions):
+            line = self._selected_index + 1
+            lb.tag_add("selected", f"{line}.0", f"{line}.end+1c")
+            lb.see(f"{line}.0")
+
     def hide(self):
         """Hide the popup."""
         self.withdraw()
+        self._doc_rule.pack_forget()
         self.docstring_label.pack_forget()
         self._completions = []
 
@@ -143,9 +196,7 @@ class CompletionPopup(tk.Toplevel):
 
         if new_index != self._selected_index:
             self._selected_index = new_index
-            self.listbox.selection_clear(0, tk.END)
-            self.listbox.selection_set(new_index)
-            self.listbox.see(new_index)
+            self._paint_selection()
             self._update_docstring()
 
     def select_current(self) -> Optional[Completion]:
@@ -185,26 +236,32 @@ class CompletionPopup(tk.Toplevel):
         for i, comp in enumerate(self._completions):
             if comp.name.lower().startswith(prefix_lower):
                 self._selected_index = i
-                self.listbox.selection_clear(0, tk.END)
-                self.listbox.selection_set(i)
-                self.listbox.see(i)
+                self._paint_selection()
                 self._update_docstring()
                 return
 
-    def _on_double_click(self, event):
-        """Handle double-click on an item."""
-        self.select_current()
+    def _row_at(self, event) -> Optional[int]:
+        line = int(self.listbox.index(f"@{event.x},{event.y}").split(".")[0]) - 1
+        return line if 0 <= line < len(self._completions) else None
 
-    def _on_selection_change(self, event):
-        """Handle listbox selection change."""
-        selection = self.listbox.curselection()
-        if selection:
-            self._selected_index = selection[0]
+    def _on_click(self, event) -> str:
+        row = self._row_at(event)
+        if row is not None:
+            self._selected_index = row
+            self._paint_selection()
             self._update_docstring()
+        return "break"
+
+    def _on_double_click(self, event) -> str:
+        """Handle double-click on an item."""
+        self._on_click(event)
+        self.select_current()
+        return "break"
 
     def _update_docstring(self):
         """Update the docstring preview."""
         if not self._completions:
+            self._doc_rule.pack_forget()
             self.docstring_label.pack_forget()
             return
 
@@ -214,16 +271,25 @@ class CompletionPopup(tk.Toplevel):
 
             if docstring:
                 # Truncate if too long
-                if len(docstring) > 200:
-                    docstring = docstring[:200] + "..."
+                if len(docstring) > MAX_DOC_CHARS:
+                    docstring = docstring[:MAX_DOC_CHARS] + "…"
                 self.docstring_label.configure(text=docstring)
-                self.docstring_label.pack(fill="x", side="bottom")
+                if not self.docstring_label.winfo_manager():
+                    self._doc_rule.pack(fill="x", side="bottom")
+                    self.docstring_label.pack(fill="x", side="bottom")
             else:
+                self._doc_rule.pack_forget()
                 self.docstring_label.pack_forget()
 
 
 class CalltipPopup(tk.Toplevel):
-    """Popup window for function signatures (calltips)."""
+    """Popup window for function signatures (calltips).
+
+    Signatures mark the current parameter as ``**param**``; it is drawn bold in
+    the accent colour.
+    """
+
+    _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
     def __init__(self, parent):
         """Initialize the calltip popup."""
@@ -231,25 +297,25 @@ class CalltipPopup(tk.Toplevel):
 
         self.parent = parent
 
-        # Configure window
         self.withdraw()
         self.overrideredirect(True)
         self.wm_attributes("-topmost", True)
 
-        # Create label
-        self.label = tk.Label(
-            self,
-            text="",
-            font=("Monospace", 10),
-            anchor="w",
-            justify="left",
-            bg="#ffffdd",
-            relief="solid",
-            borderwidth=1,
-            padx=5,
-            pady=3,
-        )
-        self.label.pack()
+        self.text = tk.Text(self, wrap="none", cursor="arrow", takefocus=0, borderwidth=0,
+                            highlightthickness=0, insertwidth=0, state="disabled",
+                            font=design.font(self, "code"), height=1, width=10,
+                            padx=design.SP_3, pady=design.SP_2)
+        self.text.pack(padx=1, pady=1)
+        register_themed(self)
+        self._apply_colors()
+
+    def _apply_colors(self) -> None:
+        t = design.current(self)
+        self.configure(background=t["border"])
+        self.text.configure(background=t["elevated_bg"], foreground=t["text"])
+        code = design.font(self, "code")
+        self.text.tag_configure("param", foreground=t["accent_text"],
+                                font=(code.cget("family"), code.cget("size"), "bold"))
 
     def show(self, signatures: List[str], x: int, y: int):
         """Show calltip with signatures.
@@ -263,12 +329,28 @@ class CalltipPopup(tk.Toplevel):
             self.hide()
             return
 
-        # Join signatures
-        text = "\n".join(signatures)
-        self.label.configure(text=text)
+        t = self.text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        widest = 0
+        for n, sig in enumerate(signatures):
+            if n:
+                t.insert("end", "\n")
+            pos = 0
+            plain = 0
+            for m in self._BOLD.finditer(sig):
+                t.insert("end", sig[pos:m.start()])
+                t.insert("end", m.group(1), "param")
+                plain += (m.start() - pos) + len(m.group(1))
+                pos = m.end()
+            t.insert("end", sig[pos:])
+            widest = max(widest, plain + len(sig) - pos)
+        t.configure(state="disabled", width=min(max(widest, 10), 100), height=len(signatures))
 
-        # Position
         self.update_idletasks()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        x = max(0, min(x, sw - self.winfo_reqwidth()))
+        y = max(0, min(y, sh - self.winfo_reqheight()))
         self.geometry(f"+{x}+{y}")
         self.deiconify()
         self.lift()

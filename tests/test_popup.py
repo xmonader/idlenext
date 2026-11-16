@@ -49,3 +49,43 @@ def test_select_current_invokes_callback_and_hides(root):
     assert popup.select_current().name == "b"
     assert [c.name for c in seen] == ["b"]
     assert popup.select_current() is None
+
+
+def test_popup_rows_selection_kind_chip_and_theme(root):
+    from idlenext.ui import design
+    design.apply_appearance(root, "light")
+    popup = CompletionPopup(root)
+    comps = [Completion(name="print", type="function", signature="(*args)", docstring="d"),
+             Completion(name="Path", type="class")]
+    popup.show(comps, 10, 10)
+    lb = popup.listbox
+    assert lb.get("1.0", "1.end").strip() == "f  print(*args)"
+    assert lb.tag_ranges("selected")[0].string == "1.0"
+    popup.move_selection(1)
+    assert lb.tag_ranges("selected")[0].string == "2.0"
+    assert lb.tag_cget("kind_function", "foreground") == design.LIGHT["accent_text"]
+    assert lb.tag_cget("selected", "background") == design.LIGHT["accent_subtle"]
+    design.apply_appearance(root, "dark")
+    root.update()
+    assert lb.cget("background") == design.DARK["elevated_bg"]
+    assert lb.tag_cget("selected", "background") == design.DARK["accent_subtle"]
+    popup.hide()
+
+
+def test_popup_caps_rows_and_shows_scrollbar_only_when_needed(root):
+    popup = CompletionPopup(root)
+    popup.show([Completion(name=f"n{i}", type="variable") for i in range(30)], 0, 0)
+    assert popup._list_frame.winfo_reqheight() == 10 * popup._row_h
+    assert popup._scroll.winfo_manager() == "pack"
+    popup.show([Completion(name="a", type="variable")], 0, 0)
+    assert popup._scroll.winfo_manager() == ""
+
+
+def test_calltip_bolds_current_parameter(root):
+    from idlenext.services.completion.popup import CalltipPopup
+    tip = CalltipPopup(root)
+    tip.show(["open(file, **mode**, buffering)"], 5, 5)
+    r = tip.text.tag_ranges("param")
+    assert tip.text.get(r[0], r[1]) == "mode"
+    assert "**" not in tip.text.get("1.0", "end")
+    tip.hide()
