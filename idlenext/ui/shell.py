@@ -1,11 +1,14 @@
 """Python REPL shell widget."""
 
-import sys
-import io
-import code
+import codecs
+import json
+import os
 import queue
+import signal
+import subprocess
+import sys
 import threading
-import traceback
+import time
 import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable, List
@@ -36,8 +39,245 @@ class OutputRedirector:
         pass
 
 
+
+
+# Marker that prefixes every protocol line the REPL worker writes to stdout.
+_FRAME = "\x1eIDLENEXT\x1e"
+
+# Maximum number of lines kept in the shell widget (older lines are trimmed).
+MAX_LINES = 20000
+
+# Output is pumped to Tk in slices of at most this many seconds so a program
+# that prints without end cannot freeze the UI.
+_PUMP_BUDGET = 0.02
+
+# REPL worker: runs in a separate interpreter so user code can never hang or
+# crash the IDE. Commands arrive on stdin as one JSON object per line; output
+# leaves on stdout as framed JSON lines so stdout/stderr stay distinguishable.
+_WORKER_SRC = r"""
+import code, io, json, sys, threading
+_out = sys.stdout
+_lock = threading.Lock()
+_PREFIX = "\x1eIDLENEXT\x1e"
+
+def _emit(kind, payload):
+    with _lock:
+        _out.write(_PREFIX + json.dumps([kind, payload]) + "\n")
+        _out.flush()
+
+class _Stream:
+    encoding = "utf-8"
+    errors = "replace"
+    def __init__(self, kind):
+        self._kind = kind
+    def write(self, s):
+        if s:
+            _emit(self._kind, s)
+        return len(s)
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    def fileno(self):
+        raise io.UnsupportedOperation("fileno")
+
+sys.stdout = _Stream("stdout")
+sys.stderr = _Stream("stderr")
+sys.argv = [""]
+console = code.InteractiveConsole({"__name__": "__main__", "__doc__": None},
+                                  filename="<shell>")
+
+def _run(cmd):
+    kind = cmd.get("cmd")
+    if kind == "push":
+        return console.push(cmd["line"])
+    if kind == "exec":
+        name = cmd.get("filename", "<selection>")
+        try:
+            obj = compile(cmd["source"], name, "exec")
+        except (SyntaxError, ValueError, OverflowError):
+            console.showsyntaxerror(name)
+            return False
+        console.runcode(obj)
+        return False
+    if kind == "resetbuffer":
+        console.resetbuffer()
+        return None
+    return False
+
+while True:
+    try:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        cmd = json.loads(line)
+        if not isinstance(cmd, dict):
+            continue
+    except (KeyboardInterrupt, ValueError):
+        continue
+    try:
+        more = _run(cmd)
+    except SystemExit:
+        console.resetbuffer()
+        _emit("stderr", "SystemExit raised. Shell continues.\n")
+        more = False
+    except KeyboardInterrupt:
+        console.resetbuffer()
+        _emit("stderr", "KeyboardInterrupt\n")
+        more = False
+    if more is not None:
+        _emit("done", bool(more))
+"""
+
+
+def _child_env() -> dict:
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+class _Proc:
+    """A child interpreter plus reader threads feeding a bounded queue.
+
+    Queue items are ``(kind, payload)`` with kind in stdout/stderr/done/exit.
+    Reader threads never touch Tk; the owner drains ``q`` from the Tk thread.
+    """
+
+    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool):
+        self.framed = framed
+        self.q: "queue.Queue" = queue.Queue(maxsize=2000)
+        self.dead = threading.Event()
+        self.popen = subprocess.Popen(
+            argv, cwd=cwd, env=_child_env(),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+        )
+        self._readers = [
+            threading.Thread(target=self._read_stdout, daemon=True),
+            threading.Thread(target=self._read_raw,
+                             args=(self.popen.stderr, "stderr"), daemon=True),
+        ]
+        for t in self._readers:
+            t.start()
+        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._watcher.start()
+
+    def _put(self, item) -> None:
+        # Bounded queue gives back-pressure; bail out once the proc is killed.
+        while not self.dead.is_set():
+            try:
+                self.q.put(item, timeout=0.2)
+                return
+            except queue.Full:
+                continue
+
+    def _read_stdout(self) -> None:
+        if self.framed:
+            self._read_frames()
+        else:
+            self._read_raw(self.popen.stdout, "stdout")
+
+    def _read_raw(self, stream, kind: str) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        try:
+            while not self.dead.is_set():
+                data = stream.read1(65536)
+                if not data:
+                    break
+                text = decoder.decode(data)
+                if text:
+                    self._put((kind, text))
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                self._put((kind, tail))
+        except (OSError, ValueError):
+            pass
+
+    def _read_frames(self) -> None:
+        try:
+            for raw in iter(self.popen.stdout.readline, b""):
+                if self.dead.is_set():
+                    break
+                line = raw.decode("utf-8", errors="replace")
+                if line.startswith(_FRAME):
+                    try:
+                        kind, payload = json.loads(line[len(_FRAME):])
+                    except (ValueError, TypeError):
+                        self._put(("stdout", line))
+                        continue
+                    self._put((kind, payload))
+                else:
+                    self._put(("stdout", line))
+        except (OSError, ValueError):
+            pass
+
+    def _watch(self) -> None:
+        rc = self.popen.wait()
+        for t in self._readers:
+            t.join(timeout=2)
+        for stream in (self.popen.stdin, self.popen.stdout, self.popen.stderr):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        if not self.dead.is_set():
+            self._put(("exit", rc))
+
+    def alive(self) -> bool:
+        return self.popen.poll() is None
+
+    def send(self, text: str) -> bool:
+        """Write text to the child's stdin. False if the pipe is gone."""
+        try:
+            self.popen.stdin.write(text.encode("utf-8"))
+            self.popen.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def close_stdin(self) -> None:
+        try:
+            self.popen.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def interrupt(self) -> None:
+        try:
+            self.popen.send_signal(signal.SIGINT)
+        except (OSError, ValueError):
+            pass
+
+    def kill(self) -> None:
+        """Kill the child (and its process group) and release its threads."""
+        self.dead.set()
+        try:
+            if os.name == "posix":
+                os.killpg(self.popen.pid, signal.SIGKILL)
+            else:
+                self.popen.kill()
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            self.popen.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def join(self, timeout: float = 2.0) -> None:
+        self._watcher.join(timeout=timeout)
+
+
 class PythonShell(ttk.Frame):
-    """Interactive Python shell widget."""
+    """Interactive Python shell widget.
+
+    All user code runs in child interpreters, never inside the IDE process:
+    a persistent REPL worker (typed input, Run Selection) and a fresh process
+    per Run File.
+    """
 
     def __init__(self, parent, settings=None, **kwargs):
         super().__init__(parent, **kwargs)
@@ -46,24 +286,28 @@ class PythonShell(ttk.Frame):
         self._history: List[str] = []
         self._history_index = 0
         self._current_command = ""
-        self._multiline_buffer = ""
-        self._running_code = False
+        self._worker: Optional[_Proc] = None
+        self._worker_busy = False
+        self._script: Optional[_Proc] = None
+        self._pump_id: Optional[str] = None
+        self._closed = False
 
         # Get theme
         theme_name = settings.theme if settings else "light"
         self._theme = get_theme(theme_name)
 
-        # Create widgets
         self._create_widgets()
-
-        # Apply theme
         self._apply_theme()
-
-        # Set up Python interpreter
-        self._setup_interpreter()
-
-        # Display welcome message
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self._show_welcome()
+
+    @property
+    def _running_code(self) -> bool:
+        return self._worker_busy or self._script is not None
+
+    def is_running(self) -> bool:
+        """True while user code is executing."""
+        return self._running_code
 
     def _create_widgets(self) -> None:
         """Create shell widgets."""
@@ -92,6 +336,7 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Up>", self._on_up)
         self.text.bind("<Down>", self._on_down)
         self.text.bind("<Control-c>", self._on_interrupt)
+        self.text.bind("<Control-d>", self._on_eof)
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
         self.text.bind("<Delete>", self._on_delete)
@@ -115,20 +360,130 @@ class PythonShell(ttk.Frame):
         self.text.tag_configure("stderr", foreground=self._theme.shell_stderr)
         self.text.tag_configure("input", foreground=self._theme.foreground)
 
-    def _setup_interpreter(self) -> None:
-        """Set up the Python interpreter."""
-        self._globals = {
-            '__name__': '__main__',
-            '__doc__': None,
-            '__builtins__': __builtins__,
-        }
-        self._locals = self._globals
+    # Process lifecycle
 
-        # Create interactive interpreter
-        self._interpreter = code.InteractiveConsole(self._locals)
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            self.shutdown()
 
-        # Output queue for thread-safe output
-        self._output_queue = queue.Queue()
+    def shutdown(self) -> None:
+        """Kill all child processes and join their threads. Idempotent."""
+        self._closed = True
+        if self._pump_id is not None:
+            try:
+                self.after_cancel(self._pump_id)
+            except tk.TclError:
+                pass
+            self._pump_id = None
+        procs = [p for p in (self._worker, self._script) if p is not None]
+        self._worker = self._script = None
+        self._worker_busy = False
+        for p in procs:
+            p.kill()
+        for p in procs:
+            p.join()
+
+    def stop(self) -> None:
+        """Stop the running Run File process and any running REPL code."""
+        stopped = False
+        if self._script is not None:
+            self._script.kill()
+            self._script = None
+            stopped = True
+        if self._worker_busy and self._worker is not None:
+            self._worker.kill()
+            self._worker = None
+            self._worker_busy = False
+            stopped = True
+        if stopped:
+            self._write("\n[Stopped]\n", "stderr")
+            self._show_prompt()
+
+    def _ensure_worker(self) -> Optional[_Proc]:
+        if self._worker is not None and self._worker.alive():
+            return self._worker
+        try:
+            self._worker = _Proc([sys.executable, "-u", "-c", _WORKER_SRC],
+                                 cwd=None, framed=True)
+        except OSError as e:
+            self._worker = None
+            self._write(f"Could not start Python interpreter: {e}\n", "stderr")
+            return None
+        self._schedule_pump()
+        return self._worker
+
+    def _schedule_pump(self, delay: int = 30) -> None:
+        if self._closed or self._pump_id is not None:
+            return
+        try:
+            self._pump_id = self.after(delay, self._pump)
+        except tk.TclError:
+            self._pump_id = None
+
+    def _pump(self) -> None:
+        """Drain child output into the widget (Tk thread only, time-boxed)."""
+        self._pump_id = None
+        if self._closed:
+            return
+        deadline = time.monotonic() + _PUMP_BUDGET
+        chunks: List[tuple] = []
+        more_pending = False
+        for proc in (self._worker, self._script):
+            if proc is None:
+                continue
+            while True:
+                if time.monotonic() >= deadline:
+                    more_pending = more_pending or not proc.q.empty()
+                    break
+                try:
+                    kind, payload = proc.q.get_nowait()
+                except queue.Empty:
+                    break
+                if kind in ("stdout", "stderr"):
+                    if chunks and chunks[-1][0] == kind and chunks[-1][2] is proc:
+                        chunks[-1][1].append(payload)
+                    else:
+                        chunks.append((kind, [payload], proc))
+                else:
+                    chunks.append((kind, payload, proc))
+
+        for kind, payload, proc in chunks:
+            if kind in ("stdout", "stderr"):
+                self._write_output("".join(payload), kind)
+            elif kind == "done":
+                if proc is self._worker:
+                    self._worker_busy = False
+                    if not self._script:
+                        self._show_prompt(continuation=bool(payload))
+            elif kind == "exit":
+                self._on_proc_exit(proc, payload)
+        self._trim()
+
+        if more_pending:
+            self._schedule_pump(1)
+        elif self._worker is not None or self._script is not None:
+            self._schedule_pump()
+
+    def _on_proc_exit(self, proc: _Proc, rc) -> None:
+        if proc is self._script:
+            self._script = None
+            self._write(f"\n[Process finished with exit code {rc}]\n", "stdout")
+            if not self._worker_busy:
+                self._show_prompt()
+        elif proc is self._worker:
+            self._worker = None
+            was_busy = self._worker_busy
+            self._worker_busy = False
+            self._write(f"\n[Interpreter exited with code {rc}; "
+                        f"it restarts on the next command]\n", "stderr")
+            if was_busy or not self._script:
+                self._show_prompt()
+
+    def _trim(self) -> None:
+        """Cap the widget at MAX_LINES lines."""
+        lines = int(self.text.index("end-1c").split(".")[0])
+        if lines > MAX_LINES:
+            self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
 
     def _show_welcome(self) -> None:
         """Display welcome message."""
@@ -141,7 +496,12 @@ class PythonShell(ttk.Frame):
         """Show the command prompt."""
         prompt = "... " if continuation else ">>> "
         self._write(prompt, "prompt")
-        self.text.mark_set("prompt_end", "insert")
+        self._lock_input()
+
+    def _lock_input(self) -> None:
+        """Everything currently in the widget becomes read-only history."""
+        self.text.mark_set("insert", "end-1c")
+        self.text.mark_set("prompt_end", "end-1c")
         self.text.mark_gravity("prompt_end", "left")
         self.text.see("insert")
 
@@ -152,9 +512,13 @@ class PythonShell(ttk.Frame):
             text: Text to write
             tag: Tag to apply ('prompt', 'stdout', 'stderr', 'input')
         """
-        self.text.configure(state="normal")
-        self.text.insert("end", text, tag)
+        self.text.insert("end-1c", text, tag)
         self.text.see("end")
+
+    def _write_output(self, text: str, tag: str) -> None:
+        """Write child output and keep the typing position after it."""
+        self._write(text, tag)
+        self._lock_input()
 
     def _get_current_command(self) -> str:
         """Get the current command being typed."""
@@ -165,99 +529,39 @@ class PythonShell(ttk.Frame):
         command = self._get_current_command()
 
         # Move cursor to end
-        self.text.mark_set("insert", "end")
+        self.text.mark_set("insert", "end-1c")
         self._write("\n")
+        self._lock_input()
+
+        # A running program owns stdin: forward the line to it.
+        target = self._script if self._script is not None else (
+            self._worker if self._worker_busy else None)
+        if target is not None:
+            target.send(command + "\n")
+            return "break"
 
         # Add to history if non-empty
         if command.strip():
             self._history.append(command)
             self._history_index = len(self._history)
 
-        # Check for multiline input
-        if self._multiline_buffer:
-            self._multiline_buffer += "\n" + command
-            if self._needs_more_input(self._multiline_buffer):
-                self._show_prompt(continuation=True)
-            else:
-                self._execute(self._multiline_buffer)
-                self._multiline_buffer = ""
-        else:
-            if self._needs_more_input(command):
-                self._multiline_buffer = command
-                self._show_prompt(continuation=True)
-            else:
-                self._execute(command)
-
+        self._send_command({"cmd": "push", "line": command})
         return "break"
 
-    def _needs_more_input(self, source: str) -> bool:
-        """Check if the source code needs more input."""
-        try:
-            code.compile_command(source)
-            return False
-        except (OverflowError, SyntaxError, ValueError):
-            return False
-
-        # Check if it's an incomplete statement
-        result = code.compile_command(source)
-        return result is None
-
-    def _execute(self, source: str) -> None:
-        """Execute Python code."""
-        if not source.strip():
+    def _send_command(self, cmd: dict) -> bool:
+        """Send a command to the REPL worker; shows a prompt on failure."""
+        worker = self._ensure_worker()
+        if worker is None:
             self._show_prompt()
-            return
-
-        self._running_code = True
-
-        # Redirect stdout/stderr
-        old_stdout = sys.stdout
-        old_stderr = sys.stderr
-
-        stdout_buffer = io.StringIO()
-        stderr_buffer = io.StringIO()
-
-        sys.stdout = stdout_buffer
-        sys.stderr = stderr_buffer
-
-        try:
-            # Try to compile
-            try:
-                compiled = code.compile_command(source, "<shell>", "single")
-                if compiled is None:
-                    # Incomplete - shouldn't happen here
-                    self._show_prompt(continuation=True)
-                    return
-            except (OverflowError, SyntaxError, ValueError) as e:
-                # Syntax error
-                sys.stderr = old_stderr
-                self._write(f"{type(e).__name__}: {e}\n", "stderr")
-                self._show_prompt()
-                return
-
-            # Execute
-            try:
-                exec(compiled, self._globals, self._locals)
-            except SystemExit:
-                self._write("SystemExit raised. Shell continues.\n", "stderr")
-            except Exception:
-                traceback.print_exc(file=stderr_buffer)
-
-        finally:
-            sys.stdout = old_stdout
-            sys.stderr = old_stderr
-            self._running_code = False
-
-        # Display output
-        stdout_text = stdout_buffer.getvalue()
-        stderr_text = stderr_buffer.getvalue()
-
-        if stdout_text:
-            self._write(stdout_text, "stdout")
-        if stderr_text:
-            self._write(stderr_text, "stderr")
-
-        self._show_prompt()
+            return False
+        self._worker_busy = True
+        if not worker.send(json.dumps(cmd) + "\n"):
+            self._worker_busy = False
+            self._write("Interpreter is not responding.\n", "stderr")
+            self._show_prompt()
+            return False
+        self._schedule_pump()
+        return True
 
     def _on_key(self, event) -> Optional[str]:
         """Handle key press."""
@@ -311,20 +615,29 @@ class PythonShell(ttk.Frame):
 
     def _set_command(self, command: str) -> None:
         """Set the current command text."""
-        self.text.delete("prompt_end", "end")
+        self.text.delete("prompt_end", "end-1c")
         self.text.insert("prompt_end", command)
-        self.text.mark_set("insert", "end")
+        self.text.mark_set("insert", "end-1c")
 
     def _on_interrupt(self, event) -> str:
-        """Handle Ctrl+C interrupt."""
-        if self._running_code:
-            # TODO: Actually interrupt running code
-            pass
-
-        self._multiline_buffer = ""
-        self._write("\nKeyboardInterrupt\n", "stderr")
-        self._show_prompt()
+        """Handle Ctrl+C: interrupt running code, or cancel the input line."""
+        if self._script is not None:
+            self._script.interrupt()
+        elif self._worker_busy and self._worker is not None:
+            self._worker.interrupt()
+        else:
+            if self._worker is not None:
+                self._worker.send(json.dumps({"cmd": "resetbuffer"}) + "\n")
+            self._write("\nKeyboardInterrupt\n", "stderr")
+            self._show_prompt()
         return "break"
+
+    def _on_eof(self, event) -> Optional[str]:
+        """Handle Ctrl+D: close stdin of a running script."""
+        if self._script is not None:
+            self._script.close_stdin()
+            return "break"
+        return None
 
     def _on_clear(self, event) -> str:
         """Handle Ctrl+L to clear screen."""
@@ -341,7 +654,10 @@ class PythonShell(ttk.Frame):
     def clear(self) -> None:
         """Clear the shell."""
         self.text.delete("1.0", "end")
-        self._show_prompt()
+        if self._running_code:
+            self._lock_input()
+        else:
+            self._show_prompt()
 
     def run_code(self, code: str, show_code: bool = True) -> None:
         """Run code in the shell.
@@ -350,132 +666,66 @@ class PythonShell(ttk.Frame):
             code: Python code to run
             show_code: Whether to display the code before running
         """
+        if not code.strip():
+            self._show_prompt()
+            return
         if show_code:
-            # Display as if typed
             for line in code.split('\n'):
                 self._write(line + "\n", "input")
-
-        self._execute(code)
+            self._lock_input()
+        self._send_command({"cmd": "exec", "source": code,
+                            "filename": "<shell>"})
 
     def run_file(self, filepath: str) -> None:
-        """Run a Python file in the shell.
+        """Run a Python file in a fresh interpreter process.
+
+        The file's directory is the working directory. A previous Run File
+        process is killed first.
 
         Args:
             filepath: Path to the Python file
         """
+        path = os.path.abspath(filepath)
+        if self._script is not None:
+            self._script.kill()
+            self._script = None
+        if not os.path.isfile(path):
+            self._write(f"Error: file not found: {path}\n", "stderr")
+            self._show_prompt()
+            return
+
         self._write(f">>> # Running {filepath}...\n", "prompt")
-
+        self._lock_input()
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                source = f.read()
-
-            # Set up __file__ and __name__
-            old_file = self._globals.get('__file__')
-            self._globals['__file__'] = filepath
-            self._globals['__name__'] = '__main__'
-
-            self._running_code = True
-
-            # Redirect stdout/stderr
-            old_stdout = sys.stdout
-            old_stderr = sys.stderr
-
-            stdout_buffer = io.StringIO()
-            stderr_buffer = io.StringIO()
-
-            sys.stdout = stdout_buffer
-            sys.stderr = stderr_buffer
-
-            try:
-                # Compile as exec for full file
-                compiled = compile(source, filepath, "exec")
-                exec(compiled, self._globals, self._locals)
-            except SystemExit as e:
-                self._write(f"SystemExit({e.code})\n", "stderr")
-            except Exception:
-                traceback.print_exc(file=stderr_buffer)
-
-            finally:
-                sys.stdout = old_stdout
-                sys.stderr = old_stderr
-                self._running_code = False
-                # Restore __file__
-                if old_file:
-                    self._globals['__file__'] = old_file
-
-            # Display output
-            stdout_text = stdout_buffer.getvalue()
-            stderr_text = stderr_buffer.getvalue()
-
-            if stdout_text:
-                self._write(stdout_text, "stdout")
-            if stderr_text:
-                self._write(stderr_text, "stderr")
-
+            self._script = _Proc([sys.executable, "-u", path],
+                                 cwd=os.path.dirname(path), framed=False)
+        except OSError as e:
+            self._script = None
+            self._write(f"Error: could not start interpreter: {e}\n", "stderr")
             self._show_prompt()
-
-        except Exception as e:
-            self._write(f"Error: {e}\n", "stderr")
-            self._show_prompt()
+            return
+        self._schedule_pump()
 
     def run_selection(self, source: str) -> None:
         """Run selected code in the shell."""
         if not source.strip():
             return
 
-        # Show what we're running
         lines = source.strip().split('\n')
         self._write(f">>> # Running {len(lines)} line(s)...\n", "prompt")
-
-        self._running_code = True
-
-        # Redirect stdout/stderr
-        old_stdout = sys.stdout
-        old_stderr = sys.stderr
-
-        stdout_buffer = io.StringIO()
-        stderr_buffer = io.StringIO()
-
-        sys.stdout = stdout_buffer
-        sys.stderr = stderr_buffer
-
-        try:
-            # Compile as exec (multi-statement) instead of single
-            try:
-                compiled = compile(source, "<selection>", "exec")
-            except (OverflowError, SyntaxError, ValueError) as e:
-                sys.stderr = old_stderr
-                self._write(f"{type(e).__name__}: {e}\n", "stderr")
-                self._show_prompt()
-                return
-
-            # Execute
-            try:
-                exec(compiled, self._globals, self._locals)
-            except SystemExit:
-                self._write("SystemExit raised. Shell continues.\n", "stderr")
-            except Exception:
-                traceback.print_exc(file=stderr_buffer)
-
-        finally:
-            sys.stdout = old_stdout
-            sys.stderr = old_stderr
-            self._running_code = False
-
-        # Display output
-        stdout_text = stdout_buffer.getvalue()
-        stderr_text = stderr_buffer.getvalue()
-
-        if stdout_text:
-            self._write(stdout_text, "stdout")
-        if stderr_text:
-            self._write(stderr_text, "stderr")
-
-        self._show_prompt()
+        self._lock_input()
+        self._send_command({"cmd": "exec", "source": source,
+                            "filename": "<selection>"})
 
     def reset(self) -> None:
-        """Reset the interpreter state."""
-        self._setup_interpreter()
+        """Reset the interpreter state (kills the worker and any script)."""
+        if self._script is not None:
+            self._script.kill()
+            self._script = None
+        if self._worker is not None:
+            self._worker.kill()
+            self._worker = None
+        self._worker_busy = False
         self.clear()
         self._write("Interpreter reset.\n", "stdout")
         self._show_prompt()
@@ -487,4 +737,4 @@ class PythonShell(ttk.Frame):
     def focus(self) -> None:
         """Focus the shell."""
         self.text.focus_set()
-        self.text.mark_set("insert", "end")
+        self.text.mark_set("insert", "end-1c")

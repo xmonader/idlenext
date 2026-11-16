@@ -1,0 +1,203 @@
+"""Tests for the subprocess-backed Python shell."""
+
+import os
+import sys
+import textwrap
+import time
+import tkinter as tk
+
+import pytest
+
+from idlenext.ui.shell import PythonShell, MAX_LINES
+
+
+@pytest.fixture
+def root():
+    try:
+        r = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    r.withdraw()
+    yield r
+    r.destroy()
+
+
+@pytest.fixture
+def shell(root):
+    s = PythonShell(root)
+    s.pack()
+    yield s
+    s.shutdown()
+
+
+def wait_until(root, cond, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        root.update()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def content(shell):
+    return shell.text.get("1.0", "end-1c")
+
+
+def type_line(shell, line):
+    shell.text.insert("end-1c", line)
+    shell._on_return(None)
+
+
+def idle(root, shell):
+    """Wait for any previous command to finish before typing the next."""
+    assert wait_until(root, lambda: not shell._worker_busy)
+
+
+def test_repl_expression_and_state(root, shell):
+    type_line(shell, "x = 41")
+    idle(root, shell)
+    type_line(shell, "x + 1")
+    assert wait_until(root, lambda: "42" in content(shell))
+
+
+def test_repl_multiline_block(root, shell):
+    for line in ("def f():", "    return 7", "", "print(f())"):
+        type_line(shell, line)
+        idle(root, shell)
+    assert wait_until(root, lambda: "\n7\n" in content(shell))
+
+
+def test_user_code_does_not_run_in_ide_process(root, shell):
+    shell.run_selection("import os; print(os.getpid())")
+    assert wait_until(root, lambda: content(shell).rstrip().endswith(">>>"))
+    assert str(os.getpid()) not in content(shell)
+
+
+def test_infinite_loop_does_not_freeze_and_can_be_stopped(root, shell):
+    shell.run_selection("while True: pass")
+    root.update()
+    assert shell.is_running()
+    worker = shell._worker
+    shell.stop()
+    assert not shell.is_running()
+    assert worker.popen.poll() is not None
+    shell.run_selection("print('alive')")
+    assert wait_until(root, lambda: "alive" in content(shell))
+
+
+def test_syntax_error_reported_on_stderr(root, shell):
+    shell.run_selection("def (")
+    assert wait_until(root, lambda: "SyntaxError" in content(shell))
+    assert shell.text.tag_ranges("stderr")
+
+
+def test_sys_exit_keeps_shell_alive(root, shell):
+    shell.run_selection("import sys; sys.exit(3)")
+    assert wait_until(root, lambda: "SystemExit raised" in content(shell))
+    shell.run_selection("print('still')")
+    assert wait_until(root, lambda: "still" in content(shell))
+
+
+def test_input_reads_typed_line(root, shell):
+    shell.run_selection("name = input('who? '); print('hi', name)")
+    assert wait_until(root, lambda: "who?" in content(shell))
+    type_line(shell, "bob")
+    assert wait_until(root, lambda: "hi bob" in content(shell))
+
+
+def test_run_file_cwd_interpreter_and_exit(root, shell, tmp_path):
+    script = tmp_path / "s.py"
+    script.write_text(textwrap.dedent("""
+        import os, sys
+        print(os.getcwd()); print(sys.executable); print("é")
+        sys.exit(5)
+    """), encoding="utf-8")
+    shell.run_file(str(script))
+    assert wait_until(root, lambda: "exit code 5" in content(shell))
+    out = content(shell)
+    assert str(tmp_path) in out
+    assert sys.executable in out
+    assert "é" in out
+    assert shell._script is None
+
+
+def test_run_file_stdin_roundtrip(root, shell, tmp_path):
+    script = tmp_path / "s.py"
+    script.write_text("print('got', input())\n", encoding="utf-8")
+    shell.run_file(str(script))
+    assert shell.is_running()
+    type_line(shell, "ping")
+    assert wait_until(root, lambda: "got ping" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
+
+
+def test_rerun_kills_previous_process(root, shell, tmp_path):
+    script = tmp_path / "loop.py"
+    script.write_text("import time\nwhile True: time.sleep(0.1)\n",
+                      encoding="utf-8")
+    shell.run_file(str(script))
+    first = shell._script
+    shell.run_file(str(script))
+    assert first.popen.poll() is not None
+    assert shell._script is not first
+    shell.stop()
+    assert shell._script is None
+
+
+def test_shutdown_kills_processes_and_joins_threads(root, tmp_path):
+    s = PythonShell(root)
+    script = tmp_path / "loop.py"
+    script.write_text("while True: pass\n", encoding="utf-8")
+    s.run_file(str(script))
+    s.run_selection("1")
+    proc, worker = s._script, s._worker
+    s.shutdown()
+    for p in (proc, worker):
+        assert p.popen.poll() is not None
+        assert not p._watcher.is_alive()
+    s.destroy()
+
+
+def test_destroy_kills_child_and_cancels_pump(root, tmp_path):
+    s = PythonShell(root)
+    s.pack()
+    script = tmp_path / "loop.py"
+    script.write_text("while True: pass\n", encoding="utf-8")
+    s.run_file(str(script))
+    proc = s._script
+    s.destroy()
+    assert proc.popen.poll() is not None
+    root.update()  # a stale after() callback would raise here
+
+
+def test_missing_file_reports_error(root, shell, tmp_path):
+    shell.run_file(str(tmp_path / "nope.py"))
+    assert "file not found" in content(shell)
+    assert not shell.is_running()
+
+
+def test_flood_output_is_bounded_and_ui_stays_responsive(root, shell, tmp_path):
+    script = tmp_path / "flood.py"
+    script.write_text(
+        "for i in range(MAXL * 3):\n    print('line', i)\n".replace(
+            "MAXL", str(MAX_LINES)), encoding="utf-8")
+    shell.run_file(str(script))
+    ticks = 0
+    end = time.monotonic() + 60
+    while shell.is_running() and time.monotonic() < end:
+        root.update()
+        ticks += 1
+    assert not shell.is_running()
+    assert ticks > 10  # event loop kept turning while output streamed
+    lines = int(shell.text.index("end-1c").split(".")[0])
+    assert lines <= MAX_LINES + 5
+    assert f"line {MAX_LINES * 3 - 1}" in content(shell)
+
+
+def test_reset_clears_state(root, shell):
+    type_line(shell, "y = 1")
+    assert wait_until(root, lambda: not shell._worker_busy)
+    shell.reset()
+    type_line(shell, "print(y)")
+    assert wait_until(root, lambda: "NameError" in content(shell))
