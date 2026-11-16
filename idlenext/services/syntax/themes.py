@@ -1,7 +1,7 @@
 """Theme definitions for syntax highlighting."""
 
-from dataclasses import dataclass, field
-from typing import Dict, Optional
+from dataclasses import dataclass
+from typing import Dict
 
 
 @dataclass

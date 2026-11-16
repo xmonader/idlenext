@@ -5,7 +5,7 @@ import re
 import keyword
 import builtins
 import tkinter as tk
-from typing import List, Tuple, Optional, Set
+from typing import Optional
 
 from idlenext.services.syntax.themes import Theme, get_theme
 
@@ -296,11 +296,9 @@ class SyntaxHighlighter:
         # Get all text
         if direction > 0:
             text = self.text.get(f'{start}+1c', 'end')
-            offset = 1
         else:
             text = self.text.get('1.0', start)
             text = text[::-1]  # Reverse for backward search
-            offset = -1
 
         depth = 1
         in_string = False
