@@ -297,3 +297,47 @@ def test_undo_of_newline_shifts_breakpoints(env, tmp_path):
     assert sorted(win.breakpoint_manager.get_lines_for_file(str(p))) == [4]
     ed.text.edit_undo()
     assert sorted(win.breakpoint_manager.get_lines_for_file(str(p))) == [3]
+
+
+def _search_and_wait(root, d, query):
+    import time
+    d.search_var.set(query)
+    d._do_search()
+    end = time.monotonic() + 5
+    while time.monotonic() < end and d.search_btn.instate(["disabled"]):
+        root.update()
+        time.sleep(0.02)
+
+
+def test_replace_all_skips_dirty_and_reloads_clean_open_files(env, tmp_path, monkeypatch):
+    root, win = env
+    clean = tmp_path / "clean.py"
+    dirty = tmp_path / "dirty.py"
+    closed = tmp_path / "closed.py"
+    for f in (clean, dirty, closed):
+        f.write_text("needle\n", encoding="utf-8")
+    win._open_file(str(clean))
+    win._open_file(str(dirty))
+    dtab = win.tab_manager.get_current_tab_id()
+    win._editors[dtab].text.insert("end-1c", "unsaved\n")
+    win.tab_manager.set_modified(dtab, True)
+
+    win._project_path = str(tmp_path)
+    win._show_search_in_files()
+    d = win._search_in_files_dialog
+    _search_and_wait(root, d, "needle")
+    d.replace_var.set("PIN")
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    warned = []
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warned.append(a))
+    d._do_replace_all()
+
+    assert clean.read_text(encoding="utf-8") == "PIN\n"
+    assert closed.read_text(encoding="utf-8") == "PIN\n"
+    assert dirty.read_text(encoding="utf-8") == "needle\n"  # untouched
+    assert warned and "dirty.py" in warned[0][1]
+    ctab = win._find_tab_for_path(str(clean))
+    assert win._editors[ctab].get_text() == "PIN\n"       # reloaded
+    assert not win.tab_manager.is_modified(ctab)
+    assert "unsaved" in win._editors[dtab].get_text()      # edits kept
+    d.destroy()

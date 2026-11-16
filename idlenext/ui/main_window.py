@@ -1181,8 +1181,41 @@ class MainWindow(ttk.Frame):
         self._search_in_files_dialog = SearchInFilesDialog(
             self.parent,
             project_path=self._project_path,
-            on_result_select=self._on_search_result_select
+            on_result_select=self._on_search_result_select,
+            is_file_dirty=self._is_open_file_dirty,
+            on_file_replaced=self._reload_open_file,
         )
+
+    def _find_tab_for_path(self, filepath: str) -> Optional[str]:
+        real = os.path.realpath(filepath)
+        for tab_id in self.tab_manager.get_all_tab_ids():
+            path = self.tab_manager.get_tab_filepath(tab_id)
+            if path and os.path.realpath(path) == real:
+                return tab_id
+        return None
+
+    def _is_open_file_dirty(self, filepath: str) -> Optional[bool]:
+        """None if not open, else whether its editor has unsaved edits."""
+        tab_id = self._find_tab_for_path(filepath)
+        if tab_id is None:
+            return None
+        return self.tab_manager.is_modified(tab_id)
+
+    def _reload_open_file(self, filepath: str) -> None:
+        """Reload a clean open editor after its file changed on disk."""
+        tab_id = self._find_tab_for_path(filepath)
+        editor = self._editors.get(tab_id) if tab_id else None
+        if editor is None or self.tab_manager.is_modified(tab_id):
+            return
+        try:
+            content, encoding, newline = self._read_text_file(filepath)
+        except OSError as e:
+            logging.getLogger(__name__).error("Could not reload %s: %s", filepath, e)
+            return
+        editor.file_encoding = encoding
+        editor.file_newline = newline
+        editor.set_text(content)
+        self.tab_manager.set_modified(tab_id, False)
 
     def _on_search_result_select(self, filepath: str, line: int, column: int) -> None:
         """Handle search result selection."""

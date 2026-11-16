@@ -131,13 +131,19 @@ class SearchInFilesDialog(tk.Toplevel):
     """Dialog for searching across all files in a project."""
 
     def __init__(self, parent, project_path: Optional[str] = None,
-                 on_result_select: Optional[Callable[[str, int, int], None]] = None):
+                 on_result_select: Optional[Callable[[str, int, int], None]] = None,
+                 is_file_dirty: Optional[Callable[[str], Optional[bool]]] = None,
+                 on_file_replaced: Optional[Callable[[str], None]] = None):
         """Initialize the search dialog.
 
         Args:
             parent: Parent window
             project_path: Root path to search in
             on_result_select: Callback (filepath, line, column) when result is selected
+            is_file_dirty: Callback(filepath) -> None if the file is not open in
+                an editor, else True when that editor has unsaved edits
+            on_file_replaced: Callback(filepath) after a file was rewritten on
+                disk, so an open (clean) editor can reload it
         """
         super().__init__(parent)
 
@@ -147,6 +153,8 @@ class SearchInFilesDialog(tk.Toplevel):
 
         self._project_path = project_path
         self._on_result_select = on_result_select
+        self._is_file_dirty = is_file_dirty
+        self._on_file_replaced = on_file_replaced
         self._results: List[SearchResult] = []
         self._search_thread: Optional[threading.Thread] = None
         self._cancel_event: Optional[threading.Event] = None
@@ -383,8 +391,24 @@ class SearchInFilesDialog(tk.Toplevel):
         for result in self._results:
             files_to_modify.setdefault(result.filepath, []).append(result)
 
+        # Never overwrite a file whose open editor holds unsaved edits
+        skipped_dirty = []
+        if self._is_file_dirty:
+            for filepath in list(files_to_modify):
+                if self._is_file_dirty(filepath):
+                    skipped_dirty.append(filepath)
+                    del files_to_modify[filepath]
+        if not files_to_modify:
+            self.status_var.set("Nothing replaced: all matching files have unsaved changes")
+            import tkinter.messagebox as messagebox
+            messagebox.showwarning(
+                "Replace skipped",
+                "These files have unsaved changes in the editor:\n"
+                + "\n".join(skipped_dirty[:15]), parent=self)
+            return
+
         file_count = len(files_to_modify)
-        result_count = len(self._results)
+        result_count = sum(len(r) for r in files_to_modify.values())
         limited = " (results were limited; other matches may exist)" \
             if result_count >= MAX_RESULTS else ""
 
@@ -400,6 +424,8 @@ class SearchInFilesDialog(tk.Toplevel):
         for filepath in files_to_modify:
             try:
                 replaced_count += replace_in_file(filepath, regex, replace_text, use_regex)
+                if self._on_file_replaced:
+                    self._on_file_replaced(filepath)
             except (OSError, UnicodeDecodeError, re.error) as e:
                 failed.append(f"{os.path.basename(filepath)}: {e}")
 
@@ -408,6 +434,12 @@ class SearchInFilesDialog(tk.Toplevel):
             msg += f" ({len(failed)} failed)"
             messagebox.showwarning("Replace failed for some files",
                                    "\n".join(failed[:15]), parent=self)
+        if skipped_dirty:
+            msg += f" ({len(skipped_dirty)} skipped: unsaved changes)"
+            messagebox.showwarning(
+                "Skipped files with unsaved changes",
+                "Save or discard changes in these files, then replace again:\n"
+                + "\n".join(skipped_dirty[:15]), parent=self)
         self.status_var.set(msg)
 
         # Re-run search to update results
