@@ -2,12 +2,38 @@
 
 import subprocess
 import json
+import logging
+import re
 import tempfile
 import os
+import warnings
 from typing import List, Optional, Callable
 from dataclasses import dataclass
 from enum import Enum
 import threading
+
+
+logger = logging.getLogger(__name__)
+
+# pyflakes: "path:line:col: message" or "path:line: message"
+_PYFLAKES_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<msg>.*)$")
+
+
+def _write_temp_source(source: str) -> str:
+    """Write source to a temp .py file as UTF-8 and return its path.
+
+    Unencodable characters (lone surrogates) are replaced rather than
+    raising, so odd buffers still get analyzed. The file is removed if the
+    write fails.
+    """
+    fd, path = tempfile.mkstemp(suffix=".py")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace", newline="") as f:
+            f.write(source)
+    except BaseException:
+        os.unlink(path)
+        raise
+    return path
 
 
 class DiagnosticSeverity(Enum):
@@ -44,7 +70,7 @@ class DiagnosticAnalyzer:
         try:
             subprocess.run([tool, "--version"], capture_output=True, timeout=5)
             return True
-        except (subprocess.SubprocessError, FileNotFoundError):
+        except (subprocess.SubprocessError, OSError):
             return False
 
     @property
@@ -80,7 +106,13 @@ class DiagnosticAnalyzer:
             callback: Called with results when analysis completes
         """
         def worker():
-            results = self.analyze(source, filepath)
+            # NOTE: callback runs on this worker thread; Tk callers must
+            # marshal to the main thread (e.g. via widget.after).
+            try:
+                results = self.analyze(source, filepath)
+            except Exception:
+                logger.exception("diagnostic analysis failed")
+                results = []
             callback(results)
 
         thread = threading.Thread(target=worker, daemon=True)
@@ -91,10 +123,7 @@ class DiagnosticAnalyzer:
         diagnostics = []
 
         try:
-            # Write source to temp file
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
-                f.write(source)
-                temp_path = f.name
+            temp_path = _write_temp_source(source)
 
             try:
                 # Run ruff with JSON output
@@ -102,6 +131,8 @@ class DiagnosticAnalyzer:
                     ["ruff", "check", "--output-format=json", "--quiet", temp_path],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=10,
                 )
 
@@ -109,7 +140,7 @@ class DiagnosticAnalyzer:
                     issues = json.loads(result.stdout)
                     for issue in issues:
                         severity = DiagnosticSeverity.ERROR
-                        code = issue.get("code", "")
+                        code = issue.get("code") or ""
 
                         # Determine severity from code
                         if code.startswith("W") or code.startswith("C"):
@@ -134,8 +165,8 @@ class DiagnosticAnalyzer:
             finally:
                 os.unlink(temp_path)
 
-        except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
-            pass
+        except (subprocess.SubprocessError, json.JSONDecodeError, OSError, ValueError):
+            logger.warning("ruff analysis failed", exc_info=True)
 
         return diagnostics
 
@@ -144,51 +175,41 @@ class DiagnosticAnalyzer:
         diagnostics = []
 
         try:
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
-                f.write(source)
-                temp_path = f.name
+            temp_path = _write_temp_source(source)
 
             try:
                 result = subprocess.run(
                     ["pyflakes", temp_path],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=10,
                 )
 
                 # Parse pyflakes output (format: "filename:line:col: message" or "filename:line: message")
                 for line in result.stdout.splitlines() + result.stderr.splitlines():
-                    if temp_path in line:
-                        parts = line.split(":", 3)
-                        if len(parts) >= 3:
-                            try:
-                                line_num = int(parts[1])
-                                # Check if next part is column or message
-                                try:
-                                    col = int(parts[2])
-                                    message = parts[3].strip() if len(parts) > 3 else ""
-                                except ValueError:
-                                    col = 1
-                                    message = parts[2].strip()
-
-                                diagnostics.append(Diagnostic(
-                                    line=line_num,
-                                    column=col,
-                                    end_line=line_num,
-                                    end_column=col,
-                                    message=message,
-                                    severity=DiagnosticSeverity.WARNING,
-                                    code="",
-                                    source="pyflakes",
-                                ))
-                            except ValueError:
-                                continue
+                    m = _PYFLAKES_RE.match(line)
+                    if not m or m.group("path") != temp_path:
+                        continue
+                    line_num = int(m.group("line"))
+                    col = int(m.group("col") or 1)
+                    diagnostics.append(Diagnostic(
+                        line=line_num,
+                        column=col,
+                        end_line=line_num,
+                        end_column=col,
+                        message=m.group("msg").strip(),
+                        severity=DiagnosticSeverity.WARNING,
+                        code="",
+                        source="pyflakes",
+                    ))
 
             finally:
                 os.unlink(temp_path)
 
-        except (subprocess.SubprocessError, OSError):
-            pass
+        except (subprocess.SubprocessError, OSError, ValueError):
+            logger.warning("pyflakes analysis failed", exc_info=True)
 
         return diagnostics
 
@@ -197,7 +218,17 @@ class DiagnosticAnalyzer:
         diagnostics = []
 
         try:
-            compile(source, "<string>", "exec")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(source, "<string>", "exec")
+        except (RecursionError, MemoryError):
+            logger.warning("source too complex for syntax check")
+        except ValueError as e:  # e.g. null bytes on older Pythons
+            diagnostics.append(Diagnostic(
+                line=1, column=1, end_line=1, end_column=2,
+                message=str(e), severity=DiagnosticSeverity.ERROR,
+                code="E999", source="python",
+            ))
         except SyntaxError as e:
             diagnostics.append(Diagnostic(
                 line=e.lineno or 1,
