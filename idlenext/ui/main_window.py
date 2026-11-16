@@ -229,13 +229,20 @@ class MainWindow(ttk.Frame):
         self.main_paned.add(self.sidebar, weight=0)
 
         # Sidebar notebook for file tree and debug panel
-        self.sidebar_notebook = ttk.Notebook(self.sidebar)
+        # (tab strip is hidden while Explorer is the only tab)
+        style = ttk.Style(self.parent)
+        style.layout("Single.TNotebook.Tab", [])
+        style.configure("Single.TNotebook", tabmargins=0, padding=0)
+        self.sidebar_notebook = ttk.Notebook(self.sidebar, style="Single.TNotebook", width=240)
         self.sidebar_notebook.pack(fill="both", expand=True)
 
         # File tree tab
         self.filetree_frame = ttk.Frame(self.sidebar_notebook, style="Sidebar.TFrame")
-        self.sidebar_notebook.add(self.filetree_frame, text="Files")
-        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select)
+        self.sidebar_notebook.add(self.filetree_frame, text="Explorer")
+        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select,
+                                 on_open_folder=self._open_folder,
+                                 on_new_file=self._new_file,
+                                 on_open_recent=self._set_project)
         self.filetree.pack(fill="both", expand=True)
 
         # Debug panel tab (shown when debugging)
@@ -1010,6 +1017,7 @@ class MainWindow(ttk.Frame):
     def _toggle_debug(self) -> None:
         """Toggle debug panel visibility."""
         if self._debug_var.get():
+            self.sidebar_notebook.configure(style="TNotebook")
             self.sidebar_notebook.add(self.debug_panel, text="Debug")
             self.sidebar_notebook.select(self.debug_panel)
         else:
@@ -1017,6 +1025,7 @@ class MainWindow(ttk.Frame):
                 self.sidebar_notebook.forget(self.debug_panel)
             except tk.TclError:
                 pass
+            self.sidebar_notebook.configure(style="Single.TNotebook")
 
     def _show_preferences(self) -> None:
         """Show preferences dialog."""
@@ -1306,6 +1315,7 @@ class MainWindow(ttk.Frame):
     def _on_cursor_move(self, line: int, col: int) -> None:
         """Handle cursor position change."""
         self.status_bar.set_position(line, col)
+        self.symbol_browser.select_symbol_at_line(line)
 
     # Helpers
 
