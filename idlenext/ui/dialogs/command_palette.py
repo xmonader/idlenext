@@ -2,7 +2,7 @@
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, List
+from typing import Callable, List
 from dataclasses import dataclass
 
 
