@@ -264,3 +264,11 @@ def test_banner_is_one_muted_line(shell):
     first = shell.text.get("1.0", "2.0")
     assert first.startswith("Python 3.") and "Ctrl+C" in first
     assert "system" in shell.text.tag_names("1.0")
+
+
+def test_write_system_uses_muted_system_tag(shell):
+    shell.write_system("Debugging hello.py…\n")
+    idx = shell.text.search("Debugging hello.py", "1.0")
+    assert idx
+    assert "system" in shell.text.tag_names(idx)
+    assert "stdout" not in shell.text.tag_names(idx)

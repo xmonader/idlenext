@@ -1180,7 +1180,7 @@ class MainWindow(ttk.Frame):
         # Start debugger
         self.debug_panel.on_debug_start()
         self.status_bar.set_debug_state("Debugging \u2014 running")
-        self.shell.write_output(f"\n[Debugging {editor.filepath}]\n")
+        self.shell.write_system(f"Debugging {os.path.basename(editor.filepath)}\u2026\n")
         self.shell.set_stdin_target(self.debugger.send_input, self.debugger.close_input)
         try:
             self.debugger.start_file(editor.filepath, stop_on_entry=stop_on_entry)

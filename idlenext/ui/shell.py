@@ -829,6 +829,14 @@ class PythonShell(ttk.Frame):
         if text:
             self._write_output(text, "stderr" if is_error else "stdout")
 
+    def write_system(self, text: str) -> None:
+        """Append a muted informational line (same styling as "# Running x.py").
+
+        Must be called on the Tk thread.
+        """
+        if text:
+            self._write_output(text, "system")
+
     def set_stdin_target(self, send=None, close=None) -> None:
         """Route typed lines (and Ctrl+D) to an external process, e.g. the
         debuggee. Call with no arguments to restore normal REPL behaviour."""
