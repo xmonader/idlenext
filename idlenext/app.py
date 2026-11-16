@@ -1,5 +1,6 @@
 """Main application class for IdleNext."""
 
+import gc
 import tkinter as tk
 from tkinter import ttk
 
@@ -84,6 +85,9 @@ class IdleNextApp:
     def run(self) -> None:
         """Run the application main loop."""
         self.root.mainloop()
+        # Drop the destroyed Tk interpreter on this (main) thread: left to the
+        # cyclic GC it can be finalized on a worker thread, which aborts Tcl.
+        gc.collect()
 
     def open_file(self, filepath: str) -> None:
         """Open a file in the editor.
