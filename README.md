@@ -16,7 +16,7 @@ usable alternative to IDLE.
 
 ## Requirements
 
-- Python 3.14
+- Python 3.10 or newer (tested on 3.10-3.14)
 - Tkinter (on Debian/Ubuntu: `sudo apt install python3-tk`)
 - Optional: Jedi, for richer code completion
 

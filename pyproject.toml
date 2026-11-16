@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "A modern, beginner-friendly Python IDE built with Tkinter"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.14"
+requires-python = ">=3.10"
 keywords = ["ide", "python", "editor", "tkinter", "beginner"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -18,6 +18,10 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Integrated Development Environments (IDE)",
     "Topic :: Text Editors :: Integrated Development Environments (IDE)",
@@ -47,7 +51,7 @@ python_files = ["test_*.py"]
 timeout = 120
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py310"
 
 [tool.ruff.lint]
 # Bug-class rules only; style is not enforced in CI.
