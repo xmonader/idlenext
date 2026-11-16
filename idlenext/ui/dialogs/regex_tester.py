@@ -1,11 +1,59 @@
 """Regex tester dialog."""
 
+import json
 import re
+import subprocess
+import sys
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, List, Tuple
+from typing import Optional, List
 
 from idlenext.services.syntax.themes import Theme, get_theme
+
+
+MAX_MATCHES = 1000
+MATCH_TIMEOUT = 2.0
+
+_CHILD = r"""
+import json, re, sys
+d = json.load(sys.stdin)
+rx = re.compile(d["pattern"], d["flags"])
+names = {i: n for n, i in rx.groupindex.items()}
+out = []
+for m in rx.finditer(d["text"]):
+    out.append({"start": m.start(), "end": m.end(),
+                "groups": [[0, "(full match)", m.group(0)]] +
+                          [[i, names.get(i, ""), g] for i, g in enumerate(m.groups(), 1)]})
+    if len(out) >= d["max"]:
+        break
+json.dump(out, sys.stdout)
+"""
+
+
+class RegexTimeout(Exception):
+    """The pattern took too long to evaluate (likely catastrophic backtracking)."""
+
+
+def evaluate_regex(pattern: str, flags: int, text: str,
+                   timeout: float = MATCH_TIMEOUT, max_matches: int = MAX_MATCHES) -> list:
+    """Run finditer in a child process so a runaway pattern can be killed.
+
+    Returns a list of {"start", "end", "groups": [[index, name, value|None], ...]}.
+    Raises re.error for an invalid pattern and RegexTimeout on timeout.
+    """
+    re.compile(pattern, flags)  # surfaces re.error in-process
+    payload = json.dumps({"pattern": pattern, "flags": int(flags), "text": text,
+                          "max": max_matches})
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-c", _CHILD], input=payload,
+                              capture_output=True, text=True, encoding="utf-8",
+                              timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RegexTimeout(f"Timed out after {timeout:g}s (catastrophic backtracking?)") from e
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip()
+                           else f"regex worker exited with {proc.returncode}")
+    return json.loads(proc.stdout)
 
 
 class RegexTesterDialog(tk.Toplevel):
@@ -26,7 +74,8 @@ class RegexTesterDialog(tk.Toplevel):
         self.minsize(500, 400)
 
         self._theme = theme or get_theme("light")
-        self._matches: List[Tuple[int, int, str]] = []
+        self._matches: List[dict] = []
+        self._test_pending = None
 
         self._create_widgets()
         self._bind_events()
@@ -186,13 +235,25 @@ class RegexTesterDialog(tk.Toplevel):
         self.matches_tree.bind("<<TreeviewSelect>>", self._on_match_select)
         self.pattern_entry.bind("<Return>", lambda e: self._run_test())
 
-        self._test_pending = None
+    def destroy(self) -> None:
+        """Cancel the pending debounced test before the widgets go away."""
+        if self._test_pending:
+            try:
+                self.after_cancel(self._test_pending)
+            except tk.TclError:
+                pass
+            self._test_pending = None
+        super().destroy()
 
     def _schedule_test(self) -> None:
         """Schedule a test with debouncing."""
         if self._test_pending:
             self.after_cancel(self._test_pending)
-        self._test_pending = self.after(300, self._run_test)
+        self._test_pending = self.after(300, self._run_test_debounced)
+
+    def _run_test_debounced(self) -> None:
+        self._test_pending = None
+        self._run_test()
 
     def _get_flags(self) -> int:
         """Get regex flags from checkboxes."""
@@ -227,108 +288,53 @@ class RegexTesterDialog(tk.Toplevel):
             return
 
         try:
-            regex = re.compile(pattern, self._get_flags())
+            matches = evaluate_regex(pattern, self._get_flags(), test_string)
         except re.error as e:
             self.status_var.set(f"Error: {e}")
             return
-
-        # Find all matches
-        matches = list(regex.finditer(test_string))
+        except RegexTimeout as e:
+            self.status_var.set(f"Error: {e}")
+            return
+        except (RuntimeError, OSError, ValueError) as e:
+            self.status_var.set(f"Error: {e}")
+            return
 
         if not matches:
             self.status_var.set("No matches found")
             return
 
-        self.status_var.set(f"Found {len(matches)} match(es)")
+        limited = "+" if len(matches) >= MAX_MATCHES else ""
+        self.status_var.set(f"Found {len(matches)}{limited} match(es)")
 
         # Highlight matches and populate tree
-        for i, match in enumerate(matches):
-            start, end = match.start(), match.end()
-            matched_text = match.group(0)
+        for m in matches:
+            start, end = m["start"], m["end"]
+            self._matches.append(m)
+            self.test_text.tag_add("match", f"1.0+{start}c", f"1.0+{end}c")
+            self.matches_tree.insert("", "end",
+                                     values=(start, end, repr(m["groups"][0][2])))
 
-            # Store match info
-            self._matches.append((start, end, matched_text))
+        self._show_groups(matches[0])
 
-            # Convert to text widget index
-            start_idx = self._offset_to_index(test_string, start)
-            end_idx = self._offset_to_index(test_string, end)
-
-            # Highlight
-            self.test_text.tag_add("match", start_idx, end_idx)
-
-            # Add to tree
-            self.matches_tree.insert("", "end", values=(start, end, repr(matched_text)))
-
-        # Show groups for first match
-        if matches:
-            self._show_groups(matches[0])
-
-    def _offset_to_index(self, text: str, offset: int) -> str:
-        """Convert character offset to text widget index."""
-        line = 1
-        col = 0
-        for i, char in enumerate(text):
-            if i >= offset:
-                break
-            if char == '\n':
-                line += 1
-                col = 0
-            else:
-                col += 1
-        return f"{line}.{col}"
-
-    def _show_groups(self, match: re.Match) -> None:
-        """Show groups for a match."""
+    def _show_groups(self, match: dict) -> None:
+        """Show groups for a match dict from evaluate_regex."""
         self.groups_tree.delete(*self.groups_tree.get_children())
-
-        # Group 0 is the full match
-        self.groups_tree.insert("", "end", values=(0, "(full match)", repr(match.group(0))))
-
-        # Named groups
-        groupdict = match.groupdict()
-
-        # All groups
-        for i, group in enumerate(match.groups(), 1):
-            # Find name if any
-            name = ""
-            for gname, gval in groupdict.items():
-                if gval == group:
-                    name = gname
-                    break
-            self.groups_tree.insert("", "end", values=(i, name, repr(group) if group else "None"))
+        for idx, name, value in match["groups"]:
+            self.groups_tree.insert("", "end", values=(idx, name, "None" if value is None else repr(value)))
 
     def _on_match_select(self, event) -> None:
         """Handle match selection in tree."""
         selection = self.matches_tree.selection()
         if not selection:
             return
-
-        # Get match index
-        item = selection[0]
-        index = self.matches_tree.index(item)
-
+        index = self.matches_tree.index(selection[0])
         if 0 <= index < len(self._matches):
-            start, end, _ = self._matches[index]
-            test_string = self.test_text.get("1.0", "end-1c")
-
-            # Remove previous current highlight
+            m = self._matches[index]
+            start_idx, end_idx = f"1.0+{m['start']}c", f"1.0+{m['end']}c"
             self.test_text.tag_remove("current", "1.0", "end")
-
-            # Highlight selected match
-            start_idx = self._offset_to_index(test_string, start)
-            end_idx = self._offset_to_index(test_string, end)
             self.test_text.tag_add("current", start_idx, end_idx)
             self.test_text.see(start_idx)
-
-            # Show groups for this match
-            pattern = self.pattern_var.get()
-            try:
-                regex = re.compile(pattern, self._get_flags())
-                matches = list(regex.finditer(test_string))
-                if 0 <= index < len(matches):
-                    self._show_groups(matches[index])
-            except re.error:
-                pass
+            self._show_groups(m)
 
     def _clear(self) -> None:
         """Clear all fields."""
