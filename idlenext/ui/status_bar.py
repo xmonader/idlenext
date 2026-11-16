@@ -140,9 +140,18 @@ class StatusBar(ttk.Frame):
             message: Message to display
             duration: Optional duration in milliseconds before clearing
         """
+        # A newer message must not be wiped by an older message's timer.
+        pending = getattr(self, "_message_timer", None)
+        if pending is not None:
+            self.after_cancel(pending)
+            self._message_timer = None
         self.message_var.set(message)
         if duration:
-            self.after(duration, lambda: self.message_var.set(""))
+            self._message_timer = self.after(duration, self._clear_message)
+
+    def _clear_message(self) -> None:
+        self._message_timer = None
+        self.message_var.set("")
 
     def set_python_version(self, version: str) -> None:
         """Update Python version display."""
