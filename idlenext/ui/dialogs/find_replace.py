@@ -3,15 +3,19 @@
 import re
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable
+from typing import Callable, Optional, Tuple
+
+from idlenext.ui import design
+from idlenext.ui.widgets import Dialog, PlaceholderEntry, toggle_button
 
 
-class FindReplaceDialog(tk.Toplevel):
-    """Find and Replace dialog window."""
+class FindReplaceDialog(Dialog):
+    """Compact find/replace with Case / Whole word / Regex toggles."""
 
     def __init__(self, parent, on_find: Callable[[str, bool, bool], Optional[str]] = None,
                  on_replace: Callable[[str, str, bool, bool], int] = None,
-                 on_replace_all: Callable[[str, str, bool, bool], int] = None):
+                 on_replace_all: Callable[[str, str, bool, bool], int] = None,
+                 on_count: Optional[Callable[[str, bool, bool], Tuple[int, int]]] = None):
         """Initialize the dialog.
 
         Args:
@@ -19,96 +23,109 @@ class FindReplaceDialog(tk.Toplevel):
             on_find: Callback (pattern, case_sensitive, regex) -> position or None
             on_replace: Callback (old, new, case_sensitive, regex) -> count
             on_replace_all: Callback (old, new, case_sensitive, regex) -> count
+            on_count: Optional callback (pattern, case_sensitive, regex) ->
+                (current 1-based index or 0, total) powering the "3 of 12" label.
+                May raise re.error for an invalid pattern.
         """
-        super().__init__(parent)
-
-        self.title("Find and Replace")
-        self.transient(parent)
-        self.resizable(False, False)
-
+        super().__init__(parent, "Find and Replace")
         self._on_find = on_find
         self._on_replace = on_replace
         self._on_replace_all = on_replace_all
+        self._on_count = on_count
 
         self._create_widgets()
-
-        # Center on parent
-        self.update_idletasks()
-        x = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
-        y = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{x}+{y}")
-
-        # Focus find entry
-        self.find_entry.focus_set()
-
-        # Bind escape to close
-        self.bind("<Escape>", lambda e: self.destroy())
+        self.add_buttons(("Find next", self._do_find),
+                         [("Replace all", self._do_replace_all), ("Replace", self._do_replace)])
+        self.present(self.find_entry)
 
     def _create_widgets(self) -> None:
-        """Create dialog widgets."""
-        main_frame = ttk.Frame(self, padding=10)
-        main_frame.pack(fill="both", expand=True)
+        body = self.body
+        body.columnconfigure(1, weight=1)
+        pad = design.SP_2
 
-        # Find row
-        ttk.Label(main_frame, text="Find:").grid(row=0, column=0, sticky="e", padx=5, pady=5)
+        ttk.Label(body, text="Find", style="DialogMuted.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
         self.find_var = tk.StringVar()
-        self.find_entry = ttk.Entry(main_frame, textvariable=self.find_var, width=40)
-        self.find_entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=5, pady=5)
-        self.find_entry.bind("<Return>", lambda e: self._do_find())
+        self.find_entry = PlaceholderEntry(body, placeholder="Search text", width=34,
+                                           textvariable=self.find_var)
+        self.find_entry.grid(row=0, column=1, sticky="ew", pady=(0, pad))
 
-        # Replace row
-        ttk.Label(main_frame, text="Replace:").grid(row=1, column=0, sticky="e", padx=5, pady=5)
-        self.replace_var = tk.StringVar()
-        self.replace_entry = ttk.Entry(main_frame, textvariable=self.replace_var, width=40)
-        self.replace_entry.grid(row=1, column=1, columnspan=2, sticky="ew", padx=5, pady=5)
-
-        # Options row
-        options_frame = ttk.Frame(main_frame)
-        options_frame.grid(row=2, column=0, columnspan=3, sticky="w", pady=10)
-
+        toggles = ttk.Frame(body, style="Dialog.TFrame")
+        toggles.grid(row=0, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
         self.case_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="Case sensitive",
-                        variable=self.case_var).pack(side="left", padx=5)
-
+        self.word_var = tk.BooleanVar(value=False)
         self.regex_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="Regular expression",
-                        variable=self.regex_var).pack(side="left", padx=5)
+        for text, var, tip in (("Aa", self.case_var, "Match case"),
+                               ("ab", self.word_var, "Whole word"),
+                               (".*", self.regex_var, "Regular expression")):
+            toggle_button(toggles, text, var, tip, command=self._update_count).pack(
+                side="left", padx=(0, 2))
 
-        # Buttons row
-        buttons_frame = ttk.Frame(main_frame)
-        buttons_frame.grid(row=3, column=0, columnspan=3, pady=10)
+        ttk.Label(body, text="Replace", style="DialogMuted.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, design.SP_3))
+        self.replace_var = tk.StringVar()
+        self.replace_entry = PlaceholderEntry(body, placeholder="Replacement", width=34,
+                                              textvariable=self.replace_var)
+        self.replace_entry.grid(row=1, column=1, columnspan=2, sticky="ew")
 
-        ttk.Button(buttons_frame, text="Find Next",
-                   command=self._do_find).pack(side="left", padx=5)
-        ttk.Button(buttons_frame, text="Replace",
-                   command=self._do_replace).pack(side="left", padx=5)
-        ttk.Button(buttons_frame, text="Replace All",
-                   command=self._do_replace_all).pack(side="left", padx=5)
-        ttk.Button(buttons_frame, text="Close",
-                   command=self.destroy).pack(side="left", padx=5)
-
-        # Status label
         self.status_var = tk.StringVar()
-        self.status_label = ttk.Label(main_frame, textvariable=self.status_var)
-        self.status_label.grid(row=4, column=0, columnspan=3, pady=5)
+        self.status_label = ttk.Label(body, textvariable=self.status_var,
+                                      style="DialogSmall.TLabel", anchor="w")
+        self.status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(pad, 0))
+        self.find_var.trace_add("write", lambda *a: self._update_count())
 
+    # -- status -------------------------------------------------------------
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status_var.set(text)
+        self.status_label.configure(style="DialogError.TLabel" if error else "DialogSmall.TLabel")
+
+    def _effective(self, pattern: str) -> Tuple[str, bool]:
+        """Fold the whole-word toggle into the (pattern, regex) the callbacks understand."""
+        regex = self.regex_var.get()
+        if self.word_var.get():
+            body = pattern if regex else re.escape(pattern)
+            return rf"\b(?:{body})\b", True
+        return pattern, regex
+
+    def _update_count(self) -> None:
+        pattern = self.find_var.get()
+        if not pattern or self._on_count is None:
+            if not pattern:
+                self._set_status("")
+            return
+        pat, regex = self._effective(pattern)
+        try:
+            idx, total = self._on_count(pat, self.case_var.get(), regex)
+        except re.error as e:
+            self._set_status(f"Invalid regex: {e}", error=True)
+            return
+        if total == 0:
+            self._set_status("No results")
+        else:
+            self._set_status(f"{idx} of {total}" if idx else f"{total} found")
+
+    # -- actions --------------------------------------------------------------
     def _do_find(self) -> None:
         """Perform find operation."""
         pattern = self.find_var.get()
         if not pattern:
-            self.status_var.set("Enter a search pattern")
+            self._set_status("Enter a search pattern")
             return
 
         if self._on_find:
+            pat, regex = self._effective(pattern)
             try:
-                result = self._on_find(pattern, self.case_var.get(), self.regex_var.get())
+                result = self._on_find(pat, self.case_var.get(), regex)
             except re.error as e:
-                self.status_var.set(f"Invalid regex: {e}")
+                self._set_status(f"Invalid regex: {e}", error=True)
                 return
             if result:
-                self.status_var.set(f"Found at {result}")
+                if self._on_count is not None:
+                    self._update_count()
+                else:
+                    self._set_status(f"Found at {result}")
             else:
-                self.status_var.set("Not found")
+                self._set_status("Not found")
 
     def _do_replace(self) -> None:
         """Perform replace operation."""
@@ -116,17 +133,17 @@ class FindReplaceDialog(tk.Toplevel):
         replace_text = self.replace_var.get()
 
         if not find_text:
-            self.status_var.set("Enter a search pattern")
+            self._set_status("Enter a search pattern")
             return
 
         if self._on_replace:
+            pat, regex = self._effective(find_text)
             try:
-                count = self._on_replace(find_text, replace_text, self.case_var.get(),
-                                         self.regex_var.get())
+                count = self._on_replace(pat, replace_text, self.case_var.get(), regex)
             except re.error as e:
-                self.status_var.set(f"Invalid regex: {e}")
+                self._set_status(f"Invalid regex: {e}", error=True)
                 return
-            self.status_var.set(f"Replaced {count} occurrence(s)")
+            self._set_status(f"Replaced {count} occurrence(s)")
 
     def _do_replace_all(self) -> None:
         """Perform replace all operation."""
@@ -134,17 +151,17 @@ class FindReplaceDialog(tk.Toplevel):
         replace_text = self.replace_var.get()
 
         if not find_text:
-            self.status_var.set("Enter a search pattern")
+            self._set_status("Enter a search pattern")
             return
 
         if self._on_replace_all:
+            pat, regex = self._effective(find_text)
             try:
-                count = self._on_replace_all(find_text, replace_text, self.case_var.get(),
-                                             self.regex_var.get())
+                count = self._on_replace_all(pat, replace_text, self.case_var.get(), regex)
             except re.error as e:
-                self.status_var.set(f"Invalid regex: {e}")
+                self._set_status(f"Invalid regex: {e}", error=True)
                 return
-            self.status_var.set(f"Replaced {count} occurrence(s)")
+            self._set_status(f"Replaced {count} occurrence(s)")
 
     def set_find_text(self, text: str) -> None:
         """Set the find text (e.g., from selection)."""

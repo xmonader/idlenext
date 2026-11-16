@@ -247,8 +247,10 @@ class Dialog(tk.Toplevel):
         ensure_styles(self)
         register_themed(self)
         self._apply_colors()
-        self.body = ttk.Frame(self, style="Dialog.TFrame", padding=design.SP_4)
-        self.body.pack(fill="both", expand=True)
+        self._chrome = ttk.Frame(self, style="Dialog.TFrame", padding=design.SP_4)
+        self._chrome.pack(fill="both", expand=True)
+        self.body = ttk.Frame(self._chrome, style="Dialog.TFrame")  # free for grid/pack
+        self.body.pack(side="top", fill="both", expand=True)
         self.bind("<Escape>", self._on_escape)
         self.bind("<Return>", self._on_return)
         self.bind("<KP_Enter>", self._on_return)
@@ -264,7 +266,7 @@ class Dialog(tk.Toplevel):
                     secondary=(), cancel: Optional[Callable[[], None]] = None,
                     left=()) -> ttk.Frame:
         """Bottom button bar: ``primary`` Accent at far right, ``secondary`` to its left."""
-        bar = ttk.Frame(self.body, style="Dialog.TFrame")
+        bar = ttk.Frame(self._chrome, style="Dialog.TFrame")
         bar.pack(side="bottom", fill="x", pady=(design.SP_4, 0))
         self.button_bar = bar
         self.buttons = {}

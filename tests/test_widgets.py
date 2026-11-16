@@ -107,3 +107,31 @@ def test_placeholder_entry_hint_toggles_and_is_not_value(root):
     e.insert(0, "a")
     root.update()
     assert not e._hint.winfo_ismapped()
+
+
+def test_find_dialog_enter_finds_whole_word_wraps_and_counts(root):
+    from idlenext.ui.dialogs.find_replace import FindReplaceDialog
+    calls = []
+    d = FindReplaceDialog(root, on_find=lambda *a: calls.append(a) or "1.0",
+                          on_count=lambda *a: (3, 12))
+    d.update()
+    d.find_var.set("a.b")
+    d.word_var.set(True)
+    d.find_entry.event_generate("<Return>")
+    assert calls == [(r"\b(?:a\.b)\b", False, True)]
+    assert d.status_var.get() == "3 of 12"
+    d.find_entry.event_generate("<Escape>")
+    assert not d.winfo_exists()
+
+
+def test_find_dialog_invalid_regex_uses_error_style(root):
+    import re
+    from idlenext.ui.dialogs.find_replace import FindReplaceDialog
+
+    def bad(*a):
+        raise re.error("boom")
+    d = FindReplaceDialog(root, on_find=bad)
+    d.find_var.set("(")
+    d._do_find()
+    assert str(d.status_label.cget("style")) == "DialogError.TLabel"
+    d.destroy()
