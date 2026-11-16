@@ -1,7 +1,6 @@
 import tkinter as tk
 
 from idlenext.ui.minimap import Minimap
-from tests.tk_fixtures import root  # noqa: F401
 
 
 def setup(root, nlines):
@@ -30,7 +29,6 @@ def test_schedule_update_coalesces(root):
 def test_destroy_cancels_pending(root):
     t, m = setup(root, 10)
     m.schedule_update(10)
-    pending = m._pending_update
     m.destroy()
     assert m._pending_update is None
     root.update()  # would raise/report if callback still fired

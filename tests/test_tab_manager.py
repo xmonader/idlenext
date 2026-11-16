@@ -1,8 +1,6 @@
-import tkinter as tk
 from tkinter import ttk
 
 from idlenext.ui.tab_manager import TabManager
-from tests.tk_fixtures import root  # noqa: F401
 
 
 def make(root, **kw):
