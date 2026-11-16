@@ -226,13 +226,20 @@ class MainWindow(ttk.Frame):
         self.main_paned.add(self.sidebar, weight=0)
 
         # Sidebar notebook for file tree and debug panel
-        self.sidebar_notebook = ttk.Notebook(self.sidebar)
+        # (tab strip is hidden while Explorer is the only tab)
+        style = ttk.Style(self.parent)
+        style.layout("Single.TNotebook.Tab", [])
+        style.configure("Single.TNotebook", tabmargins=0, padding=0)
+        self.sidebar_notebook = ttk.Notebook(self.sidebar, style="Single.TNotebook", width=240)
         self.sidebar_notebook.pack(fill="both", expand=True)
 
         # File tree tab
         self.filetree_frame = ttk.Frame(self.sidebar_notebook, style="Sidebar.TFrame")
-        self.sidebar_notebook.add(self.filetree_frame, text="Files")
-        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select)
+        self.sidebar_notebook.add(self.filetree_frame, text="Explorer")
+        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select,
+                                 on_open_folder=self._open_folder,
+                                 on_new_file=self._new_file,
+                                 on_open_recent=self._set_project)
         self.filetree.pack(fill="both", expand=True)
 
         # Debug panel tab (shown when debugging)
@@ -1010,6 +1017,7 @@ class MainWindow(ttk.Frame):
 
     def _show_preferences(self) -> None:
         """Show preferences dialog."""
+            self.sidebar_notebook.configure(style="TNotebook")
         PreferencesDialog(self.parent, self.settings, on_apply=self._apply_theme)
 
     def _show_about(self) -> None:
@@ -1017,6 +1025,7 @@ class MainWindow(ttk.Frame):
         AboutDialog(self.parent)
 
     # Symbol browser
+            self.sidebar_notebook.configure(style="Single.TNotebook")
 
     def _update_symbol_browser(self) -> None:
         """Update the symbol browser with current editor content."""
@@ -1306,6 +1315,7 @@ class MainWindow(ttk.Frame):
             return self._editors.get(tab_id)
         return None
 
+        self.symbol_browser.select_symbol_at_line(line)
     def open_file(self, filepath: str) -> None:
         """Public method to open a file."""
         self._open_file(filepath)
