@@ -1,6 +1,7 @@
-"""Tests for the bdb-based debugger (runs real scripts in the debug thread)."""
+"""Tests for the out-of-process debugger (real child processes)."""
 
 import os
+import subprocess
 import textwrap
 import threading
 import time
@@ -10,25 +11,35 @@ from idlenext.services.debugger.debugger import IdleNextDebugger
 
 
 class Recorder:
-    """Collects events and optionally auto-responds to pauses."""
+    """Collects events; auto-responds to pauses from another thread."""
 
-    def __init__(self, dbg, on_line=None):
+    def __init__(self, dbg, on_line="continue"):
         self.dbg = dbg
         self.events = []
-        self.on_line = on_line or (lambda ev: dbg.continue_execution())
+        self.on_line = on_line
         self.finished = threading.Event()
+        self.paused = threading.Event()
         dbg.set_event_callback(self.handle)
 
     def handle(self, ev):
         self.events.append(ev)
-        if ev.type == "line":
-            # Respond from another thread, like the UI would.
-            threading.Thread(target=self.on_line, args=(ev,), daemon=True).start()
+        if ev.type in ("line", "exception") and ev.stack:
+            self.paused.set()
+            if callable(self.on_line):
+                threading.Thread(target=self.on_line, args=(ev,), daemon=True).start()
+            elif self.on_line == "continue":
+                threading.Thread(target=self.dbg.continue_execution, daemon=True).start()
         if ev.type == "finished":
             self.finished.set()
 
     def lines(self):
         return [e.lineno for e in self.events if e.type == "line"]
+
+    def output(self, stream="stdout"):
+        return "".join(e.text for e in self.events if e.type == "output" and e.stream == stream)
+
+    def types(self):
+        return [e.type for e in self.events]
 
 
 def write(tmp_path, body, name="prog.py"):
@@ -37,30 +48,48 @@ def write(tmp_path, body, name="prog.py"):
     return str(p)
 
 
-def test_conditional_breakpoint_honours_condition(tmp_path):
+def child_pid(dbg):
+    return dbg._session.proc.pid
+
+
+def test_breakpoint_hit_and_output(tmp_path):
     path = write(tmp_path, """\
-        for i in range(5):
-            x = i
-        y = 1
+        print("hello")
+        a = 1
+        b = 2
+        print("done")
     """)
     mgr = BreakpointManager()
-    mgr.add(path, 2, condition="i == 3")
+    mgr.add(path, 3)
     dbg = IdleNextDebugger(mgr)
-    seen = []
-
-    def respond(ev):
-        seen.append(dbg._current_frame.f_locals.get("i") if dbg._current_frame else None)
-        dbg.continue_execution()
-
-    rec = Recorder(dbg, on_line=respond)
+    rec = Recorder(dbg)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
-    # bdb always pauses on the first line; then only the i == 3 hit at line 2.
-    assert rec.lines() == [1, 2]
-    assert seen[-1] == 3
+    assert rec.finished.wait(15)
+    assert rec.lines() == [1, 3]  # bdb pauses on the first line, then the bp
+    bp_ev = [e for e in rec.events if e.type == "line"][1]
+    assert bp_ev.breakpoint and mgr.get(path, 3).hit_count == 1
+    assert dbg._session.proc.poll() == 0
+    assert rec.output() == "hello\ndone\n"
+    assert rec.types()[-1] == "finished"
 
 
-def test_condition_can_use_module_globals_inside_function(tmp_path):
+def test_step_and_step_over(tmp_path):
+    path = write(tmp_path, """\
+        def f():
+            return 1
+        x = f()
+        y = 2
+    """)
+    dbg = IdleNextDebugger()
+    steps = iter(["step_over", "step", "continue_execution"])
+    rec = Recorder(dbg, on_line=lambda ev: getattr(dbg, next(steps))())
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    # first line is `def`, next() -> line 3, step() enters f -> line 2
+    assert rec.lines()[:3] == [1, 3, 2]
+
+
+def test_conditional_breakpoint_and_globals_in_condition(tmp_path):
     path = write(tmp_path, """\
         LIMIT = 2
         def f(n):
@@ -71,21 +100,15 @@ def test_condition_can_use_module_globals_inside_function(tmp_path):
     mgr = BreakpointManager()
     mgr.add(path, 3, condition="n == LIMIT")
     dbg = IdleNextDebugger(mgr)
-    rec = Recorder(dbg, on_line=lambda ev: dbg.continue_execution())
+    rec = Recorder(dbg)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
+    assert rec.finished.wait(15)
     assert rec.lines() == [1, 3]
 
 
 def test_breakpoint_added_while_paused_is_hit(tmp_path):
-    path = write(tmp_path, """\
-        a = 1
-        b = 2
-        c = 3
-        d = 4
-    """)
+    path = write(tmp_path, "a = 1\nb = 2\nc = 3\nd = 4\n")
     mgr = BreakpointManager()
-    mgr.add(path, 1)
     dbg = IdleNextDebugger(mgr)
 
     def respond(ev):
@@ -95,50 +118,93 @@ def test_breakpoint_added_while_paused_is_hit(tmp_path):
 
     rec = Recorder(dbg, on_line=respond)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
+    assert rec.finished.wait(15)
     assert rec.lines() == [1, 4]
 
 
-def test_stale_stop_command_does_not_kill_next_session(tmp_path):
-    path = write(tmp_path, "x = 1\ny = 2\n")
-    dbg = IdleNextDebugger()
-    dbg.stop()  # idle stop must not poison the next run
-    rec = Recorder(dbg)
+def test_evaluate_execute_and_locals(tmp_path):
+    path = write(tmp_path, "x = 40\ny = x + 2\n")
+    mgr = BreakpointManager()
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
-    assert [e.type for e in rec.events if e.type in ("stopped", "finished")] == ["finished"]
-
-
-def test_stop_kills_runaway_code(tmp_path):
-    path = write(tmp_path, """\
-        import time
-        n = 0
-        while True:
-            n += 1
-    """)
-    dbg = IdleNextDebugger()
-    rec = Recorder(dbg)
-    dbg.start_file(path)
-    time.sleep(0.3)
-    assert dbg.is_running
+    assert rec.paused.wait(15)
+    dbg.step_over()
+    time.sleep(0.5)
+    assert dbg.evaluate("x + 2") == "42"
+    dbg.execute("x = 1")
+    assert dbg.evaluate("x") == "1"
+    assert dbg.get_locals()["x"] == "40"  # snapshot taken at the pause
+    try:
+        dbg.evaluate("nope")
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as e:
+        assert "NameError" in str(e)
     dbg.stop()
     assert rec.finished.wait(5)
-    assert not dbg._thread.is_alive()
+
+
+def test_evaluate_when_not_paused_raises():
+    dbg = IdleNextDebugger()
+    try:
+        dbg.evaluate("1")
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError:
+        pass
+
+
+def test_stop_kills_infinite_loop_and_reaps_child(tmp_path):
+    path = write(tmp_path, "while True:\n    pass\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    time.sleep(0.7)
+    assert dbg.is_running
+    session = dbg._session
+    dbg.stop()
+    assert rec.finished.wait(10)
+    assert session.proc.poll() is not None  # reaped, no zombie
     assert not dbg.is_running
+    assert rec.types()[-2:] == ["stopped", "finished"]
+    assert session.cmd_w.closed and session.evt_r.closed and session.proc.stdout.closed
+    try:
+        os.kill(session.proc.pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive
 
 
 def test_stop_while_paused(tmp_path):
     path = write(tmp_path, "a = 1\nb = 2\n")
-    mgr = BreakpointManager()
-    mgr.add(path, 1)
-    dbg = IdleNextDebugger(mgr)
-    paused = threading.Event()
-    rec = Recorder(dbg, on_line=lambda ev: paused.set())
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg, on_line=None)
     dbg.start_file(path)
-    assert paused.wait(10)
+    assert rec.paused.wait(15)
     dbg.stop()
-    assert rec.finished.wait(5)
-    assert "stopped" in [e.type for e in rec.events]
+    assert rec.finished.wait(10)
+    assert "stopped" in rec.types()
+
+
+def test_os_exit_in_debuggee_does_not_affect_ide(tmp_path):
+    path = write(tmp_path, "import os\nprint('bye', flush=True)\nos._exit(3)\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    assert rec.output() == "bye\n"
+    assert dbg._session.proc.returncode == 3
+    assert rec.types()[-1] == "finished" and "stopped" not in rec.types()
+    assert not dbg.is_running
+
+
+def test_segfault_in_debuggee_is_contained(tmp_path):
+    path = write(tmp_path, "import ctypes\nctypes.string_at(0)\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    assert dbg._session.proc.returncode != 0
 
 
 def test_sys_exit_is_normal_finish(tmp_path):
@@ -146,41 +212,130 @@ def test_sys_exit_is_normal_finish(tmp_path):
     dbg = IdleNextDebugger()
     rec = Recorder(dbg)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
+    assert rec.finished.wait(15)
     assert not [e for e in rec.events if e.type == "exception"]
 
 
-def test_uncaught_exception_reported_and_finishes(tmp_path):
+def test_uncaught_exception_reported_with_traceback_on_stderr(tmp_path):
     path = write(tmp_path, "raise ValueError('boom')\n")
     dbg = IdleNextDebugger()
     rec = Recorder(dbg)
     dbg.start_file(path)
-    assert rec.finished.wait(10)
+    assert rec.finished.wait(15)
     assert any(e.type == "exception" and "boom" in e.exception for e in rec.events)
+    assert "ValueError: boom" in rec.output("stderr")
 
 
-def test_callback_exception_does_not_kill_debuggee(tmp_path):
+def test_non_utf8_source_with_coding_cookie_and_bad_bytes(tmp_path):
+    p = tmp_path / "latin.py"
+    p.write_bytes(b"# -*- coding: latin-1 -*-\nprint('caf\xe9')\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(str(p))
+    assert rec.finished.wait(15)
+    assert rec.output() == "café\n"
+
+    q = tmp_path / "bad.py"
+    q.write_bytes(b"x = '\xff'\n")
+    rec2 = Recorder(IdleNextDebugger())
+    rec2.dbg.start_file(str(q))
+    assert rec2.finished.wait(15)
+    assert any(e.type == "exception" for e in rec2.events)
+
+
+def test_missing_file_reports_and_finishes(tmp_path):
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(str(tmp_path / "nope.py"))
+    assert rec.finished.wait(15)
+    assert any(e.type == "exception" for e in rec.events)
+
+
+def test_restart_does_not_inherit_old_session(tmp_path):
+    path = write(tmp_path, "while True:\n    pass\n")
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    time.sleep(0.5)
+    first = dbg._session
+    quick = write(tmp_path, "print('second')\n", name="quick.py")
+    dbg.start_file(quick)
+    assert first.proc.poll() is not None
+    deadline = time.time() + 15
+    while time.time() < deadline and rec.types().count("finished") < 2:
+        time.sleep(0.05)
+    assert "second\n" in rec.output()
+
+
+def test_callback_exception_does_not_break_session(tmp_path):
     path = write(tmp_path, "x = 1\n")
     dbg = IdleNextDebugger()
     done = threading.Event()
 
     def bad(ev):
+        if ev.type == "line":
+            threading.Thread(target=dbg.continue_execution, daemon=True).start()
         if ev.type == "finished":
             done.set()
         raise RuntimeError("ui bug")
 
     dbg.set_event_callback(bad)
     dbg.start_file(path)
-    time.sleep(0.2)
-    dbg.continue_execution()
-    assert done.wait(10)
+    assert done.wait(15)
 
 
-def test_user_file_named_like_debugger_not_filtered(tmp_path):
-    d = tmp_path / "idlenext_debugger"
-    d.mkdir()
-    path = write(d, "x = 1\n", name="threading.py.py")
+def test_resume_commands_ignored_when_not_paused(tmp_path):
+    path = write(tmp_path, "import time\ntime.sleep(0.5)\nx = 1\n")
     dbg = IdleNextDebugger()
-    assert not dbg._is_debugger_frame(path)
-    assert dbg._is_debugger_frame(os.path.abspath(
-        __import__("idlenext.services.debugger.debugger", fromlist=["x"]).__file__))
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    time.sleep(0.2)
+    for _ in range(3):
+        dbg.step()  # running: must not queue up steps
+    assert rec.finished.wait(15)
+    assert rec.lines() == [1]
+
+
+def test_large_output_and_huge_variable_do_not_hang(tmp_path):
+    path = write(tmp_path, """\
+        big = list(range(3_000_000))
+        print("x" * 2_000_000)
+        y = 1
+    """)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(30)
+    assert len(rec.output()) == 2_000_001
+    ev = [e for e in rec.events if e.type == "line"][-1]
+    assert len(ev.stack[-1].locals["big"][0]) < 400
+
+
+def test_no_orphan_when_parent_dies(tmp_path):
+    path = write(tmp_path, "while True:\n    pass\n")
+    code = (
+        "import sys,time\n"
+        "from idlenext.services.debugger.debugger import IdleNextDebugger\n"
+        "d=IdleNextDebugger(); d.set_event_callback(lambda e: None)\n"
+        f"d.start_file({path!r}); time.sleep(0.5); print(d._session.proc.pid, flush=True)\n"
+        "import os; os._exit(0)\n"
+    )
+    out = subprocess.run([__import__("sys").executable, "-c", code],
+                         capture_output=True, text=True, timeout=30,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    pid = int(out.stdout.split()[-1])
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+            with open(f"/proc/{pid}/stat") as f:
+                if f.read().split()[2] == "Z":
+                    break
+        except (ProcessLookupError, FileNotFoundError):
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        raise AssertionError("orphaned debuggee survived parent death")

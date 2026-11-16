@@ -1,417 +1,401 @@
-"""Debugger implementation using bdb.Bdb."""
+"""Out-of-process debugger.
 
-import bdb
-import ctypes
+The debuggee runs under bdb in a child Python process (``_child.py``), so
+os._exit(), crashes, blocking C calls or runaway loops cannot take the IDE
+down. Control and events travel as JSON lines over two dedicated pipes; the
+debuggee's own stdout/stderr come back as 'output' events.
+
+Event callbacks are invoked from background reader threads (never the Tk main
+thread); consumers must marshal to the UI thread themselves. Calls to the
+callback are serialized.
+"""
+
+import atexit
+import codecs
+import itertools
+import json
 import logging
-import sys
 import os
-import threading
 import queue
-from typing import Optional, Callable, Dict, List, Any
+import subprocess
+import sys
+import threading
 from dataclasses import dataclass
-
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-_THIS_FILE = os.path.abspath(__file__)
-_SKIPPED_FILES = {
-    _THIS_FILE,
-    os.path.abspath(bdb.__file__),
-    os.path.abspath(threading.__file__),
-}
+_CHILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_child.py")
+_live_procs = set()
+_live_lock = threading.Lock()
 
 
-class _DebuggerKill(BaseException):
-    """Raised asynchronously in the debuggee thread to abort runaway code.
-
-    Derives from BaseException so user code's ``except Exception`` cannot
-    swallow it (bdb.BdbQuit is an Exception subclass).
-    """
+@atexit.register
+def _kill_leftovers() -> None:
+    with _live_lock:
+        procs = list(_live_procs)
+    for p in procs:
+        try:
+            p.kill()
+            p.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 @dataclass
 class StackFrame:
-    """Represents a stack frame."""
+    """A stack frame snapshot. Variable values are (repr, type_name) tuples."""
     filename: str
     lineno: int
     function: str
-    locals: Dict[str, Any]
-    globals: Dict[str, Any]
+    locals: Dict[str, Tuple[str, str]]
+    globals: Dict[str, Tuple[str, str]]
 
 
 @dataclass
 class DebugEvent:
-    """Event sent from debugger to UI."""
-    type: str  # 'line', 'call', 'return', 'exception', 'stopped', 'finished'
+    """Event sent from debugger to UI.
+
+    type is one of:
+      'line'      paused at filename:lineno (stack populated, breakpoint=bool)
+      'exception' paused on an exception (stack populated), or, with an empty
+                  stack, an uncaught error that ended the run
+      'output'    debuggee output: ``stream`` ('stdout'|'stderr') and ``text``
+      'stopped'   the user stopped the session
+      'finished'  the debuggee process is gone (always the last event)
+    """
+    type: str
     filename: str = ""
     lineno: int = 0
     function: str = ""
     stack: List[StackFrame] = None
     exception: Optional[str] = None
     return_value: Any = None
+    stream: str = ""
+    text: str = ""
+    breakpoint: bool = False
 
     def __post_init__(self):
         if self.stack is None:
             self.stack = []
 
 
-class IdleNextDebugger(bdb.Bdb):
-    """Debugger for IdleNext based on bdb.Bdb.
+class _Session:
+    """State of one child process."""
 
-    This debugger runs the target code in a separate thread and
-    communicates with the UI through a queue.
-    """
+    def __init__(self, proc: subprocess.Popen, cmd_w, evt_r):
+        self.proc = proc
+        self.cmd_w = cmd_w
+        self.evt_r = evt_r
+        self.write_lock = threading.Lock()
+        self.paused = False
+        self.stop_requested = False
+        self.finished_sent = False
+        self.threads: List[threading.Thread] = []
+        self.pending: Dict[int, "queue.Queue"] = {}
+        self.last_stack: List[StackFrame] = []
+
+
+class IdleNextDebugger:
+    """Debugger for IdleNext (bdb in a child process)."""
 
     def __init__(self, breakpoint_manager=None):
-        """Initialize the debugger.
-
-        Args:
-            breakpoint_manager: Optional BreakpointManager instance
-        """
-        super().__init__()
-
         self.breakpoint_manager = breakpoint_manager
         self._event_queue = queue.Queue()
-        self._command_queue = queue.Queue()
-        self._running = False
-        self._thread: Optional[threading.Thread] = None
-        self._current_frame = None
-        self._stop_requested = False
-
-        # Event callbacks
         self._on_event: Optional[Callable[[DebugEvent], None]] = None
+        self._emit_lock = threading.Lock()
+        self._session: Optional[_Session] = None
+        self._running = False
+        self._ids = itertools.count(1)
+
+    # -- events -----------------------------------------------------------
 
     def set_event_callback(self, callback: Callable[[DebugEvent], None]) -> None:
-        """Set callback for debug events."""
+        """Set callback for debug events (called from reader threads)."""
         self._on_event = callback
 
-    def _send_event(self, event: DebugEvent) -> None:
-        """Send an event to the UI."""
-        if not self._on_event:
-            # Only buffer when nobody consumes via callback; otherwise the
-            # queue (and the locals it references) would grow without bound.
-            self._event_queue.put(event)
-            return
-        try:
-            # NOTE: runs on the debuggee thread; the callback must marshal
-            # to the Tk main thread itself.
-            self._on_event(event)
-        except Exception:
-            logger.exception("debug event callback failed")
-
     def get_event(self, timeout: Optional[float] = None) -> Optional[DebugEvent]:
-        """Get next event from queue."""
+        """Get next buffered event (only buffered when no callback is set)."""
         try:
             return self._event_queue.get(timeout=timeout)
         except queue.Empty:
             return None
 
-    def _get_stack_frames(self, frame) -> List[StackFrame]:
-        """Get stack frames from current position."""
-        frames = []
-        while frame:
-            # Filter out debugger frames
-            filename = frame.f_code.co_filename
-            if not self._is_debugger_frame(filename):
-                frames.append(StackFrame(
-                    filename=filename,
-                    lineno=frame.f_lineno,
-                    function=frame.f_code.co_name,
-                    locals=dict(frame.f_locals),
-                    globals={k: v for k, v in frame.f_globals.items()
-                            if not k.startswith('__')},
-                ))
-            frame = frame.f_back
-
-        return list(reversed(frames))
-
-    def _is_debugger_frame(self, filename: str) -> bool:
-        """Check if a frame belongs to the debugger itself."""
-        if filename.startswith('<'):
-            return False
-        return os.path.abspath(filename) in _SKIPPED_FILES
-
-    # Override bdb methods
-
-    def user_line(self, frame):
-        """Called when stopping at a line."""
-        if self._stop_requested:
-            raise bdb.BdbQuit()
-
-        filename = frame.f_code.co_filename
-        lineno = frame.f_lineno
-
-        should_stop = self.stop_here(frame)
-        if not should_stop:
-            if self.breakpoint_manager:
-                # The manager owns conditions / ignore counts; bdb only knows
-                # which lines to trap. Frame filenames may differ from the
-                # manager's keys only by canonicalization.
-                key = filename
-                if not self.breakpoint_manager.has(key, lineno):
-                    key = self.canonic(filename)
-                should_stop = self.breakpoint_manager.should_break(
-                    key, lineno, frame.f_locals, frame.f_globals)
-            else:
-                should_stop = self.break_here(frame)
-
-        if should_stop:
-            self._current_frame = frame
-            self._send_event(DebugEvent(
-                type='line',
-                filename=filename,
-                lineno=lineno,
-                function=frame.f_code.co_name,
-                stack=self._get_stack_frames(frame),
-            ))
+    def _emit(self, event: DebugEvent) -> None:
+        with self._emit_lock:
+            if not self._on_event:
+                self._event_queue.put(event)
+                return
             try:
-                self._wait_for_command(frame)
-            finally:
-                self._current_frame = None
+                self._on_event(event)
+            except Exception:
+                logger.exception("debug event callback failed")
 
-    def user_call(self, frame, argument_list):
-        """Called when entering a function."""
-        if self._stop_requested:
-            raise bdb.BdbQuit()
+    # -- breakpoints ------------------------------------------------------
 
-        # Only stop if stepping into
-        if self.stop_here(frame):
-            self._current_frame = frame
-            self._send_event(DebugEvent(
-                type='call',
-                filename=frame.f_code.co_filename,
-                lineno=frame.f_lineno,
-                function=frame.f_code.co_name,
-                stack=self._get_stack_frames(frame),
-            ))
+    def _breakpoint_snapshot(self) -> Dict[str, list]:
+        snap: Dict[str, list] = {}
+        if self.breakpoint_manager:
+            for path, bps in self.breakpoint_manager.get_all().items():
+                items = [{"line": bp.line, "condition": bp.condition,
+                          "ignore": bp.ignore_count}
+                         for bp in bps.values() if bp.enabled]
+                if items:
+                    snap[path] = items
+        return snap
 
-    def user_return(self, frame, return_value):
-        """Called when returning from a function."""
-        if self._stop_requested:
-            raise bdb.BdbQuit()
+    # -- process plumbing -------------------------------------------------
 
-        if self.stop_here(frame):
-            self._send_event(DebugEvent(
-                type='return',
-                filename=frame.f_code.co_filename,
-                lineno=frame.f_lineno,
-                function=frame.f_code.co_name,
-                return_value=repr(return_value),
-                stack=self._get_stack_frames(frame),
-            ))
+    def _write(self, s: _Session, msg: dict) -> bool:
+        data = (json.dumps(msg) + "\n").encode("utf-8")
+        with s.write_lock:
+            try:
+                s.cmd_w.write(data)
+                s.cmd_w.flush()
+                return True
+            except (OSError, ValueError):  # child gone / pipe closed
+                return False
 
-    def user_exception(self, frame, exc_info):
-        """Called when an exception occurs."""
-        exc_type, exc_value, exc_tb = exc_info
-        self._send_event(DebugEvent(
-            type='exception',
-            filename=frame.f_code.co_filename,
-            lineno=frame.f_lineno,
-            function=frame.f_code.co_name,
-            exception=f"{exc_type.__name__}: {exc_value}",
-            stack=self._get_stack_frames(frame),
-        ))
-        self._wait_for_command(frame)
+    def _read_output(self, s: _Session, pipe, stream: str) -> None:
+        dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        try:
+            while True:
+                chunk = os.read(pipe.fileno(), 65536)
+                if not chunk:
+                    break
+                text = dec.decode(chunk)
+                if text:
+                    self._emit(DebugEvent(type="output", stream=stream, text=text))
+            tail = dec.decode(b"", final=True)
+            if tail:
+                self._emit(DebugEvent(type="output", stream=stream, text=tail))
+        except (OSError, ValueError):
+            pass
+        finally:
+            pipe.close()
 
-    def _sync_breakpoints(self) -> None:
-        """Mirror the BreakpointManager's enabled breakpoints into bdb."""
-        self.clear_all_breaks()
-        if not self.breakpoint_manager:
+    @staticmethod
+    def _frames(raw: list) -> List[StackFrame]:
+        return [StackFrame(
+            filename=f["filename"], lineno=f["lineno"], function=f["function"],
+            locals={k: tuple(v) for k, v in f["locals"].items()},
+            globals={k: tuple(v) for k, v in f["globals"].items()},
+        ) for f in raw]
+
+    def _read_events(self, s: _Session) -> None:
+        try:
+            for raw in s.evt_r:
+                try:
+                    msg = json.loads(raw)
+                    self._dispatch(s, msg)
+                except (ValueError, KeyError, TypeError):
+                    logger.warning("bad debugger message: %.200r", raw, exc_info=True)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._finish(s)
+
+    def _dispatch(self, s: _Session, msg: dict) -> None:
+        kind = msg["type"]
+        if kind == "result":
+            q = s.pending.get(msg["id"])
+            if q:
+                q.put((msg["ok"], msg["value"]))
             return
-        for filepath, bps in self.breakpoint_manager.get_all().items():
-            for line, bp in list(bps.items()):
-                if bp.enabled:
-                    err = self.set_break(filepath, line)
-                    if err:
-                        logger.debug("breakpoint not set: %s", err)
+        if kind == "finished":
+            return  # synthesized in _finish once the process is reaped
+        stack = self._frames(msg.get("stack", []))
+        if stack:
+            s.last_stack = stack
+            s.paused = True
+        ev = DebugEvent(
+            type=kind, filename=msg.get("filename", ""), lineno=msg.get("lineno", 0),
+            function=msg.get("function", ""), stack=stack,
+            exception=msg.get("exception"), breakpoint=bool(msg.get("breakpoint")),
+        )
+        if kind == "line" and ev.breakpoint and self.breakpoint_manager:
+            self.breakpoint_manager.increment_hit_count(ev.filename, ev.lineno)
+        self._emit(ev)
 
-    def _wait_for_command(self, frame):
-        """Wait for a command from the UI."""
-        while True:
+    def _finish(self, s: _Session) -> None:
+        """Reap the child, drain its output, then emit 'stopped'/'finished'."""
+        self._terminate(s.proc)
+        for t in s.threads:
+            if t is not threading.current_thread():
+                t.join(timeout=2.0)
+        try:
+            s.evt_r.close()
+        except OSError:
+            pass
+        with s.write_lock:
             try:
-                cmd = self._command_queue.get(timeout=0.1)
+                s.cmd_w.close()
+            except OSError:
+                pass
+        with _live_lock:
+            _live_procs.discard(s.proc)
+        for q in list(s.pending.values()):
+            q.put((False, "debugger process ended"))
+        if s.finished_sent:
+            return
+        s.finished_sent = True
+        s.paused = False
+        if self._session is s:
+            self._running = False
+        if s.stop_requested:
+            self._emit(DebugEvent(type="stopped"))
+        self._emit(DebugEvent(type="finished"))
 
-                if cmd in ('continue', 'step', 'next', 'return'):
-                    # Pick up breakpoints toggled while paused; must happen
-                    # before set_continue decides whether to drop tracing.
-                    self._sync_breakpoints()
-
-                if cmd == 'continue':
-                    self.set_continue()
-                    return
-                elif cmd == 'step':
-                    self.set_step()
-                    return
-                elif cmd == 'next':
-                    self.set_next(frame)
-                    return
-                elif cmd == 'return':
-                    self.set_return(frame)
-                    return
-                elif cmd == 'stop':
-                    self._stop_requested = True
-                    raise bdb.BdbQuit()
-
-            except queue.Empty:
-                if self._stop_requested:
-                    raise bdb.BdbQuit() from None
-
-    # Public API
-
-    def start(self, code: str, filename: str = "<string>",
-              globals_dict: Optional[dict] = None) -> None:
-        """Start debugging code.
-
-        Args:
-            code: Python code to debug
-            filename: Filename for error messages
-            globals_dict: Optional globals dictionary
-        """
-        if self._thread and self._thread.is_alive():
-            self.stop()
-        self._stop_requested = False
-        # Drop commands queued for a previous session (e.g. a 'stop' sent
-        # while idle) so they cannot abort or steer this one.
-        while True:
+    @staticmethod
+    def _terminate(proc: subprocess.Popen, grace: float = 0.5) -> None:
+        """Make sure the process is dead and reaped (terminate, then kill)."""
+        if proc.poll() is None and grace:
+            # Normal exit takes a moment after 'finished'; give it that, then force.
             try:
-                self._command_queue.get_nowait()
-            except queue.Empty:
-                break
-        self.reset()
-        self._running = True
-
-        if globals_dict is None:
-            globals_dict = {
-                '__name__': '__main__',
-                '__file__': filename,
-                '__builtins__': __builtins__,
-            }
-
-        def run_thread():
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.poll() is None:
+            proc.terminate()
             try:
-                self._sync_breakpoints()
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
-                # Compile and run
-                compiled = compile(code, filename, 'exec')
-                self.run(compiled, globals_dict)
-                if self._stop_requested:
-                    # bdb.run() swallows BdbQuit, so report the stop here.
-                    self._send_event(DebugEvent(type='stopped'))
-
-            except (bdb.BdbQuit, _DebuggerKill):
-                self._send_event(DebugEvent(type='stopped'))
-            except SystemExit:
-                pass  # script called sys.exit(): a normal finish
-            except Exception as e:
-                self._send_event(DebugEvent(
-                    type='exception',
-                    exception=f"{type(e).__name__}: {e}",
-                ))
-            finally:
-                self._running = False
-                self._current_frame = None
-                self._send_event(DebugEvent(type='finished'))
-
-        self._thread = threading.Thread(target=run_thread, daemon=True)
-        self._thread.start()
+    # -- public API -------------------------------------------------------
 
     def start_file(self, filepath: str) -> None:
-        """Start debugging a file.
+        """Start debugging a file (decoded by the child per PEP 263)."""
+        self._launch({"path": os.path.abspath(filepath), "code": None})
 
-        Args:
-            filepath: Path to Python file
-        """
-        with open(filepath, 'r', encoding='utf-8') as f:
-            code = f.read()
+    def start(self, code: str, filename: str = "<string>") -> None:
+        """Start debugging a source string."""
+        self._launch({"path": None, "code": code, "filename": filename})
 
-        # Set up proper globals for file execution
-        globals_dict = {
-            '__name__': '__main__',
-            '__file__': os.path.abspath(filepath),
-            '__builtins__': __builtins__,
-        }
-
-        # Add file directory to sys.path
-        file_dir = os.path.dirname(os.path.abspath(filepath))
-        if file_dir not in sys.path:
-            sys.path.insert(0, file_dir)
-
-        self.start(code, os.path.abspath(filepath), globals_dict)
+    def _launch(self, init: dict) -> None:
+        if self._session is not None:
+            self.stop()
+        cmd_r, cmd_w = os.pipe()
+        evt_r, evt_w = os.pipe()
+        cwd = os.path.dirname(init["path"]) if init.get("path") else None
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
+                   PYTHONUTF8="1")
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-u", _CHILD, str(cmd_r), str(evt_w)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, pass_fds=(cmd_r, evt_w),
+                cwd=cwd, env=env,
+            )
+        except BaseException:
+            for fd in (cmd_r, cmd_w, evt_r, evt_w):
+                os.close(fd)
+            raise
+        os.close(cmd_r)
+        os.close(evt_w)
+        s = _Session(proc, os.fdopen(cmd_w, "wb"), os.fdopen(evt_r, "r", encoding="utf-8"))
+        with _live_lock:
+            _live_procs.add(proc)
+        self._session = s
+        self._running = True
+        s.threads = [
+            threading.Thread(target=self._read_output, args=(s, proc.stdout, "stdout"), daemon=True),
+            threading.Thread(target=self._read_output, args=(s, proc.stderr, "stderr"), daemon=True),
+        ]
+        for t in s.threads:
+            t.start()
+        init = dict(init, cmd="init", breakpoints=self._breakpoint_snapshot())
+        self._write(s, init)
+        t = threading.Thread(target=self._read_events, args=(s,), daemon=True)
+        s.threads.append(t)
+        t.start()
 
     def stop(self) -> None:
-        """Stop debugging."""
-        self._stop_requested = True
-        self._command_queue.put('stop')
+        """Kill the debuggee (terminate, then kill) and wait for cleanup."""
+        s = self._session
+        if s is None:
+            return
+        s.stop_requested = True
+        s.paused = False
+        self._terminate(s.proc, grace=0)
+        reader = s.threads[-1] if s.threads else None
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=3.0)
+        if s.proc.poll() is not None:
+            self._session = None
+            self._running = False
 
-        thread = self._thread
-        if thread and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=0.5)
-            if thread.is_alive():
-                # Runaway code (no breakpoint, so no trace callbacks): abort it
-                # by injecting an exception into the debuggee thread.
-                ctypes.pythonapi.PyThreadState_SetAsyncExc(
-                    ctypes.c_ulong(thread.ident), ctypes.py_object(_DebuggerKill))
-                thread.join(timeout=0.5)
-
-        self._running = thread is not None and thread.is_alive()
+    def _resume(self, cmd: str) -> None:
+        s = self._session
+        if s is None or not s.paused:
+            return  # nothing is waiting for a command
+        s.paused = False
+        self._write(s, {"cmd": "breakpoints", "breakpoints": self._breakpoint_snapshot()})
+        self._write(s, {"cmd": cmd})
 
     def step(self) -> None:
         """Step to next line (into functions)."""
-        self._command_queue.put('step')
+        self._resume("step")
 
     def step_over(self) -> None:
         """Step to next line (over functions)."""
-        self._command_queue.put('next')
+        self._resume("next")
 
     def step_out(self) -> None:
         """Step out of current function."""
-        self._command_queue.put('return')
+        self._resume("return")
 
     def continue_execution(self) -> None:
         """Continue execution until next breakpoint."""
-        self._command_queue.put('continue')
+        self._resume("continue")
 
     @property
     def is_running(self) -> bool:
-        """Check if debugger is running."""
+        """Check if a debug session is active."""
         return self._running
 
-    def get_locals(self) -> Dict[str, Any]:
-        """Get local variables from current frame."""
-        if self._current_frame:
-            return dict(self._current_frame.f_locals)
+    def get_locals(self) -> Dict[str, str]:
+        """Locals (name -> repr) of the innermost frame at the last pause."""
+        s = self._session
+        if s and s.paused and s.last_stack:
+            return {k: v[0] for k, v in s.last_stack[-1].locals.items()}
         return {}
 
-    def get_globals(self) -> Dict[str, Any]:
-        """Get global variables from current frame."""
-        if self._current_frame:
-            return {k: v for k, v in self._current_frame.f_globals.items()
-                   if not k.startswith('__')}
+    def get_globals(self) -> Dict[str, str]:
+        """Globals (name -> repr) of the innermost frame at the last pause."""
+        s = self._session
+        if s and s.paused and s.last_stack:
+            return {k: v[0] for k, v in s.last_stack[-1].globals.items()}
         return {}
 
-    def evaluate(self, expression: str) -> Any:
-        """Evaluate an expression in the current frame context.
-
-        Args:
-            expression: Python expression to evaluate
-
-        Returns:
-            Result of evaluation
-        """
-        if not self._current_frame:
+    def _request(self, cmd: str, expr: str, timeout: float = 5.0) -> str:
+        s = self._session
+        if s is None or not s.paused:
             raise RuntimeError("No active frame")
+        rid = next(self._ids)
+        q: "queue.Queue" = queue.Queue()
+        s.pending[rid] = q
+        try:
+            if not self._write(s, {"cmd": cmd, "id": rid, "expr": expr}):
+                raise RuntimeError("debugger process ended")
+            try:
+                ok, value = q.get(timeout=timeout)
+            except queue.Empty:
+                raise TimeoutError("evaluation timed out") from None
+        finally:
+            s.pending.pop(rid, None)
+        if not ok:
+            raise RuntimeError(value)
+        return value
 
-        return eval(expression, self._current_frame.f_globals,
-                   self._current_frame.f_locals)
+    def evaluate(self, expression: str) -> str:
+        """Evaluate an expression in the paused frame; returns its repr.
+
+        Raises RuntimeError if not paused or the expression fails.
+        """
+        return self._request("eval", expression)
 
     def execute(self, statement: str) -> None:
-        """Execute a statement in the current frame context.
-
-        Args:
-            statement: Python statement to execute
-        """
-        if not self._current_frame:
-            raise RuntimeError("No active frame")
-
-        exec(statement, self._current_frame.f_globals,
-             self._current_frame.f_locals)
+        """Execute a statement in the paused frame."""
+        self._request("exec", statement)
