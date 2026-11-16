@@ -22,9 +22,12 @@ usable alternative to IDLE.
 
 ## Installation
 
+From a local checkout of this repository:
+
 ```bash
-git clone <repository-url> idlenext
 cd idlenext
+make install                   # creates .venv and installs the package
+# or, into your own environment:
 pip install -e .               # or: pip install -e ".[completion]" for Jedi
 ```
 
