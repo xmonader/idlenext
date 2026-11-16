@@ -1,5 +1,6 @@
 """Code editor widget with line numbers and syntax highlighting."""
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 from contextlib import contextmanager
@@ -385,47 +386,72 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Configure>", lambda e: self.line_numbers.redraw())
 
     def _install_lines_proxy(self) -> None:
-        """Intercept Tk text commands to report line-count changes.
+        """Intercept Tk text insert/delete to report line-count changes.
 
-        The widget command is renamed and replaced by a proxy so every
+        The widget command is renamed and replaced by a Tcl proxy so every
         insert/delete (typing, paste, programmatic) is seen with its exact
         position, which <<Modified>> cannot provide. Tk's undo/redo re-enter
         the widget command with insert/delete, so they are covered too.
-        """
-        name = str(self.text)
-        self._text_orig = name + "_orig"
-        self.text.tk.call("rename", name, self._text_orig)
-        self.text.tk.createcommand(name, self._text_proxy)
 
-    def _text_proxy(self, *args):
+        The proxy is Tcl (not a Python command) so that every other widget
+        command, and any error it raises, reaches Tk natively: a Python
+        command that raises would abort the mainloop instead.
+        """
+        tk_ = self.text.tk
+        name = str(self.text)
+        orig = name + "_orig"
+        self._text_orig = orig
+        pre = tk_.createcommand(f"{name}_pre", self._lines_pre)
+        post = tk_.createcommand(f"{name}_post", self._lines_post)
+        tk_.call("rename", name, orig)
+        tk_.eval(
+            "proc %(n)s {args} {\n"
+            "  set cmd [lindex $args 0]\n"
+            "  if {$cmd ne \"insert\" && $cmd ne \"delete\"} {\n"
+            "    return [uplevel 1 [linsert $args 0 %(o)s]]\n"
+            "  }\n"
+            "  set change [%(n)s_pre {*}$args]\n"
+            "  set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
+            "  if {$rc == 0 && $change ne \"\"} {%(n)s_post {*}$change}\n"
+            "  return -options $opts $result\n"
+            "}" % {"n": name, "o": orig})
+        del pre, post
+
+    def _lines_pre(self, *args) -> str:
+        """Compute (start_line delta) for an insert/delete about to happen."""
+        if not self._on_lines_changed or self._suppress_lines_hook:
+            return ""
         call = self.text.tk.call
         orig = self._text_orig
-        change = None  # (start_line, delta)
-        if self._on_lines_changed and not self._suppress_lines_hook and args:
-            try:
-                if args[0] == "insert" and len(args) >= 3:
-                    newlines = sum(str(t).count("\n") for t in args[2::2])
-                    if newlines:
-                        line, col = str(call(orig, "index", args[1])).split(".")
-                        change = (int(line) if col == "0" else int(line) + 1, newlines)
-                elif args[0] == "delete" and len(args) >= 2:
-                    first = str(call(orig, "index", args[1]))
-                    last = str(call(orig, "index", args[2])) if len(args) > 2 \
-                        else str(call(orig, "index", first + "+1c"))
-                    removed = str(call(orig, "get", first, last)).count("\n")
-                    if removed:
-                        l1, c1 = first.split(".")
-                        c2 = last.split(".")[1]
-                        # Whole lines removed -> they (and their breakpoints)
-                        # go; otherwise line l1 survives, joined to l2's tail.
-                        whole = c1 == "0" and c2 == "0"
-                        change = (int(l1) if whole else int(l1) + 1, -removed)
-            except (tk.TclError, ValueError):
-                change = None
-        result = call((orig,) + args)
-        if change:
-            self._on_lines_changed(*change)
-        return result
+        try:
+            if args[0] == "insert" and len(args) >= 3:
+                newlines = sum(str(t).count("\n") for t in args[2::2])
+                if newlines:
+                    line, col = str(call(orig, "index", args[1])).split(".")
+                    return f"{int(line) if col == '0' else int(line) + 1} {newlines}"
+            elif args[0] == "delete" and len(args) >= 2:
+                first = str(call(orig, "index", args[1]))
+                last = str(call(orig, "index", args[2])) if len(args) > 2 \
+                    else str(call(orig, "index", first + "+1c"))
+                removed = str(call(orig, "get", first, last)).count("\n")
+                if removed:
+                    l1, c1 = first.split(".")
+                    c2 = last.split(".")[1]
+                    # Whole lines removed -> they (and their breakpoints) go;
+                    # otherwise line l1 survives, joined to l2's tail.
+                    whole = c1 == "0" and c2 == "0"
+                    return f"{int(l1) if whole else int(l1) + 1} {-removed}"
+        except (tk.TclError, ValueError):
+            pass
+        return ""
+
+    def _lines_post(self, start: str, delta: str) -> None:
+        if not self._on_lines_changed:
+            return
+        try:
+            self._on_lines_changed(int(start), int(delta))
+        except Exception:
+            self.report_callback_exception(*sys.exc_info())
 
     def set_lines_changed_callback(self, callback: Callable[[int, int], None]) -> None:
         """Set callback(start_line, delta) fired when edits add/remove lines.
