@@ -1118,6 +1118,32 @@ class CodeEditor(ttk.Frame):
             return self._replace_loop(old, new, all_occurrences,
                                       case_sensitive, regex)
 
+    def replace_next(self, old: str, new: str, case_sensitive: bool = False,
+                     regex: bool = False) -> int:
+        """Replace the selection if it is a match, else the next match after
+        the cursor (wrapping to the top). Returns 0 or 1."""
+        match = None
+        sel = self.text.tag_ranges("sel")
+        if sel:
+            first, last = str(sel[0]), str(sel[1])
+            found = self.find_match(old, case_sensitive, regex, first, last)
+            if found and self.text.compare(found[0], "==", first) \
+                    and self.text.compare(found[1], "==", last):
+                match = found
+        if match is None:
+            match = (self.find_match(old, case_sensitive, regex, "insert")
+                     or self.find_match(old, case_sensitive, regex, "1.0"))
+        if match is None:
+            return 0
+        pos, end = match
+        with self._undo_group():
+            self.text.delete(pos, end)
+            self.text.insert(pos, new)
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.mark_set("insert", f"{pos}+{len(new)}c")
+        self.text.see("insert")
+        return 1
+
     def _replace_loop(self, old: str, new: str, all_occurrences: bool,
                       case_sensitive: bool = False, regex: bool = False) -> int:
         count = 0

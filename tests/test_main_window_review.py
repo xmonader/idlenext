@@ -80,3 +80,27 @@ def test_dialog_passes_regex_flag(env):
     dlg._do_replace(); dlg._do_replace_all()
     assert got == [("x", "y", False, True)] * 2
     dlg.destroy()
+
+
+def test_replace_hits_match_at_cursor_and_selection(env):
+    _, win = env
+    ed = new_editor(win, "foo foo\n")
+    ed.text.mark_set("insert", "1.0")
+    assert win._do_replace("foo", "X", False) == 1
+    assert ed.get_text() == "X foo\n"
+    ed.text.tag_add("sel", "1.2", "1.5")  # selection is the match itself
+    ed.text.mark_set("insert", "1.5")
+    assert win._do_replace("foo", "Y", False) == 1
+    assert ed.get_text() == "X Y\n"
+    ed.text.tag_add("sel", "1.0", "1.1")  # selection "X" matches
+    assert win._do_replace("X", "Z", False) == 1
+    assert ed.get_text() == "Z Y\n"
+
+
+def test_replace_wraps_to_top(env):
+    _, win = env
+    ed = new_editor(win, "foo bar\nbaz\n")
+    ed.text.mark_set("insert", "2.0")
+    assert win._do_replace("foo", "Q", False) == 1
+    assert ed.get_text() == "Q bar\nbaz\n"
+    assert win._do_replace("nope", "Q", False) == 0

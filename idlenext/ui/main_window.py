@@ -770,8 +770,7 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        return editor.replace_text(old, new, all_occurrences=False,
-                                   case_sensitive=case_sensitive, regex=regex)
+        return editor.replace_next(old, new, case_sensitive, regex)
 
     def _do_replace_all(self, old: str, new: str, case_sensitive: bool,
                         regex: bool = False) -> int:
