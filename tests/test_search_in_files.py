@@ -165,3 +165,29 @@ def test_replace_all_refuses_stale_query_and_uses_snapshot(root, tmp_path, monke
     d._do_replace_all()
     assert f.read_text() == "ZZZ = 1\nbeta = 2\n"
     d.destroy()
+
+
+def test_results_group_by_file_highlight_match_and_open_on_enter(root, tmp_path):
+    from idlenext.ui.dialogs.search_in_files import SearchInFilesDialog
+    (tmp_path / "a.py").write_text("x = 1\n    needle = 2\n")
+    (tmp_path / "b.py").write_text("needle\n")
+    opened = []
+    d = SearchInFilesDialog(root, str(tmp_path),
+                            on_result_select=lambda *a: opened.append(a))
+    d.update()
+    d.search_var.set("needle")
+    d.search_entry.event_generate("<Return>")  # Enter = Search
+    _search_done(root, d)
+    txt = d.results.get("1.0", "end")
+    assert "a.py  (1)" in txt and "b.py  (1)" in txt
+    hits = d.results.tag_ranges("hit")
+    assert len(hits) == 4 and d.results.get(hits[0], hits[1]) == "needle"
+    assert d._selected_line is not None  # first result preselected
+    first = d._selected_line
+    d.results.focus_force()
+    d.update()
+    d.results.event_generate("<Down>")
+    assert d._selected_line > first  # Down moved to the next result
+    d.results.event_generate("<Return>")
+    assert len(opened) == 1 and opened[0][0].endswith(("a.py", "b.py"))
+    d.destroy()

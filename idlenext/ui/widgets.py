@@ -276,7 +276,7 @@ class Dialog(tk.Toplevel):
                     left=()) -> ttk.Frame:
         """Bottom button bar: ``primary`` Accent at far right, ``secondary`` to its left."""
         bar = ttk.Frame(self._chrome, style="Dialog.TFrame")
-        bar.pack(side="bottom", fill="x", pady=(design.SP_4, 0))
+        bar.pack(side="bottom", fill="x", pady=(design.SP_4, 0), before=self.body)
         self.button_bar = bar
         self.buttons = {}
         for text, cmd in left:

@@ -7,9 +7,12 @@ import shutil
 import tempfile
 import tkinter as tk
 from tkinter import ttk
-from typing import Optional, Callable, List
+from typing import Dict, Optional, Callable, List
 from dataclasses import dataclass
 import threading
+
+from idlenext.ui import design
+from idlenext.ui.widgets import Dialog, PlaceholderEntry, toggle_button
 
 
 @dataclass
@@ -127,7 +130,7 @@ def replace_in_file(filepath: str, regex, replacement: str, use_regex: bool) -> 
     return total
 
 
-class SearchInFilesDialog(tk.Toplevel):
+class SearchInFilesDialog(Dialog):
     """Dialog for searching across all files in a project."""
 
     def __init__(self, parent, project_path: Optional[str] = None,
@@ -145,17 +148,16 @@ class SearchInFilesDialog(tk.Toplevel):
             on_file_replaced: Callback(filepath) after a file was rewritten on
                 disk, so an open (clean) editor can reload it
         """
-        super().__init__(parent)
-
-        self.title("Search in Files")
-        self.geometry("800x500")
-        self.transient(parent)
+        super().__init__(parent, "Search in Files", resizable=True)
+        self.minsize(640, 420)
 
         self._project_path = project_path
         self._on_result_select = on_result_select
         self._is_file_dirty = is_file_dirty
         self._on_file_replaced = on_file_replaced
         self._results: List[SearchResult] = []
+        self._row_results: Dict[int, int] = {}  # text line -> index into _results
+        self._selected_line: Optional[int] = None
         self._search_thread: Optional[threading.Thread] = None
         self._cancel_event: Optional[threading.Event] = None
         # (key, regex, use_regex) of the search that produced self._results
@@ -163,104 +165,101 @@ class SearchInFilesDialog(tk.Toplevel):
 
         self._create_widgets()
         self._bind_events()
-
-        # Center on parent
-        self.update_idletasks()
-        x = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
-        y = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{x}+{y}")
-
-        self.search_entry.focus_set()
+        self.add_buttons(("Search", self._do_search),
+                         [("Replace all", self._do_replace_all)])
+        self.search_btn = self.buttons["Search"]
+        self.replace_btn = self.buttons["Replace all"]
+        self.geometry("820x540")
+        self.present(self.search_entry)
 
     def _create_widgets(self) -> None:
         """Create dialog widgets."""
-        main_frame = ttk.Frame(self, padding=10)
-        main_frame.pack(fill="both", expand=True)
+        body = self.body
+        pad = design.SP_2
+        body.columnconfigure(1, weight=1)
 
-        # Search input row
-        search_frame = ttk.Frame(main_frame)
-        search_frame.pack(fill="x", pady=(0, 10))
-
-        ttk.Label(search_frame, text="Search:").pack(side="left")
+        ttk.Label(body, text="Find", style="DialogMuted.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(search_frame, textvariable=self.search_var, width=50)
-        self.search_entry.pack(side="left", padx=(5, 10), fill="x", expand=True)
-
-        self.search_btn = ttk.Button(search_frame, text="Search", command=self._do_search)
-        self.search_btn.pack(side="left")
-
-        # Options row
-        options_frame = ttk.Frame(main_frame)
-        options_frame.pack(fill="x", pady=(0, 10))
-
+        self.search_entry = PlaceholderEntry(body, placeholder="Search text",
+                                             textvariable=self.search_var)
+        self.search_entry.grid(row=0, column=1, sticky="ew", pady=(0, pad))
+        toggles = ttk.Frame(body, style="Dialog.TFrame")
+        toggles.grid(row=0, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
         self.case_sensitive_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="Case sensitive",
-                        variable=self.case_sensitive_var).pack(side="left")
-
-        self.regex_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="Regex",
-                        variable=self.regex_var).pack(side="left", padx=(10, 0))
-
         self.whole_word_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options_frame, text="Whole word",
-                        variable=self.whole_word_var).pack(side="left", padx=(10, 0))
+        self.regex_var = tk.BooleanVar(value=False)
+        for text, var, tip in (("Aa", self.case_sensitive_var, "Match case"),
+                               ("ab", self.whole_word_var, "Whole word"),
+                               (".*", self.regex_var, "Regular expression")):
+            toggle_button(toggles, text, var, tip).pack(side="left", padx=(0, 2))
 
-        # File filter
-        ttk.Label(options_frame, text="Files:").pack(side="left", padx=(20, 5))
+        ttk.Label(body, text="Replace", style="DialogMuted.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, design.SP_3), pady=(0, pad))
+        self.replace_var = tk.StringVar()
+        self.replace_entry = PlaceholderEntry(body, placeholder="Replacement",
+                                              textvariable=self.replace_var)
+        self.replace_entry.grid(row=1, column=1, sticky="ew", pady=(0, pad))
+
+        files = ttk.Frame(body, style="Dialog.TFrame")
+        files.grid(row=1, column=2, sticky="e", padx=(pad, 0), pady=(0, pad))
+        ttk.Label(files, text="In", style="DialogMuted.TLabel").pack(side="left",
+                                                                    padx=(0, design.SP_1))
         self.file_filter_var = tk.StringVar(value="*.py")
-        self.file_filter_entry = ttk.Entry(options_frame, textvariable=self.file_filter_var, width=15)
+        self.file_filter_entry = ttk.Entry(files, textvariable=self.file_filter_var, width=10)
         self.file_filter_entry.pack(side="left")
 
-        # Replace row
-        replace_frame = ttk.Frame(main_frame)
-        replace_frame.pack(fill="x", pady=(0, 10))
+        self.status_var = tk.StringVar(value="Enter a search term and press Enter")
+        self.status_label = ttk.Label(body, textvariable=self.status_var,
+                                      style="DialogSmall.TLabel", anchor="w")
+        self.status_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, pad))
 
-        ttk.Label(replace_frame, text="Replace:").pack(side="left")
-        self.replace_var = tk.StringVar()
-        self.replace_entry = ttk.Entry(replace_frame, textvariable=self.replace_var, width=50)
-        self.replace_entry.pack(side="left", padx=(5, 10), fill="x", expand=True)
+        # Results: a Text so file paths, line numbers and matches can be styled apart
+        frame = tk.Frame(body, borderwidth=0)
+        frame.grid(row=3, column=0, columnspan=3, sticky="nsew")
+        self._results_frame = frame
+        body.rowconfigure(3, weight=1)
+        inner = ttk.Frame(frame, style="Dialog.TFrame")
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        self.results = tk.Text(inner, wrap="none", cursor="arrow", borderwidth=0,
+                               highlightthickness=0, insertwidth=0, exportselection=False,
+                               font=design.font(self, "code_small"), state="disabled",
+                               spacing1=2, spacing3=2, padx=design.SP_2, pady=design.SP_1)
+        v_scroll = ttk.Scrollbar(inner, orient="vertical", command=self.results.yview)
+        self.results.configure(yscrollcommand=v_scroll.set)
+        v_scroll.pack(side="right", fill="y")
+        self.results.pack(side="left", fill="both", expand=True)
+        self._apply_colors()
 
-        self.replace_btn = ttk.Button(replace_frame, text="Replace All", command=self._do_replace_all)
-        self.replace_btn.pack(side="left")
-
-        # Status
-        self.status_var = tk.StringVar(value="Enter search term and press Search")
-        ttk.Label(main_frame, textvariable=self.status_var).pack(fill="x")
-
-        # Results list
-        results_frame = ttk.Frame(main_frame)
-        results_frame.pack(fill="both", expand=True, pady=(10, 0))
-
-        # Treeview for results
-        columns = ("file", "line", "text")
-        self.results_tree = ttk.Treeview(results_frame, columns=columns, show="headings",
-                                          selectmode="browse")
-        self.results_tree.heading("file", text="File")
-        self.results_tree.heading("line", text="Line")
-        self.results_tree.heading("text", text="Text")
-
-        self.results_tree.column("file", width=200)
-        self.results_tree.column("line", width=50)
-        self.results_tree.column("text", width=500)
-
-        # Scrollbars
-        v_scroll = ttk.Scrollbar(results_frame, orient="vertical", command=self.results_tree.yview)
-        h_scroll = ttk.Scrollbar(results_frame, orient="horizontal", command=self.results_tree.xview)
-        self.results_tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
-
-        self.results_tree.grid(row=0, column=0, sticky="nsew")
-        v_scroll.grid(row=0, column=1, sticky="ns")
-        h_scroll.grid(row=1, column=0, sticky="ew")
-
-        results_frame.grid_rowconfigure(0, weight=1)
-        results_frame.grid_columnconfigure(0, weight=1)
+    def _apply_colors(self) -> None:
+        super()._apply_colors()
+        if not hasattr(self, "results"):
+            return  # called by Dialog.__init__ before the widgets exist
+        t = design.current(self)
+        self._results_frame.configure(background=t["border"])
+        r = self.results
+        r.configure(background=t["input_bg"], foreground=t["text"])
+        r.tag_configure("file", foreground=t["text_muted"], font=design.font(self, "ui_medium"),
+                        spacing1=design.SP_2)
+        r.tag_configure("lineno", foreground=t["text_muted"], font=design.font(self, "code_small"))
+        r.tag_configure("snippet", foreground=t["text"], font=design.font(self, "code_small"))
+        r.tag_configure("hit", background=t["accent_subtle"], foreground=t["accent_text"])
+        r.tag_configure("selected", background=t["selection_bg"], foreground=t["selection_fg"])
+        r.tag_raise("hit")
+        r.tag_raise("selected")
 
     def _bind_events(self) -> None:
         """Bind events."""
-        self.search_entry.bind("<Return>", lambda e: self._do_search())
-        self.results_tree.bind("<Double-1>", self._on_result_double_click)
-        self.results_tree.bind("<Return>", self._on_result_double_click)
-        self.bind("<Escape>", lambda e: self.destroy())
+        self.results.bind("<Button-1>", self._on_result_click)
+        self.results.bind("<Double-1>", self._on_result_double_click)
+        self.results.bind("<Return>", self._on_result_double_click)
+        self.results.bind("<Up>", lambda e: self._step(-1))
+        self.results.bind("<Down>", lambda e: self._step(1))
+        self.search_entry.bind("<Down>", lambda e: self._focus_results())
+
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status_var.set(text)
+        self.status_label.configure(style="DialogError.TLabel" if error else "DialogSmall.TLabel")
 
     def set_project_path(self, path: str) -> None:
         """Set the project path to search in."""
@@ -285,14 +284,14 @@ class SearchInFilesDialog(tk.Toplevel):
             return
 
         if not self._project_path:
-            self.status_var.set("No project folder open")
+            self._set_status("No project folder open", error=True)
             return
 
         try:
             regex = build_search_regex(query, self.case_sensitive_var.get(),
                                        self.regex_var.get(), self.whole_word_var.get())
         except re.error as e:
-            self.status_var.set(f"Invalid regex pattern: {e}")
+            self._set_status(f"Invalid regex pattern: {e}", error=True)
             return
 
         file_matcher = build_file_matcher(self.file_filter_var.get())
@@ -307,8 +306,8 @@ class SearchInFilesDialog(tk.Toplevel):
         results: List[SearchResult] = []
         self._results = results
         self._search_snapshot = (self._search_key(), regex, self.regex_var.get())
-        self.results_tree.delete(*self.results_tree.get_children())
-        self.status_var.set("Searching...")
+        self._clear_results()
+        self._set_status("Searching...")
         self.search_btn.configure(state="disabled")
 
         # Run search in background thread (no Tk access inside the worker)
@@ -335,57 +334,109 @@ class SearchInFilesDialog(tk.Toplevel):
         if thread is not self._search_thread:
             return  # superseded by a newer search
         if thread.is_alive():
-            self.status_var.set(f"Searching... {len(results)} results found")
+            self._set_status(f"Searching... {len(results)} results found")
             self.after(100, self._poll_results, thread, results)
         else:
             self._display_results()
             self.search_btn.configure(state="normal")
 
     def _display_results(self) -> None:
-        """Display search results in the tree."""
-        self.results_tree.delete(*self.results_tree.get_children())
-
+        """Render results grouped by file."""
+        r = self.results
+        r.configure(state="normal")
+        r.delete("1.0", "end")
+        self._row_results = {}
+        self._selected_line = None
+        last_path = None
+        counts: Dict[str, int] = {}
+        for res in self._results:
+            counts[res.filepath] = counts.get(res.filepath, 0) + 1
         for i, result in enumerate(self._results):
-            # Make path relative to project
-            rel_path = os.path.relpath(result.filepath, self._project_path)
-
-            # Truncate line text if too long
-            line_text = result.line_text
-            if len(line_text) > 200:
-                line_text = line_text[:200] + "..."
-
-            self.results_tree.insert("", "end", iid=str(i),
-                                      values=(rel_path, result.line_num, line_text))
+            if result.filepath != last_path:
+                last_path = result.filepath
+                rel_path = os.path.relpath(result.filepath, self._project_path)
+                n = counts[result.filepath]
+                r.insert("end", f"{rel_path}  ({n})\n", "file")
+            line_idx = int(r.index("end-1c").split(".")[0])
+            self._row_results[line_idx] = i
+            r.insert("end", f"{result.line_num:>5}  ", "lineno")
+            text = result.line_text
+            lead = len(text) - len(text.lstrip())
+            shown = text.strip()
+            start = len("%5d  " % result.line_num)
+            clipped = shown[:200] + ("…" if len(shown) > 200 else "")
+            r.insert("end", clipped + "\n", "snippet")
+            ms, me = result.match_start - lead, result.match_end - lead
+            if 0 <= ms < me <= len(shown) and ms < 200:
+                r.tag_add("hit", f"{line_idx}.{start + ms}", f"{line_idx}.{start + min(me, 200)}")
+        r.configure(state="disabled")
 
         count = len(self._results)
         if count >= MAX_RESULTS:
-            self.status_var.set(f"Found {count}+ results (limited)")
+            self._set_status(f"Found {count}+ results (limited)")
         else:
-            self.status_var.set(f"Found {count} results")
+            self._set_status(f"Found {count} results")
+        if self._results:
+            self._select_line(min(self._row_results))
+            self.results.yview_moveto(0)  # keep the first file header in view
 
-    def _on_result_double_click(self, event) -> None:
-        """Handle double-click on a result."""
-        selection = self.results_tree.selection()
-        if not selection:
-            return
+    def _clear_results(self) -> None:
+        self.results.configure(state="normal")
+        self.results.delete("1.0", "end")
+        self.results.configure(state="disabled")
+        self._row_results = {}
+        self._selected_line = None
 
-        idx = int(selection[0])
-        if 0 <= idx < len(self._results):
+    # -- result list interaction ---------------------------------------------
+    def _select_line(self, line: int) -> None:
+        r = self.results
+        r.tag_remove("selected", "1.0", "end")
+        self._selected_line = line
+        r.tag_add("selected", f"{line}.0", f"{line}.end+1c")
+        r.see(f"{line}.0")
+
+    def _step(self, delta: int) -> str:
+        lines = sorted(self._row_results)
+        if not lines:
+            return "break"
+        cur = self._selected_line
+        pos = lines.index(cur) if cur in self._row_results else (-1 if delta > 0 else len(lines))
+        self._select_line(lines[max(0, min(len(lines) - 1, pos + delta))])
+        return "break"
+
+    def _focus_results(self) -> str:
+        if self._row_results:
+            self.results.focus_set()
+        return "break"
+
+    def _on_result_click(self, event) -> str:
+        line = int(self.results.index(f"@{event.x},{event.y}").split(".")[0])
+        if line in self._row_results:
+            self._select_line(line)
+        self.results.focus_set()
+        return "break"
+
+    def _on_result_double_click(self, event=None) -> str:
+        """Open the selected result."""
+        idx = self._row_results.get(self._selected_line)
+        if idx is not None and 0 <= idx < len(self._results):
             result = self._results[idx]
-            if result and self._on_result_select:
+            if self._on_result_select:
                 self._on_result_select(result.filepath, result.line_num, result.column)
+        return "break"
 
     def _do_replace_all(self) -> None:
         """Replace all occurrences in all files."""
         if not self._results:
-            self.status_var.set("No search results to replace")
+            self._set_status("No search results to replace")
             return
 
         replace_text = self.replace_var.get()
         snapshot = self._search_snapshot
         if snapshot is None or snapshot[0] != self._search_key():
-            self.status_var.set(
-                "Search settings changed since the last search: search again before Replace All")
+            self._set_status(
+                "Search settings changed since the last search: search again before Replace All",
+                error=True)
             return
         _, regex, use_regex = snapshot
 
@@ -402,7 +453,7 @@ class SearchInFilesDialog(tk.Toplevel):
                     skipped_dirty.append(filepath)
                     del files_to_modify[filepath]
         if not files_to_modify:
-            self.status_var.set("Nothing replaced: all matching files have unsaved changes")
+            self._set_status("Nothing replaced: all matching files have unsaved changes", error=True)
             import tkinter.messagebox as messagebox
             messagebox.showwarning(
                 "Replace skipped",
@@ -443,7 +494,7 @@ class SearchInFilesDialog(tk.Toplevel):
                 "Skipped files with unsaved changes",
                 "Save or discard changes in these files, then replace again:\n"
                 + "\n".join(skipped_dirty[:15]), parent=self)
-        self.status_var.set(msg)
+        self._set_status(msg)
 
         # Re-run search to update results
         self._do_search()
