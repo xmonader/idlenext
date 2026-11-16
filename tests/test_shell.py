@@ -212,3 +212,55 @@ def test_stdin_target_receives_lines_and_eof_instead_of_repl(root, shell):
     assert shell._on_eof(None) == "break" and closed == [1]
     shell.set_stdin_target()
     assert shell._on_eof(None) is None
+
+
+def test_stop_button_follows_running_state(root, shell, tmp_path):
+    script = tmp_path / "slow.py"
+    script.write_text("import time\nprint('go', flush=True)\ntime.sleep(30)\n")
+    states = []
+    shell.set_running_callback(lambda running, label: states.append((running, label)))
+    assert str(shell.btn_stop.cget("state")) == "disabled"
+    shell.run_file(str(script))
+    assert str(shell.btn_stop.cget("state")) == "normal"
+    assert wait_until(root, lambda: "go" in content(shell))
+    assert states[-1] == (True, "slow.py")
+    shell.btn_stop.invoke()
+    assert str(shell.btn_stop.cget("state")) == "disabled"
+    assert states[-1] == (False, "")
+    assert "[Stopped]" in content(shell)
+
+
+def test_header_buttons_clear_and_restart(root, shell):
+    shell.run_selection("x = 41")
+    assert wait_until(root, lambda: not shell.is_running())
+    shell.btn_clear.invoke()
+    assert "Python 3" not in content(shell)
+    shell.btn_restart.invoke()
+    assert "Interpreter reset." in content(shell)
+    shell.run_selection("print('x' in dir())")
+    assert wait_until(root, lambda: "False" in content(shell))
+
+
+def test_output_tag_colours_follow_appearance(root, shell):
+    from idlenext.ui import design
+    design.apply_appearance(root, "light")
+    root.update()
+    light = {t: shell.text.tag_cget(t, "foreground")
+             for t in ("prompt", "stdout", "stderr", "system")}
+    assert light["stderr"] == design.LIGHT["error"]
+    assert light["prompt"] == design.LIGHT["accent_text"]
+    assert light["system"] == design.LIGHT["text_muted"]
+    design.apply_appearance(root, "dark")
+    root.update()
+    for tag, key in (("prompt", "accent_text"), ("stdout", "text"),
+                     ("stderr", "error"), ("system", "text_muted")):
+        assert shell.text.tag_cget(tag, "foreground") == design.DARK[key]
+    assert shell.text.cget("background") == design.DARK["panel_bg"]
+    assert shell.text.cget("selectbackground") == design.DARK["selection_bg"]
+    assert light["stderr"] != shell.text.tag_cget("stderr", "foreground")
+
+
+def test_banner_is_one_muted_line(shell):
+    first = shell.text.get("1.0", "2.0")
+    assert first.startswith("Python 3.") and "Ctrl+C" in first
+    assert "system" in shell.text.tag_names("1.0")

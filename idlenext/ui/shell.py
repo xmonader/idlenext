@@ -13,7 +13,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable, List
 
-from idlenext.services.syntax.themes import Theme, get_theme
+from idlenext.services.syntax.themes import Theme
+from idlenext.ui import design
 
 
 class OutputRedirector:
@@ -294,13 +295,15 @@ class PythonShell(ttk.Frame):
         self._pump_id: Optional[str] = None
         self._closed = False
 
-        # Get theme
-        theme_name = settings.theme if settings else "light"
-        self._theme = get_theme(theme_name)
+        self._run_label = ""
+        self._last_state = (False, "")
+        self._on_running_changed: Optional[Callable[[bool, str], None]] = None
 
         self._create_widgets()
         self._apply_theme()
         self.bind("<Destroy>", self._on_destroy, add="+")
+        self.winfo_toplevel().bind(design.APPEARANCE_EVENT, self._on_appearance,
+                                   add="+")
         self._show_welcome()
 
     @property
@@ -311,18 +314,60 @@ class PythonShell(ttk.Frame):
         """True while user code is executing."""
         return self._running_code
 
+    def set_running_callback(self, callback: Optional[Callable[[bool, str], None]]) -> None:
+        """Call ``callback(running, label)`` whenever the running state changes.
+
+        ``label`` names what runs (the script's file name, or '' for REPL code).
+        """
+        self._on_running_changed = callback
+
+    def _sync_running(self) -> None:
+        """Enable Stop only while code runs and tell the owner about changes."""
+        if self._closed:
+            return
+        running = self._running_code
+        label = self._run_label if self._script is not None else ""
+        if not running:
+            self._run_label = ""
+        changed = (running, label) != self._last_state
+        self._last_state = (running, label)
+        self.btn_stop.configure(state="normal" if running else "disabled")
+        if changed and self._on_running_changed is not None:
+            self._on_running_changed(running, label)
+
     def _create_widgets(self) -> None:
-        """Create shell widgets."""
+        """Create shell widgets: header row with actions, then the text area."""
+        self.configure(style="Panel.TFrame")
+
+        header = ttk.Frame(self, style="Panel.TFrame")
+        header.pack(fill="x", padx=(design.SP_3, design.SP_2),
+                    pady=(design.SP_1, design.SP_1))
+        ttk.Label(header, text="Python shell", style="PanelHeading.TLabel").pack(
+            side="left")
+        self.btn_stop = ttk.Button(header, text="Stop", style="Ghost.TButton",
+                                   command=self.stop, state="disabled")
+        self.btn_restart = ttk.Button(header, text="Restart", style="Ghost.TButton",
+                                      command=self.reset)
+        self.btn_clear = ttk.Button(header, text="Clear", style="Ghost.TButton",
+                                    command=self.clear)
+        for btn in (self.btn_stop, self.btn_restart, self.btn_clear):
+            btn.pack(side="right", padx=(0, design.SP_1))
+            btn.configure(cursor="hand2")
+
         # Text widget with scrollbar
-        container = ttk.Frame(self)
+        container = ttk.Frame(self, style="Panel.TFrame")
         container.pack(fill="both", expand=True)
 
         self.text = tk.Text(
             container,
             wrap="word",
-            font=("Monospace", 11),
-            padx=5,
-            pady=5,
+            padx=design.SP_3,
+            pady=design.SP_2,
+            borderwidth=0,
+            highlightthickness=0,
+            relief="flat",
+            spacing1=1,
+            spacing3=1,
         )
 
         scrollbar = ttk.Scrollbar(container, orient="vertical",
@@ -347,20 +392,30 @@ class PythonShell(ttk.Frame):
         self.text.mark_set("prompt_end", "1.0")
         self.text.mark_gravity("prompt_end", "left")
 
-    def _apply_theme(self) -> None:
-        """Apply the current theme."""
-        self.text.configure(
-            background=self._theme.background,
-            foreground=self._theme.foreground,
-            insertbackground=self._theme.cursor,
-            selectbackground=self._theme.selection,
-        )
+    def _on_appearance(self, _event=None) -> None:
+        try:
+            if self.winfo_exists():
+                self._apply_theme()
+        except tk.TclError:
+            pass
 
-        # Configure text tags
-        self.text.tag_configure("prompt", foreground=self._theme.shell_prompt)
-        self.text.tag_configure("stdout", foreground=self._theme.shell_stdout)
-        self.text.tag_configure("stderr", foreground=self._theme.shell_stderr)
-        self.text.tag_configure("input", foreground=self._theme.foreground)
+    def _apply_theme(self) -> None:
+        """Colour the text area and its tags from the design tokens."""
+        t = design.current(self)
+        self.text.configure(
+            background=t["panel_bg"],
+            foreground=t["text"],
+            insertbackground=t["text"],
+            selectbackground=t["selection_bg"],
+            selectforeground=t["selection_fg"],
+            inactiveselectbackground=t["selection_bg"],
+            font=design.font(self, "code"),
+        )
+        self.text.tag_configure("prompt", foreground=t["accent_text"])
+        self.text.tag_configure("stdout", foreground=t["text"])
+        self.text.tag_configure("stderr", foreground=t["error"])
+        self.text.tag_configure("system", foreground=t["text_muted"])
+        self.text.tag_configure("input", foreground=t["text"])
 
     # Process lifecycle
 
@@ -398,8 +453,9 @@ class PythonShell(ttk.Frame):
             self._worker_busy = False
             stopped = True
         if stopped:
-            self._write("\n[Stopped]\n", "stderr")
+            self._write("\n[Stopped]\n", "system")
             self._show_prompt()
+        self._sync_running()
 
     def _ensure_worker(self) -> Optional[_Proc]:
         if self._worker is not None and self._worker.alive():
@@ -460,6 +516,7 @@ class PythonShell(ttk.Frame):
             elif kind == "exit":
                 self._on_proc_exit(proc, payload)
         self._trim()
+        self._sync_running()
 
         if more_pending:
             self._schedule_pump(1)
@@ -469,7 +526,7 @@ class PythonShell(ttk.Frame):
     def _on_proc_exit(self, proc: _Proc, rc) -> None:
         if proc is self._script:
             self._script = None
-            self._write(f"\n[Process finished with exit code {rc}]\n", "stdout")
+            self._write(f"\n[Process finished with exit code {rc}]\n", "system")
             if not self._worker_busy:
                 self._show_prompt()
         elif proc is self._worker:
@@ -477,7 +534,7 @@ class PythonShell(ttk.Frame):
             was_busy = self._worker_busy
             self._worker_busy = False
             self._write(f"\n[Interpreter exited with code {rc}; "
-                        f"it restarts on the next command]\n", "stderr")
+                        f"it restarts on the next command]\n", "system")
             if was_busy or not self._script:
                 self._show_prompt()
 
@@ -488,10 +545,10 @@ class PythonShell(ttk.Frame):
             self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
 
     def _show_welcome(self) -> None:
-        """Display welcome message."""
-        welcome = f"Python {sys.version}\n"
-        welcome += "Type 'help' for help, 'exit()' or Ctrl+D to exit.\n"
-        self._write(welcome, "stdout")
+        """Display a one-line, muted banner."""
+        v = sys.version_info
+        self._write(f"Python {v.major}.{v.minor}.{v.micro} \u00b7 Ctrl+C to interrupt, "
+                    "Ctrl+D to end input\n", "system")
         self._show_prompt()
 
     def _show_prompt(self, continuation: bool = False) -> None:
@@ -568,6 +625,7 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return False
         self._schedule_pump()
+        self._sync_running()
         return True
 
     def _on_key(self, event) -> Optional[str]:
@@ -656,9 +714,9 @@ class PythonShell(ttk.Frame):
 
     # Public API
 
-    def set_theme(self, theme: Theme) -> None:
-        """Set the shell theme."""
-        self._theme = theme
+    def set_theme(self, theme: Optional[Theme] = None) -> None:
+        """Re-apply colours. The shell follows the design tokens, so the
+        syntax theme argument is accepted for compatibility but not used."""
         self._apply_theme()
 
     def clear(self) -> None:
@@ -704,7 +762,7 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return
 
-        self._write(f">>> # Running {filepath}...\n", "prompt")
+        self._write(f">>> # Running {filepath}...\n", "system")
         self._lock_input()
         try:
             self._script = _Proc([sys.executable, "-u", path],
@@ -714,7 +772,9 @@ class PythonShell(ttk.Frame):
             self._write(f"Error: could not start interpreter: {e}\n", "stderr")
             self._show_prompt()
             return
+        self._run_label = os.path.basename(path)
         self._schedule_pump()
+        self._sync_running()
 
     def run_selection(self, source: str) -> None:
         """Run selected code in the shell."""
@@ -722,7 +782,7 @@ class PythonShell(ttk.Frame):
             return
 
         lines = source.strip().split('\n')
-        self._write(f">>> # Running {len(lines)} line(s)...\n", "prompt")
+        self._write(f">>> # Running {len(lines)} line(s)...\n", "system")
         self._lock_input()
         self._send_command({"cmd": "exec", "source": source,
                             "filename": "<selection>"})
@@ -737,8 +797,9 @@ class PythonShell(ttk.Frame):
             self._worker = None
         self._worker_busy = False
         self.clear()
-        self._write("Interpreter reset.\n", "stdout")
+        self._write("Interpreter reset.\n", "system")
         self._show_prompt()
+        self._sync_running()
 
     def write_output(self, text: str, is_error: bool = False) -> None:
         """Append text produced elsewhere (e.g. the debuggee) to the shell.
