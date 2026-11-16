@@ -779,9 +779,14 @@ class MainWindow(ttk.Frame):
         if not editor:
             return None
 
-        # Start from current position
-        start = editor.text.index("insert+1c")
+        # Continue after the current selection, or from the cursor if none
+        sel = editor.text.tag_ranges("sel")
+        start = str(sel[1]) if sel else editor.text.index("insert")
         match = editor.find_match(pattern, case_sensitive, regex, start)
+        if not match and start != "1.0":
+            match = editor.find_match(pattern, case_sensitive, regex, "1.0")
+            if match:
+                self.status_bar.set_message("Search wrapped", 3000)
 
         if match:
             pos, end = match

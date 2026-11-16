@@ -191,3 +191,30 @@ def test_recent_files_failure_does_not_fail_a_completed_save(env, tmp_path, monk
     assert win._save_file() is True
     assert p.read_text(encoding="utf-8") == "new\n"
     assert not win.tab_manager.is_modified(win.tab_manager.get_current_tab_id())
+
+
+def test_find_next_continues_from_selection_end_and_wraps(env):
+    _, win = env
+    ed = new_editor(win, "foo x foo\n")
+    msgs = []
+    win.status_bar.set_message = lambda msg, *a, **k: msgs.append(msg)
+    ed.text.mark_set("insert", "1.0")
+    win._do_find("foo", False, False)
+    assert ed.text.get("sel.first", "sel.last") == "foo"
+    assert ed.text.index("sel.first") == "1.0"
+    win._do_find("foo", False, False)  # continues after the selection
+    assert ed.text.index("sel.first") == "1.6"
+    assert msgs == []
+    assert win._do_find("foo", False, False) == "1.0"  # nothing below: wrap
+    assert ed.text.index("sel.first") == "1.0"
+    assert msgs == ["Search wrapped"]
+
+
+def test_find_next_not_found_returns_none_without_wrap_message(env):
+    _, win = env
+    ed = new_editor(win, "foo\n")
+    msgs = []
+    win.status_bar.set_message = lambda msg, *a, **k: msgs.append(msg)
+    assert win._do_find("zzz", False, False) is None
+    assert msgs == []
+    assert ed.text.tag_ranges("sel") == ()
