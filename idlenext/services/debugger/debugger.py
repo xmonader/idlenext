@@ -80,6 +80,10 @@ class DebugEvent:
             self.stack = []
 
 
+_STDIN_CHUNK = 64 * 1024
+_STDIN_QUEUE_CHUNKS = 256  # 16 MB of pending input per session
+
+
 class _Session:
     """State of one child process."""
 
@@ -88,7 +92,12 @@ class _Session:
         self.cmd_w = cmd_w
         self.evt_r = evt_r
         self.write_lock = threading.Lock()
-        self.stdin_lock = threading.Lock()
+        # Debuggee stdin is fed by a writer thread so a child that never
+        # reads can only fill this bounded queue, never block the Tk thread.
+        self.stdin_q: "queue.Queue[bytes]" = queue.Queue(maxsize=_STDIN_QUEUE_CHUNKS)
+        self.stdin_closing = threading.Event()  # EOF after the queue drains
+        self.stdin_dead = False
+        self.stdin_writer: Optional[threading.Thread] = None
         self.paused = False
         self.stop_requested = False
         self.finished_sent = False
@@ -234,6 +243,9 @@ class IdleNextDebugger:
             except OSError:
                 pass
         self._close_stdin(s)
+        w = s.stdin_writer
+        if w is not None and w is not threading.current_thread():
+            w.join(timeout=2.0)
         with _live_lock:
             _live_procs.discard(s.proc)
         for q in list(s.pending.values()):
@@ -250,11 +262,32 @@ class IdleNextDebugger:
 
     @staticmethod
     def _close_stdin(s: _Session) -> None:
-        with s.stdin_lock:
+        """Request EOF: the writer closes the pipe once queued input is flushed."""
+        s.stdin_closing.set()
+
+    @staticmethod
+    def _stdin_writer(s: _Session) -> None:
+        """Sole owner of proc.stdin writes; closes it on exit."""
+        stdin = s.proc.stdin
+        try:
+            while True:
+                try:
+                    chunk = s.stdin_q.get(timeout=0.1)
+                except queue.Empty:
+                    if s.stdin_closing.is_set():
+                        return
+                    continue
+                try:
+                    stdin.write(chunk)
+                    stdin.flush()
+                except (OSError, ValueError):  # child gone / stdin closed
+                    return
+        finally:
+            s.stdin_dead = True
             try:
-                s.proc.stdin.close()
-            except (OSError, ValueError, AttributeError):
-                pass
+                stdin.close()
+            except (OSError, ValueError):
+                pass  # flush of buffered data failed: child already gone
 
     @staticmethod
     def _terminate(proc: subprocess.Popen, grace: float = 0.5) -> None:
@@ -323,27 +356,35 @@ class IdleNextDebugger:
         for t in s.threads:
             t.start()
         init = dict(init, cmd="init", breakpoints=self._breakpoint_snapshot())
+        s.stdin_writer = threading.Thread(target=self._stdin_writer, args=(s,), daemon=True)
+        s.stdin_writer.start()
         self._write(s, init)
         t = threading.Thread(target=self._read_events, args=(s,), daemon=True)
         s.threads.append(t)
         t.start()
 
     def send_input(self, text: str) -> bool:
-        """Write text to the debuggee's stdin. False if there is no live session
-        or its stdin is closed."""
+        """Queue text for the debuggee's stdin; never blocks the caller. False
+        if there is no live session, stdin is closed, or the child is not
+        consuming input and the pending-input buffer is full (text dropped)."""
         s = self._session
-        if s is None:
+        if s is None or s.stdin_dead or s.stdin_closing.is_set():
             return False
-        with s.stdin_lock:
-            try:
-                s.proc.stdin.write(text.encode("utf-8"))
-                s.proc.stdin.flush()
-                return True
-            except (OSError, ValueError):  # child gone / stdin closed
-                return False
+        data = text.encode("utf-8")
+        chunks = [data[i:i + _STDIN_CHUNK] for i in range(0, len(data), _STDIN_CHUNK)]
+        if _STDIN_QUEUE_CHUNKS - s.stdin_q.qsize() < len(chunks):
+            logger.warning("debuggee is not reading stdin; dropping %d bytes of input", len(data))
+            return False
+        try:
+            for c in chunks:
+                s.stdin_q.put_nowait(c)
+        except queue.Full:
+            logger.warning("debuggee is not reading stdin; input truncated")
+            return False
+        return True
 
     def close_input(self) -> None:
-        """Close the debuggee's stdin (EOF for input())."""
+        """Close the debuggee's stdin (EOF for input()) after queued input."""
         s = self._session
         if s is not None:
             self._close_stdin(s)

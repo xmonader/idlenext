@@ -407,3 +407,32 @@ def test_debuggee_input_receives_sent_line_and_eof(tmp_path):
 
 def test_send_input_without_session_returns_false():
     assert IdleNextDebugger().send_input("x\n") is False
+
+
+def test_send_input_to_non_reading_debuggee_does_not_block(tmp_path):
+    import time
+    dbg = IdleNextDebugger()
+    Recorder(dbg)
+    p = write(tmp_path, "import time\ntime.sleep(30)\n")
+    dbg.start_file(p)
+    try:
+        t0 = time.monotonic()
+        dbg.send_input("x" * (1024 * 1024))
+        assert time.monotonic() - t0 < 1.0
+        # a flood far beyond the buffer is refused, still without blocking
+        t0 = time.monotonic()
+        assert dbg.send_input("y" * (32 * 1024 * 1024)) is False
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        dbg.stop()
+
+
+def test_send_input_reaches_debuggee_and_eof(tmp_path):
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg)
+    p = write(tmp_path, "import sys\nprint('got', sys.stdin.read().strip())\n")
+    dbg.start_file(p)
+    assert dbg.send_input("hello\n")
+    dbg.close_input()
+    assert rec.finished.wait(10)
+    assert "got hello" in rec.output()
