@@ -205,3 +205,69 @@ class TestCompleterSignatures:
         references = completer.get_references(source, 1, 0)
 
         assert references == []
+
+
+# --- background worker -------------------------------------------------------
+
+def _drain(c, want, timeout=10.0):
+    import time
+    got = {}
+    end = time.time() + timeout
+    while len(got) < want and time.time() < end:
+        for rid, res in c.poll_results():
+            got[rid] = res
+        time.sleep(0.005)
+    return got
+
+
+def test_worker_real_jedi_completes_os_pa():
+    c = Completer()
+    if not c.has_jedi:
+        pytest.skip("jedi not installed")
+    try:
+        c.submit(1, "import os\nos.pa", 2, 5)
+        got = _drain(c, 1)
+    finally:
+        c.shutdown()
+    assert "path" in {x.name for x in got[1]}
+
+
+def test_worker_does_not_block_submit_and_drops_superseded():
+    import threading
+    import time
+
+    gate = threading.Event()
+    started = []
+
+    class Slow(Completer):
+        def get_completions(self, source, line, column, filepath=None):
+            started.append(source)
+            gate.wait(5)
+            return [Completion(name=source, type="variable")]
+
+    c = Slow()
+    try:
+        t0 = time.perf_counter()
+        c.submit(1, "a", 1, 1)
+        deadline = time.time() + 5
+        while not started and time.time() < deadline:
+            time.sleep(0.005)
+        c.submit(2, "b", 1, 1)  # queued behind running #1
+        c.submit(3, "c", 1, 1)  # supersedes #2 before it starts
+        assert time.perf_counter() - t0 < 1.0  # submit never waited on the slow job
+        gate.set()
+        got = _drain(c, 2)
+    finally:
+        gate.set()
+        c.shutdown()
+    assert set(got) == {1, 3}
+    assert started == ["a", "c"]
+
+
+def test_project_is_cached_per_root(tmp_path):
+    c = Completer()
+    if not c.has_jedi:
+        pytest.skip("jedi not installed")
+    (tmp_path / "pyproject.toml").write_text("")
+    f = str(tmp_path / "m.py")
+    assert c._get_project_for_file(f) is c._get_project_for_file(f)

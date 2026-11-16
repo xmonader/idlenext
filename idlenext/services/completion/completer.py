@@ -4,7 +4,9 @@ import keyword
 import builtins
 import logging
 import os
-from typing import List, Optional, Tuple
+import queue
+import threading
+from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,18 @@ class Completer:
         self._jedi_available = JEDI_AVAILABLE
         self._project = None  # Jedi project for codebase context
         self._project_path: Optional[str] = None
+        # Projects/environments are expensive to build; cache per root dir.
+        self._project_cache: Dict[str, object] = {}
+        self._root_cache: Dict[str, Optional[str]] = {}
+        # Jedi is not thread-safe: serialize all use of it.
+        self._jedi_lock = threading.RLock()
+
+        # Background worker state (started lazily by submit())
+        self._worker: Optional[threading.Thread] = None
+        self._cond = threading.Condition()
+        self._pending: Optional[tuple] = None
+        self._results: "queue.Queue" = queue.Queue()
+        self._closed = False
 
         # Basic completions for fallback
         self._keywords = sorted(keyword.kwlist)
@@ -100,21 +114,85 @@ class Completer:
         # Try to find project root by looking for common markers
         try:
             directory = os.path.dirname(os.path.abspath(filepath))
-            for _ in range(10):  # Walk up max 10 levels
-                # Check for project markers
-                markers = ['pyproject.toml', 'setup.py', 'setup.cfg', '.git', 'requirements.txt']
-                for marker in markers:
-                    if os.path.exists(os.path.join(directory, marker)):
-                        return jedi.Project(path=directory)
-
-                parent = os.path.dirname(directory)
-                if parent == directory:
-                    break
-                directory = parent
+            if directory not in self._root_cache:
+                self._root_cache[directory] = self._find_project_root(directory)
+            root = self._root_cache[directory]
+            if root is None:
+                return None
+            project = self._project_cache.get(root)
+            if project is None:
+                project = jedi.Project(path=root)
+                self._project_cache[root] = project
+            return project
         except Exception:
-            pass
+            logger.debug("Could not create Jedi project for %s", filepath, exc_info=True)
 
         return None
+
+    @staticmethod
+    def _find_project_root(directory: str) -> Optional[str]:
+        markers = ['pyproject.toml', 'setup.py', 'setup.cfg', '.git', 'requirements.txt']
+        for _ in range(10):  # Walk up max 10 levels
+            if any(os.path.exists(os.path.join(directory, m)) for m in markers):
+                return directory
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                break
+            directory = parent
+        return None
+
+    # -- background completion ------------------------------------------------
+
+    def submit(self, request_id: int, source: str, line: int, column: int,
+               filepath: Optional[str] = None) -> None:
+        """Queue a completion request for the worker thread (never blocks).
+
+        Only the newest queued request is kept: an older one that has not
+        started yet is superseded. Collect answers with poll_results() from
+        the thread that owns the UI.
+        """
+        with self._cond:
+            if self._closed:
+                return
+            self._pending = (request_id, source, line, column, filepath)
+            if self._worker is None:
+                self._worker = threading.Thread(
+                    target=self._worker_loop, name="idlenext-completion", daemon=True)
+                self._worker.start()
+            self._cond.notify()
+
+    def poll_results(self) -> List[Tuple[int, List[Completion]]]:
+        """Drain finished requests as (request_id, completions), oldest first."""
+        out = []
+        while True:
+            try:
+                out.append(self._results.get_nowait())
+            except queue.Empty:
+                return out
+
+    def shutdown(self) -> None:
+        """Stop the worker thread; further submit() calls are ignored."""
+        with self._cond:
+            self._closed = True
+            self._pending = None
+            self._cond.notify_all()
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cond:
+                while self._pending is None and not self._closed:
+                    self._cond.wait()
+                if self._closed:
+                    return
+                request = self._pending
+                self._pending = None
+            request_id, source, line, column, filepath = request
+            try:
+                result = self.get_completions(source, line, column, filepath)
+            except Exception:
+                logger.warning("Completion request failed", exc_info=True)
+                result = []
+            self._results.put((request_id, result))
 
     @property
     def has_jedi(self) -> bool:
@@ -152,54 +230,62 @@ class Completer:
         lines = source.split('\n')
         if line < 1 or line > len(lines):
             return False
-        text = lines[line - 1][:max(column, 0)]
-        if not text:
+        return Completer.line_has_context(lines[line - 1][:max(column, 0)])
+
+    @staticmethod
+    def line_has_context(text_before_cursor: str) -> bool:
+        """Cheap per-line form of the context check (no document scan)."""
+        if not text_before_cursor:
             return False
-        last = text[-1]
+        last = text_before_cursor[-1]
         return last.isalnum() or last == '_' or last == '.'
 
     def _get_jedi_completions(self, source: str, line: int, column: int,
                                filepath: Optional[str] = None) -> List[Completion]:
         """Get completions using Jedi."""
         try:
-            project = self._get_project_for_file(filepath)
-            script = jedi.Script(source, path=filepath, project=project)
-            completions = script.complete(line, column)
-
-            results = []
-            for c in completions:
-                # Get signature if available
-                signature = ""
-                try:
-                    sigs = c.get_signatures()
-                    if sigs:
-                        params = sigs[0].params
-                        param_str = ', '.join(p.name for p in params)
-                        signature = f"({param_str})"
-                except Exception:
-                    pass
-
-                # Get docstring
-                docstring = ""
-                try:
-                    docstring = c.docstring() or ""
-                except Exception:
-                    pass
-
-                results.append(Completion(
-                    name=c.name,
-                    type=c.type,
-                    description=c.description,
-                    signature=signature,
-                    docstring=docstring,
-                ))
-
-            return results
-
+            with self._jedi_lock:
+                return self._jedi_complete_locked(source, line, column, filepath)
         except Exception:
             # Fall back to basic completion on error
             logger.warning("Jedi completion failed; using basic completion", exc_info=True)
             return self._get_basic_completions(source, line, column)
+
+    def _jedi_complete_locked(self, source: str, line: int, column: int,
+                              filepath: Optional[str]) -> List[Completion]:
+        project = self._get_project_for_file(filepath)
+        script = jedi.Script(source, path=filepath, project=project)
+        completions = script.complete(line, column)
+
+        results = []
+        for c in completions:
+            # Get signature if available
+            signature = ""
+            try:
+                sigs = c.get_signatures()
+                if sigs:
+                    params = sigs[0].params
+                    param_str = ', '.join(p.name for p in params)
+                    signature = f"({param_str})"
+            except Exception:
+                pass
+
+            # Get docstring
+            docstring = ""
+            try:
+                docstring = c.docstring() or ""
+            except Exception:
+                pass
+
+            results.append(Completion(
+                name=c.name,
+                type=c.type,
+                description=c.description,
+                signature=signature,
+                docstring=docstring,
+            ))
+
+        return results
 
     def _get_basic_completions(self, source: str, line: int, column: int) -> List[Completion]:
         """Get basic completions (keywords and builtins only)."""
@@ -263,9 +349,10 @@ class Completer:
             return []
 
         try:
-            project = self._get_project_for_file(filepath)
-            script = jedi.Script(source, path=filepath, project=project)
-            signatures = script.get_signatures(line, column)
+            with self._jedi_lock:
+                project = self._get_project_for_file(filepath)
+                script = jedi.Script(source, path=filepath, project=project)
+                signatures = script.get_signatures(line, column)
 
             results = []
             for sig in signatures:
