@@ -144,3 +144,62 @@ def test_ctrl_a_selects_all_in_editor(env):
     root.update()
     assert ed.text.tag_ranges("sel")
     assert ed.text.get("sel.first", "sel.last").startswith("abc\ndef\n")
+
+
+def _submenus(menubar):
+    return [menubar.nametowidget(menubar.entrycget(i, "menu"))
+            for i in range(menubar.index("end") + 1) if menubar.type(i) == "cascade"]
+
+
+def _menu_entries(menu):
+    out = []
+    for i in range(menu.index("end") + 1):
+        if menu.type(i) in ("command", "checkbutton", "radiobutton", "cascade"):
+            out.append((menu.entrycget(i, "label"), menu.entrycget(i, "accelerator")
+                        if menu.type(i) != "cascade" else ""))
+    return out
+
+
+def test_menu_copy_ellipsis_and_no_duplicates(env):
+    _, win, _ = env
+    menubar = win.menubar
+    dialog_items = {"Open file…", "Open folder…", "Save as…", "Find…", "Replace…",
+                    "Find in files…", "Go to line…", "Go to symbol…",
+                    "Command palette…", "Preferences…", "Regex tester…",
+                    "About IdleNext…"}
+    seen = set()
+    for sub in _submenus(menubar):
+        entries = _menu_entries(sub)
+        labels = [label for label, _ in entries]
+        assert len(labels) == len(set(labels)), labels
+        seen.update(labels)
+        for label in labels:
+            assert "..." not in label, label
+            words = label.split()
+            if len(words) > 1:  # sentence case: only the first word capitalised
+                assert all(w[0].islower() or not w[0].isalpha() or w in ("IdleNext…", "IdleNext")
+                           for w in words[1:]), label
+    assert dialog_items <= seen
+
+
+def test_menu_accelerators_match_real_bindings(env):
+    _, win, _ = env
+    expected = {
+        "Ctrl+N": "<Control-n>", "Ctrl+O": "<Control-o>", "Ctrl+S": "<Control-s>",
+        "Ctrl+Shift+S": "<Control-Shift-S>", "Ctrl+W": "<Control-w>", "Ctrl+Q": "<Control-q>",
+        "Ctrl+F": "<Control-f>", "Ctrl+H": "<Control-h>", "Ctrl+G": "<Control-g>",
+        "Ctrl+Shift+F": "<Control-Shift-F>", "Ctrl+Shift+O": "<Control-Shift-O>",
+        "Ctrl+Shift+P": "<Control-Shift-P>", "Ctrl+Shift+R": "<Control-Shift-R>",
+        "Ctrl+Tab": "<Control-Tab>", "Ctrl+Shift+Tab": "<Control-Shift-Tab>",
+        "Ctrl+A": "<Control-a>", "F5": "<F5>", "F9": "<F9>", "F10": "<F10>",
+        "F11": "<F11>", "F12": "<F12>", "Shift+F5": "<Shift-F5>", "Shift+F11": "<Shift-F11>",
+        "Shift+F12": "<Shift-F12>",
+    }
+    menubar = win.menubar
+    native = {"Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Tab"}  # Tk Text class bindings
+    for sub in _submenus(menubar):
+        for label, accel in _menu_entries(sub):
+            if not accel or accel in native:
+                continue
+            assert accel in expected, f"{label}: unknown accelerator {accel}"
+            assert win.parent.bind(expected[accel]), f"{label}: {accel} has no binding"

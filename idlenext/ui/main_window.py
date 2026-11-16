@@ -81,10 +81,11 @@ class MainWindow(ttk.Frame):
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
-        self.after_idle(self._init_editor_split)
+        self._split_after_id = self.after_idle(self._init_editor_split)
 
     def _init_editor_split(self) -> None:
         """Give the editor ~70% of the centre column on first layout."""
+        self._split_after_id = None
         try:
             self.update_idletasks()
             height = self.center_paned.winfo_height()
@@ -101,48 +102,47 @@ class MainWindow(ttk.Frame):
         # File menu
         file_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="File", menu=file_menu)
-        file_menu.add_command(label="New", command=self._new_file, accelerator="Ctrl+N")
-        file_menu.add_command(label="Open...", command=self._open_file, accelerator="Ctrl+O")
-        file_menu.add_command(label="Open Folder...", command=self._open_folder)
-        file_menu.add_separator()
-        file_menu.add_command(label="Save", command=self._save_file, accelerator="Ctrl+S")
-        file_menu.add_command(label="Save As...", command=self._save_file_as, accelerator="Ctrl+Shift+S")
-        file_menu.add_command(label="Save All", command=self._save_all)
-        file_menu.add_separator()
-        file_menu.add_command(label="Close Tab", command=self._close_tab, accelerator="Ctrl+W")
-        file_menu.add_separator()
+        file_menu.add_command(label="New file", command=self._new_file, accelerator="Ctrl+N")
+        file_menu.add_command(label="Open file\u2026", command=self._open_file, accelerator="Ctrl+O")
+        file_menu.add_command(label="Open folder\u2026", command=self._open_folder)
 
         # Recent files submenu
         self.recent_menu = tk.Menu(file_menu, tearoff=0)
-        file_menu.add_cascade(label="Recent Files", menu=self.recent_menu)
+        file_menu.add_cascade(label="Open recent", menu=self.recent_menu)
         self._update_recent_menu()
 
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self._exit, accelerator="Ctrl+Q")
+        file_menu.add_command(label="Save", command=self._save_file, accelerator="Ctrl+S")
+        file_menu.add_command(label="Save as\u2026", command=self._save_file_as, accelerator="Ctrl+Shift+S")
+        file_menu.add_command(label="Save all", command=self._save_all)
+        file_menu.add_separator()
+        file_menu.add_command(label="Close tab", command=self._close_tab, accelerator="Ctrl+W")
+        file_menu.add_separator()
+        file_menu.add_command(label="Quit", command=self._exit, accelerator="Ctrl+Q")
 
         # Edit menu
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Edit", menu=edit_menu)
         edit_menu.add_command(label="Undo", command=self._undo, accelerator="Ctrl+Z")
-        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Y")
+        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Shift+Z")
         edit_menu.add_separator()
         edit_menu.add_command(label="Cut", command=self._cut, accelerator="Ctrl+X")
         edit_menu.add_command(label="Copy", command=self._copy, accelerator="Ctrl+C")
         edit_menu.add_command(label="Paste", command=self._paste, accelerator="Ctrl+V")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Select All", command=self._select_all, accelerator="Ctrl+A")
+        edit_menu.add_command(label="Select all", command=self._select_all, accelerator="Ctrl+A")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Find...", command=self._show_find, accelerator="Ctrl+F")
-        edit_menu.add_command(label="Replace...", command=self._show_replace, accelerator="Ctrl+H")
-        edit_menu.add_command(label="Find in Files...", command=self._show_search_in_files, accelerator="Ctrl+Shift+F")
-        edit_menu.add_command(label="Go to Line...", command=self._show_goto, accelerator="Ctrl+G")
-        edit_menu.add_command(label="Go to Symbol...", command=self._show_symbol_search, accelerator="Ctrl+Shift+O")
+        edit_menu.add_command(label="Find\u2026", command=self._show_find, accelerator="Ctrl+F")
+        edit_menu.add_command(label="Replace\u2026", command=self._show_replace, accelerator="Ctrl+H")
+        edit_menu.add_command(label="Find in files\u2026", command=self._show_search_in_files, accelerator="Ctrl+Shift+F")
+        edit_menu.add_command(label="Go to line\u2026", command=self._show_goto, accelerator="Ctrl+G")
+        edit_menu.add_command(label="Go to symbol\u2026", command=self._show_symbol_search, accelerator="Ctrl+Shift+O")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Go to Definition", command=self._goto_definition, accelerator="F12")
-        edit_menu.add_command(label="Find References", command=self._find_references, accelerator="Shift+F12")
+        edit_menu.add_command(label="Go to definition", command=self._goto_definition, accelerator="F12")
+        edit_menu.add_command(label="Find references", command=self._find_references, accelerator="Shift+F12")
         edit_menu.add_separator()
         edit_menu.add_command(label="Indent", command=self._indent, accelerator="Tab")
-        edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
+        edit_menu.add_command(label="Dedent", command=self._dedent)
 
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -162,59 +162,62 @@ class MainWindow(ttk.Frame):
 
         view_menu.add_separator()
         self._sidebar_var = tk.BooleanVar(value=True)
-        view_menu.add_checkbutton(label="Show Sidebar", variable=self._sidebar_var,
+        view_menu.add_checkbutton(label="Show sidebar", variable=self._sidebar_var,
                                    command=self._toggle_sidebar)
         self._outline_var = tk.BooleanVar(value=True)
-        view_menu.add_checkbutton(label="Show Outline", variable=self._outline_var,
+        view_menu.add_checkbutton(label="Show outline", variable=self._outline_var,
                                    command=self._toggle_outline)
         self._shell_var = tk.BooleanVar(value=True)
-        view_menu.add_checkbutton(label="Show Shell", variable=self._shell_var,
+        view_menu.add_checkbutton(label="Show shell", variable=self._shell_var,
                                    command=self._toggle_shell)
         self._debug_var = tk.BooleanVar(value=False)
-        view_menu.add_checkbutton(label="Show Debug Panel", variable=self._debug_var,
+        view_menu.add_checkbutton(label="Show debug panel", variable=self._debug_var,
                                    command=self._toggle_debug)
         self._minimap_var = tk.BooleanVar(value=False)
-        view_menu.add_checkbutton(label="Show Minimap", variable=self._minimap_var,
+        view_menu.add_checkbutton(label="Show minimap", variable=self._minimap_var,
                                    command=self._toggle_minimap)
         view_menu.add_separator()
-        view_menu.add_command(label="Zen Mode", command=self._toggle_zen_mode, accelerator="F11")
-        view_menu.add_command(label="Command Palette...", command=self._show_command_palette, accelerator="Ctrl+Shift+P")
+        view_menu.add_command(label="Zen mode", command=self._toggle_zen_mode, accelerator="F11")
+        view_menu.add_command(label="Command palette\u2026", command=self._show_command_palette, accelerator="Ctrl+Shift+P")
         view_menu.add_separator()
-        view_menu.add_command(label="Preferences...", command=self._show_preferences)
+        view_menu.add_command(label="Next tab", command=lambda: self._cycle_tab(1), accelerator="Ctrl+Tab")
+        view_menu.add_command(label="Previous tab", command=lambda: self._cycle_tab(-1), accelerator="Ctrl+Shift+Tab")
+        view_menu.add_separator()
+        view_menu.add_command(label="Preferences\u2026", command=self._show_preferences)
 
         # Tools menu
         tools_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Tools", menu=tools_menu)
-        tools_menu.add_command(label="Regex Tester...", command=self._show_regex_tester, accelerator="Ctrl+Shift+R")
+        tools_menu.add_command(label="Regex tester\u2026", command=self._show_regex_tester, accelerator="Ctrl+Shift+R")
 
         # Run menu
         run_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Run", menu=run_menu)
-        run_menu.add_command(label="Run File", command=self._run_file, accelerator="F5")
-        run_menu.add_command(label="Run Selection", command=self._run_selection)
+        run_menu.add_command(label="Run file", command=self._run_file, accelerator="F5")
+        run_menu.add_command(label="Run selection", command=self._run_selection)
         run_menu.add_separator()
-        run_menu.add_command(label="Stop Execution", command=self._stop_run)
-        run_menu.add_command(label="Clear Shell", command=self._clear_shell)
-        run_menu.add_command(label="Reset Shell", command=self._reset_shell)
+        run_menu.add_command(label="Stop execution", command=self._stop_run)
+        run_menu.add_command(label="Clear shell", command=self._clear_shell)
+        run_menu.add_command(label="Reset shell", command=self._reset_shell)
 
         # Debug menu
         debug_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Debug", menu=debug_menu)
-        debug_menu.add_command(label="Start Debugging", command=self._start_debug, accelerator="F5")
-        debug_menu.add_command(label="Stop Debugging", command=self._stop_debug, accelerator="Shift+F5")
+        debug_menu.add_command(label="Start debugging", command=self._start_debug)
+        debug_menu.add_command(label="Stop debugging", command=self._stop_debug, accelerator="Shift+F5")
         debug_menu.add_separator()
-        debug_menu.add_command(label="Step Into", command=self._debug_step, accelerator="F11")
-        debug_menu.add_command(label="Step Over", command=self._debug_step_over, accelerator="F10")
-        debug_menu.add_command(label="Step Out", command=self._debug_step_out, accelerator="Shift+F11")
+        debug_menu.add_command(label="Step into", command=self._debug_step, accelerator="F11")
+        debug_menu.add_command(label="Step over", command=self._debug_step_over, accelerator="F10")
+        debug_menu.add_command(label="Step out", command=self._debug_step_out, accelerator="Shift+F11")
         debug_menu.add_command(label="Continue", command=self._debug_continue, accelerator="F5")
         debug_menu.add_separator()
-        debug_menu.add_command(label="Toggle Breakpoint", command=self._toggle_breakpoint, accelerator="F9")
-        debug_menu.add_command(label="Clear All Breakpoints", command=self._clear_breakpoints)
+        debug_menu.add_command(label="Toggle breakpoint", command=self._toggle_breakpoint, accelerator="F9")
+        debug_menu.add_command(label="Clear all breakpoints", command=self._clear_breakpoints)
 
         # Help menu
         help_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Help", menu=help_menu)
-        help_menu.add_command(label="About IdleNext", command=self._show_about)
+        help_menu.add_command(label="About IdleNext\u2026", command=self._show_about)
 
     def _create_layout(self) -> None:
         """Create the main window layout."""
@@ -226,20 +229,13 @@ class MainWindow(ttk.Frame):
         self.main_paned.add(self.sidebar, weight=0)
 
         # Sidebar notebook for file tree and debug panel
-        # (tab strip is hidden while Explorer is the only tab)
-        style = ttk.Style(self.parent)
-        style.layout("Single.TNotebook.Tab", [])
-        style.configure("Single.TNotebook", tabmargins=0, padding=0)
-        self.sidebar_notebook = ttk.Notebook(self.sidebar, style="Single.TNotebook", width=240)
+        self.sidebar_notebook = ttk.Notebook(self.sidebar)
         self.sidebar_notebook.pack(fill="both", expand=True)
 
         # File tree tab
         self.filetree_frame = ttk.Frame(self.sidebar_notebook, style="Sidebar.TFrame")
-        self.sidebar_notebook.add(self.filetree_frame, text="Explorer")
-        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select,
-                                 on_open_folder=self._open_folder,
-                                 on_new_file=self._new_file,
-                                 on_open_recent=self._set_project)
+        self.sidebar_notebook.add(self.filetree_frame, text="Files")
+        self.filetree = FileTree(self.filetree_frame, on_file_select=self._on_file_select)
         self.filetree.pack(fill="both", expand=True)
 
         # Debug panel tab (shown when debugging)
@@ -267,15 +263,6 @@ class MainWindow(ttk.Frame):
             on_new_tab_request=self._new_file,
         )
         self.tab_manager.pack(fill="both", expand=True)
-
-        # Shell
-        self.shell_frame = ttk.Frame(self.center_paned, style="Panel.TFrame")
-        self.center_paned.add(self.shell_frame, weight=1)
-
-        self.shell = PythonShell(self.shell_frame, settings=self.settings)
-        self.shell.pack(fill="both", expand=True)
-        self.shell.set_running_callback(self._on_shell_running_changed)
-
         self.welcome = WelcomeScreen(
             self.tab_manager,
             on_new=self._new_file,
@@ -285,6 +272,15 @@ class MainWindow(ttk.Frame):
             recent_provider=self._existing_recent_files,
         )
         self.tab_manager.set_empty_widget(self.welcome)
+
+        # Shell
+        self.shell_frame = ttk.Frame(self.center_paned, style="Panel.TFrame")
+        self.center_paned.add(self.shell_frame, weight=1)
+
+        self.shell = PythonShell(self.shell_frame, settings=self.settings)
+        self.shell.pack(fill="both", expand=True)
+        self.shell.set_running_callback(self._on_shell_running_changed)
+
         # Right sidebar - Symbol browser (outline)
         self.outline_frame = ttk.Frame(self.main_paned, width=200, style="Sidebar.TFrame")
         self.main_paned.add(self.outline_frame, weight=0)
@@ -314,8 +310,12 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Control-Shift-S>", lambda e: self._save_file_as())
         self.parent.bind("<Control-w>", lambda e: self._close_tab())
         self.parent.bind("<Control-q>", lambda e: self._exit())
+        self.parent.bind("<Control-Tab>", lambda e: self._cycle_tab(1))
+        self.parent.bind("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
+        self.parent.bind("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
 
         # Edit operations
+        self.parent.bind("<Control-a>", self._on_select_all_key)
         self.parent.bind("<Control-f>", lambda e: self._show_find())
         self.parent.bind("<Control-h>", lambda e: self._show_replace())
         self.parent.bind("<Control-g>", lambda e: self._show_goto())
@@ -323,12 +323,8 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
         self.parent.bind("<Control-Shift-F>", lambda e: self._show_search_in_files())
         self.parent.bind("<Control-Shift-P>", lambda e: self._show_command_palette())
-        self.parent.bind("<Control-Tab>", lambda e: self._cycle_tab(1))
-        self.parent.bind("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
-        self.parent.bind("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
 
         # Navigation
-        self.parent.bind("<Control-a>", self._on_select_all_key)
         self.parent.bind("<F12>", lambda e: self._goto_definition())
         self.parent.bind("<Shift-F12>", lambda e: self._find_references())
 
@@ -373,6 +369,13 @@ class MainWindow(ttk.Frame):
 
     def _stop_polling(self) -> None:
         """Cancel every pending after() callback owned by the main window."""
+        split_id = getattr(self, "_split_after_id", None)
+        if split_id is not None:
+            try:
+                self.after_cancel(split_id)
+            except tk.TclError:
+                pass
+            self._split_after_id = None
         if self._debug_poll_id is not None:
             try:
                 self.after_cancel(self._debug_poll_id)
@@ -676,15 +679,6 @@ class MainWindow(ttk.Frame):
         if tab_id:
             self.tab_manager.remove_tab(tab_id)
 
-    def _on_tab_close_request(self, tab_id: str, filepath: Optional[str]) -> bool:
-        """Handle tab close request. Returns True if OK to close."""
-        if not self._confirm_close(tab_id, filepath):
-            return False
-        self._cancel_modified_timer(tab_id)
-        self._editors.pop(tab_id, None)
-        return True
-
-    def _confirm_close(self, tab_id: str, filepath: Optional[str]) -> bool:
     def _cycle_tab(self, step: int) -> str:
         self.tab_manager.select_next(step)
         return "break"
@@ -700,6 +694,15 @@ class MainWindow(ttk.Frame):
     def _existing_recent_files(self) -> List[str]:
         return [p for p in self.settings.get_recent_files() if os.path.exists(p)]
 
+    def _on_tab_close_request(self, tab_id: str, filepath: Optional[str]) -> bool:
+        """Handle tab close request. Returns True if OK to close."""
+        if not self._confirm_close(tab_id, filepath):
+            return False
+        self._cancel_modified_timer(tab_id)
+        self._editors.pop(tab_id, None)
+        return True
+
+    def _confirm_close(self, tab_id: str, filepath: Optional[str]) -> bool:
         """Offer to save a modified tab. True if the tab may be discarded.
 
         Has no side effects on the tab/editor bookkeeping, so a later Cancel
@@ -1017,7 +1020,6 @@ class MainWindow(ttk.Frame):
 
     def _show_preferences(self) -> None:
         """Show preferences dialog."""
-            self.sidebar_notebook.configure(style="TNotebook")
         PreferencesDialog(self.parent, self.settings, on_apply=self._apply_theme)
 
     def _show_about(self) -> None:
@@ -1025,7 +1027,6 @@ class MainWindow(ttk.Frame):
         AboutDialog(self.parent)
 
     # Symbol browser
-            self.sidebar_notebook.configure(style="Single.TNotebook")
 
     def _update_symbol_browser(self) -> None:
         """Update the symbol browser with current editor content."""
@@ -1315,7 +1316,6 @@ class MainWindow(ttk.Frame):
             return self._editors.get(tab_id)
         return None
 
-        self.symbol_browser.select_symbol_at_line(line)
     def open_file(self, filepath: str) -> None:
         """Public method to open a file."""
         self._open_file(filepath)
