@@ -25,21 +25,49 @@ def root():
     r.destroy()
 
 
-def test_dialog_bad_input_changes_nothing_and_keeps_open(root, tmp_path, monkeypatch):
+def test_dialog_bad_input_changes_nothing_and_keeps_open(root, tmp_path):
     from idlenext.core.settings import Settings
     from idlenext.ui.dialogs import preferences as prefs
-    shown = []
-    monkeypatch.setattr(prefs.messagebox, "showerror", lambda *a, **k: shown.append(a))
     st = Settings(config_file=tmp_path / "s.json")
     before = dict(st._settings)
     d = prefs.PreferencesDialog(root, st)
     d.fontsize_var.set("abc")
     d.tabwidth_var.set("4")
     d._ok()
-    assert shown and "Font Size" in shown[0][1]
+    assert "Font Size" in d.error_var.get()  # inline, no popup
+    assert str(d._field_widgets["font_size"].cget("style")) == "Invalid.TSpinbox"
     assert d.winfo_exists()
     assert st._settings == before
     d.fontsize_var.set("14")
+    assert str(d._field_widgets["font_size"].cget("style")) == ""  # editing clears it
+    assert d.error_var.get() == ""
     assert d._apply() is True
     assert st.get("font_size") == 14
     d.destroy()
+
+
+def test_theme_preview_applies_live_and_cancel_reverts(root, tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui.dialogs import preferences as prefs
+    st = Settings(config_file=tmp_path / "s.json")
+    st.set("theme", "light", save=False)
+    applied = []
+    d = prefs.PreferencesDialog(root, st, on_apply=lambda: applied.append(st.get("theme")))
+    d.update()
+    d.theme_var.set("dark")
+    d.theme_combo.event_generate("<<ComboboxSelected>>")
+    assert applied == ["dark"] and st.get("theme") == "dark"
+    d.theme_combo.event_generate("<Escape>")
+    assert applied == ["dark", "light"] and st.get("theme") == "light"
+    assert not d.winfo_exists()
+
+
+def test_enter_applies_and_closes(root, tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui.dialogs import preferences as prefs
+    st = Settings(config_file=tmp_path / "s.json")
+    d = prefs.PreferencesDialog(root, st)
+    d.update()
+    d.fontsize_var.set("15")
+    d.theme_combo.event_generate("<Return>")
+    assert st.get("font_size") == 15 and not d.winfo_exists()

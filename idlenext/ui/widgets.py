@@ -60,7 +60,9 @@ def ensure_styles(widget: tk.Misc) -> None:
         style.map(name, background=[("active", bg)],
                   indicatorcolor=[("disabled", bg), ("selected", t["accent"]),
                                   ("pressed", t["pressed_bg"])],
-                  indicatorbackground=[("selected", t["accent"])],
+                  indicatorbackground=[("disabled", bg), ("selected", t["accent"]),
+                                       ("pressed", t["pressed_bg"])],
+                  indicatorforeground=[("selected", t["text_on_accent"])],
                   bordercolor=[("selected", t["accent"]), ("focus", t["accent"])],
                   foreground=[("disabled", t["text_disabled"])])
     style.configure("DialogGhost.TButton", background=bg, foreground=fg, bordercolor=bg,
@@ -82,6 +84,13 @@ def ensure_styles(widget: tk.Misc) -> None:
               darkcolor=[("selected", t["accent_subtle"]), ("active", t["hover_bg"])],
               bordercolor=[("selected", t["accent"]), ("focus", t["border_strong"])],
               foreground=[("selected", t["accent_text"]), ("active", fg)])
+    # Inline-validation state for inputs
+    for base in ("TEntry", "TSpinbox", "TCombobox"):
+        name = f"Invalid.{base}"
+        style.configure(name, bordercolor=t["error"], lightcolor=t["error"],
+                        darkcolor=t["error"])
+        style.map(name, bordercolor=[("focus", t["error"])], lightcolor=[("focus", t["error"])],
+                  darkcolor=[("focus", t["error"])])
     # Borderless big entry for the command palette
     style.configure("Palette.TEntry", fieldbackground=bg, background=bg, foreground=fg,
                     insertcolor=fg, bordercolor=bg, lightcolor=bg, darkcolor=bg,

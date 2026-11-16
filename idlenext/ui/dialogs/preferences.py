@@ -1,11 +1,13 @@
 """Preferences dialog."""
 
 import tkinter as tk
-from tkinter import messagebox, ttk, font as tkfont
+from tkinter import ttk, font as tkfont
 from typing import Callable, Optional
 
 from idlenext.core.settings import Settings
 from idlenext.services.syntax.themes import get_theme_names
+from idlenext.ui import design
+from idlenext.ui.widgets import Dialog
 
 
 # (setting key, label, min, max) -- mirrors the Spinbox ranges, which do not
@@ -32,8 +34,8 @@ def parse_int_field(raw, label: str, lo: int, hi: int) -> int:
     return value
 
 
-class PreferencesDialog(tk.Toplevel):
-    """Preferences/Settings dialog window."""
+class PreferencesDialog(Dialog):
+    """Preferences dialog: Appearance, Editor and Shell sections on one page."""
 
     def __init__(self, parent, settings: Settings,
                  on_apply: Optional[Callable[[], None]] = None):
@@ -42,176 +44,147 @@ class PreferencesDialog(tk.Toplevel):
         Args:
             parent: Parent window
             settings: Settings instance
-            on_apply: Callback when settings are applied
+            on_apply: Callback when settings are applied (also used to preview a theme)
         """
-        super().__init__(parent)
-
-        self.title("Preferences")
-        self.transient(parent)
-        self.resizable(False, False)
-
+        super().__init__(parent, "Preferences")
         self.settings = settings
         self._on_apply = on_apply
+        self._original_theme = settings.get("theme")
+        self._row = 0
+        self._field_widgets: dict = {}
 
         self._create_widgets()
+        self.add_buttons(("OK", self._ok),
+                         [("Apply", self._apply), ("Cancel", self._cancel_dialog)],
+                         cancel=self._cancel_dialog,
+                         left=[("Reset to defaults", self._reset)])
+        self.protocol("WM_DELETE_WINDOW", self._cancel_dialog)
+        self.present(self.theme_combo)
 
-        # Center on parent
-        self.update_idletasks()
-        x = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
-        y = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{x}+{y}")
+    # -- layout helpers ---------------------------------------------------
+    def _section(self, title: str) -> None:
+        top = design.SP_4 if self._row else 0
+        ttk.Label(self.body, text=title, style="DialogHeading.TLabel").grid(
+            row=self._row, column=0, columnspan=2, sticky="w", pady=(top, design.SP_1))
+        self._row += 1
+        ttk.Separator(self.body, style="Dialog.TSeparator").grid(
+            row=self._row, column=0, columnspan=2, sticky="ew", pady=(0, design.SP_2))
+        self._row += 1
 
-        # Bind escape to close
-        self.bind("<Escape>", lambda e: self.destroy())
+    def _field(self, label: str, widget: tk.Misc, key: Optional[str] = None) -> None:
+        if label:
+            ttk.Label(self.body, text=label, style="Dialog.TLabel").grid(
+                row=self._row, column=0, sticky="w", padx=(0, design.SP_4), pady=3)
+        widget.grid(row=self._row, column=1, sticky="w", pady=3)
+        if key:
+            self._field_widgets[key] = widget
+        self._row += 1
+
+    def _spin(self, var: tk.StringVar, lo: int, hi: int, key: str, width: int = 7) -> ttk.Spinbox:
+        sp = ttk.Spinbox(self.body, from_=lo, to=hi, width=width, textvariable=var)
+        self._field_widgets[key] = sp
+        var.trace_add("write", lambda *a, k=key: self._clear_invalid(k))
+        return sp
+
+    def _check(self, text: str, var: tk.BooleanVar) -> ttk.Checkbutton:
+        return ttk.Checkbutton(self.body, text=text, variable=var, style="Dialog.TCheckbutton")
 
     def _create_widgets(self) -> None:
         """Create dialog widgets."""
-        # Notebook for categories
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True, padx=10, pady=10)
+        s = self.settings
+        families = sorted(tkfont.families(self))
+        self.body.columnconfigure(1, weight=1)
 
-        # Editor tab
-        editor_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(editor_frame, text="Editor")
-        self._create_editor_settings(editor_frame)
+        self._section("Appearance")
+        self.theme_var = tk.StringVar(value=s.get("theme"))
+        self.theme_combo = ttk.Combobox(self.body, textvariable=self.theme_var, width=22,
+                                        state="readonly", values=get_theme_names())
+        self.theme_combo.bind("<<ComboboxSelected>>", lambda e: self._preview_theme())
+        self._field("Theme", self.theme_combo)
+        self.width_var = tk.StringVar(value=s.get("window_width"))
+        self.height_var = tk.StringVar(value=s.get("window_height"))
+        size = ttk.Frame(self.body, style="Dialog.TFrame")
+        self._width_spin = ttk.Spinbox(size, from_=800, to=2560, width=6, textvariable=self.width_var)
+        self._height_spin = ttk.Spinbox(size, from_=600, to=1440, width=6,
+                                        textvariable=self.height_var)
+        self._width_spin.pack(side="left")
+        ttk.Label(size, text="×", style="DialogMuted.TLabel").pack(side="left", padx=design.SP_2)
+        self._height_spin.pack(side="left")
+        self._field_widgets["window_width"] = self._width_spin
+        self._field_widgets["window_height"] = self._height_spin
+        for key, var in (("window_width", self.width_var), ("window_height", self.height_var)):
+            var.trace_add("write", lambda *a, k=key: self._clear_invalid(k))
+        self._field("Window size", size)
+        self.sidebar_var = tk.StringVar(value=s.get("sidebar_width"))
+        self._field("Sidebar width", self._spin(self.sidebar_var, 150, 500, "sidebar_width"))
 
-        # Appearance tab
-        appearance_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(appearance_frame, text="Appearance")
-        self._create_appearance_settings(appearance_frame)
+        self._section("Editor")
+        self.font_var = tk.StringVar(value=s.get("font_family"))
+        font_combo = ttk.Combobox(self.body, textvariable=self.font_var, width=22, values=families)
+        self.font_var.trace_add("write", lambda *a: self._clear_invalid("font_family"))
+        self._field("Font", font_combo, "font_family")
+        self.fontsize_var = tk.StringVar(value=s.get("font_size"))
+        self._field("Font size", self._spin(self.fontsize_var, 8, 72, "font_size"))
+        self.tabwidth_var = tk.StringVar(value=s.get("tab_width"))
+        self._field("Tab width", self._spin(self.tabwidth_var, 1, 8, "tab_width"))
+        self.usetabs_var = tk.BooleanVar(value=s.get("use_tabs"))
+        self.linenums_var = tk.BooleanVar(value=s.get("show_line_numbers"))
+        self.highlight_var = tk.BooleanVar(value=s.get("highlight_current_line"))
+        self.autoindent_var = tk.BooleanVar(value=s.get("auto_indent"))
+        self.autocomplete_var = tk.BooleanVar(value=s.get("auto_complete"))
+        for text, var in (("Use tabs instead of spaces", self.usetabs_var),
+                          ("Show line numbers", self.linenums_var),
+                          ("Highlight current line", self.highlight_var),
+                          ("Auto-indent", self.autoindent_var),
+                          ("Enable code completion", self.autocomplete_var)):
+            self._field("", self._check(text, var))
 
-        # Shell tab
-        shell_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(shell_frame, text="Shell")
-        self._create_shell_settings(shell_frame)
+        self._section("Shell and run")
+        self.shellfont_var = tk.StringVar(value=s.get("shell_font_family"))
+        shell_combo = ttk.Combobox(self.body, textvariable=self.shellfont_var, width=22,
+                                   values=families)
+        self.shellfont_var.trace_add("write", lambda *a: self._clear_invalid("shell_font_family"))
+        self._field("Font", shell_combo, "shell_font_family")
+        self.shellfontsize_var = tk.StringVar(value=s.get("shell_font_size"))
+        self._field("Font size", self._spin(self.shellfontsize_var, 8, 72, "shell_font_size"))
+        self.shellheight_var = tk.StringVar(value=s.get("shell_height"))
+        self._field("Panel height", self._spin(self.shellheight_var, 100, 500, "shell_height"))
 
-        # Buttons
-        buttons_frame = ttk.Frame(self)
-        buttons_frame.pack(fill="x", padx=10, pady=10)
+        self.error_var = tk.StringVar()
+        self.error_label = ttk.Label(self.body, textvariable=self.error_var,
+                                     style="DialogError.TLabel", wraplength=360, justify="left")
+        self.error_label.grid(row=self._row, column=0, columnspan=2, sticky="w",
+                              pady=(design.SP_3, 0))
+        self._row += 1
 
-        ttk.Button(buttons_frame, text="Apply",
-                   command=self._apply).pack(side="right", padx=5)
-        ttk.Button(buttons_frame, text="Cancel",
-                   command=self.destroy).pack(side="right", padx=5)
-        ttk.Button(buttons_frame, text="OK",
-                   command=self._ok).pack(side="right", padx=5)
-        ttk.Button(buttons_frame, text="Reset to Defaults",
-                   command=self._reset).pack(side="left", padx=5)
+    # -- validation (inline) ------------------------------------------------
+    def _mark_invalid(self, key: str, message: str) -> None:
+        self.error_var.set(message)
+        w = self._field_widgets.get(key)
+        if w is not None:
+            kind = w.winfo_class()  # TEntry / TSpinbox / TCombobox
+            w.configure(style=f"Invalid.{kind}")
+            w.focus_set()
 
-    def _create_editor_settings(self, parent: ttk.Frame) -> None:
-        """Create editor settings widgets."""
-        row = 0
+    def _clear_invalid(self, key: str) -> None:
+        w = self._field_widgets.get(key)
+        if w is not None and str(w.cget("style")).startswith("Invalid."):
+            w.configure(style="")
+            self.error_var.set("")
 
-        # Font family
-        ttk.Label(parent, text="Font:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.font_var = tk.StringVar(value=self.settings.get("font_family"))
-        font_combo = ttk.Combobox(parent, textvariable=self.font_var, width=20)
-        font_combo['values'] = sorted(tkfont.families())
-        font_combo.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
+    # -- theme preview --------------------------------------------------------
+    def _preview_theme(self) -> None:
+        """Re-theme the whole app live; reverted if the dialog is cancelled."""
+        self.settings.set("theme", self.theme_var.get(), save=False)
+        if self._on_apply:
+            self._on_apply()
 
-        # Font size
-        ttk.Label(parent, text="Font Size:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.fontsize_var = tk.StringVar(value=self.settings.get("font_size"))
-        fontsize_spin = ttk.Spinbox(parent, from_=8, to=72, width=5,
-                                     textvariable=self.fontsize_var)
-        fontsize_spin.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Tab width
-        ttk.Label(parent, text="Tab Width:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.tabwidth_var = tk.StringVar(value=self.settings.get("tab_width"))
-        tabwidth_spin = ttk.Spinbox(parent, from_=1, to=8, width=5,
-                                     textvariable=self.tabwidth_var)
-        tabwidth_spin.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Use tabs
-        self.usetabs_var = tk.BooleanVar(value=self.settings.get("use_tabs"))
-        ttk.Checkbutton(parent, text="Use tabs instead of spaces",
-                        variable=self.usetabs_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Show line numbers
-        self.linenums_var = tk.BooleanVar(value=self.settings.get("show_line_numbers"))
-        ttk.Checkbutton(parent, text="Show line numbers",
-                        variable=self.linenums_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Highlight current line
-        self.highlight_var = tk.BooleanVar(value=self.settings.get("highlight_current_line"))
-        ttk.Checkbutton(parent, text="Highlight current line",
-                        variable=self.highlight_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Auto-indent
-        self.autoindent_var = tk.BooleanVar(value=self.settings.get("auto_indent"))
-        ttk.Checkbutton(parent, text="Auto-indent",
-                        variable=self.autoindent_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Auto-complete
-        self.autocomplete_var = tk.BooleanVar(value=self.settings.get("auto_complete"))
-        ttk.Checkbutton(parent, text="Enable code completion",
-                        variable=self.autocomplete_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-
-    def _create_appearance_settings(self, parent: ttk.Frame) -> None:
-        """Create appearance settings widgets."""
-        row = 0
-
-        # Theme
-        ttk.Label(parent, text="Theme:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.theme_var = tk.StringVar(value=self.settings.get("theme"))
-        theme_combo = ttk.Combobox(parent, textvariable=self.theme_var, width=20,
-                                    state="readonly")
-        theme_combo['values'] = get_theme_names()
-        theme_combo.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Window size
-        ttk.Label(parent, text="Default Window Size:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        size_frame = ttk.Frame(parent)
-        size_frame.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-
-        self.width_var = tk.StringVar(value=self.settings.get("window_width"))
-        ttk.Spinbox(size_frame, from_=800, to=2560, width=6,
-                    textvariable=self.width_var).pack(side="left")
-        ttk.Label(size_frame, text=" x ").pack(side="left")
-        self.height_var = tk.StringVar(value=self.settings.get("window_height"))
-        ttk.Spinbox(size_frame, from_=600, to=1440, width=6,
-                    textvariable=self.height_var).pack(side="left")
-        row += 1
-
-        # Sidebar width
-        ttk.Label(parent, text="Sidebar Width:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.sidebar_var = tk.StringVar(value=self.settings.get("sidebar_width"))
-        ttk.Spinbox(parent, from_=150, to=500, width=6,
-                    textvariable=self.sidebar_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-
-    def _create_shell_settings(self, parent: ttk.Frame) -> None:
-        """Create shell settings widgets."""
-        row = 0
-
-        # Shell font family
-        ttk.Label(parent, text="Shell Font:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.shellfont_var = tk.StringVar(value=self.settings.get("shell_font_family"))
-        font_combo = ttk.Combobox(parent, textvariable=self.shellfont_var, width=20)
-        font_combo['values'] = sorted(tkfont.families())
-        font_combo.grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Shell font size
-        ttk.Label(parent, text="Shell Font Size:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.shellfontsize_var = tk.StringVar(value=self.settings.get("shell_font_size"))
-        ttk.Spinbox(parent, from_=8, to=72, width=5,
-                    textvariable=self.shellfontsize_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
-        row += 1
-
-        # Shell height
-        ttk.Label(parent, text="Shell Height:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.shellheight_var = tk.StringVar(value=self.settings.get("shell_height"))
-        ttk.Spinbox(parent, from_=100, to=500, width=6,
-                    textvariable=self.shellheight_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
+    def _cancel_dialog(self) -> None:
+        if self.settings.get("theme") != self._original_theme:
+            self.settings.set("theme", self._original_theme, save=False)
+            if self._on_apply:
+                self._on_apply()
+        self.destroy()
 
     def _collect_ints(self) -> dict:
         """Validate all numeric fields; raises ValueError naming the first bad one."""
@@ -221,19 +194,28 @@ class PreferencesDialog(tk.Toplevel):
             "sidebar_width": self.sidebar_var, "shell_font_size": self.shellfontsize_var,
             "shell_height": self.shellheight_var,
         }
-        return {key: parse_int_field(raw[key].get(), label, lo, hi)
-                for key, label, lo, hi in INT_FIELDS}
+        out = {}
+        for key, label, lo, hi in INT_FIELDS:
+            try:
+                out[key] = parse_int_field(raw[key].get(), label, lo, hi)
+            except ValueError as e:
+                e.key = key  # lets the dialog flag the offending field inline
+                raise
+        return out
 
     def _apply(self) -> bool:
         """Validate and apply settings. Returns False (and changes nothing) on bad input."""
+        self.error_var.set("")
         try:
             ints = self._collect_ints()
         except ValueError as e:
-            messagebox.showerror("Invalid setting", str(e), parent=self)
+            self._mark_invalid(getattr(e, "key", None), str(e))
             return False
-        if not self.font_var.get().strip() or not self.shellfont_var.get().strip():
-            messagebox.showerror("Invalid setting", "Font family must not be empty.", parent=self)
-            return False
+        for key, var in (("font_family", self.font_var),
+                         ("shell_font_family", self.shellfont_var)):
+            if not var.get().strip():
+                self._mark_invalid(key, "Font family must not be empty.")
+                return False
 
         # Editor settings
         self.settings.set("font_family", self.font_var.get(), save=False)
@@ -260,7 +242,7 @@ class PreferencesDialog(tk.Toplevel):
         try:
             self.settings.save()
         except OSError as e:
-            messagebox.showerror("Could not save settings", str(e), parent=self)
+            self.error_var.set(f"Could not save settings: {e}")
             return False
 
         if self._on_apply:
@@ -275,6 +257,8 @@ class PreferencesDialog(tk.Toplevel):
     def _reset(self) -> None:
         """Reset to default settings."""
         self.settings.reset()
+        self._original_theme = self.settings.get("theme")
+        self.error_var.set("")
 
         # Update UI
         self.font_var.set(self.settings.get("font_family"))
