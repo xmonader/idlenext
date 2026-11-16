@@ -1,171 +1,87 @@
 # IdleNext
 
-A modern, beginner-friendly Python IDE built with Tkinter, designed as an improved alternative to Python IDLE.
+A beginner-friendly Python IDE built with Tkinter, aimed at being a more
+usable alternative to IDLE.
 
 ## Features
 
-- **Syntax Highlighting**: Beautiful syntax coloring with multiple themes (Light, Dark, Monokai, Solarized)
-- **Code Completion**: Smart completions powered by Jedi (optional) with fallback to keyword completion
-- **Symbol Browser**: Outline view showing classes, functions, and variables with click-to-navigate
-- **Go to Definition**: Jump to symbol definitions (F12) and find references (Shift+F12)
-- **Integrated Debugger**: Set breakpoints, step through code, inspect variables
-- **Python Shell**: Interactive REPL with command history
-- **Multi-file Support**: Work with multiple files using tabs
-- **Project Browser**: File tree sidebar for easy navigation
-- **Find & Replace**: Search and replace with regex support
-- **Regex Tester**: Interactive regex testing tool with match highlighting
-- **Customizable**: Preferences for fonts, themes, indentation, and more
+- Syntax highlighting with several themes (Light, Dark, Monokai, Solarized Light/Dark)
+- Code completion: Jedi-based when the `completion` extra is installed
+- Symbol browser (outline) and Go to Symbol
+- Go to Definition (F12) and Find References (Shift+F12)
+- Integrated debugger with breakpoints, stepping and a debug panel
+- Python shell (REPL) and Run File / Run Selection
+- Tabs, file tree sidebar, find/replace (with regex), find in files
+- Regex tester and command palette (Ctrl+Shift+P)
+
+## Requirements
+
+- Python 3.14
+- Tkinter (on Debian/Ubuntu: `sudo apt install python3-tk`)
+- Optional: Jedi, for richer code completion
 
 ## Installation
 
-### From Source
-
 ```bash
-git clone https://github.com/yourusername/idlenext.git
+git clone <repository-url> idlenext
 cd idlenext
-pip install -e .
-```
-
-### With Code Completion Support
-
-For enhanced code completion, install with the `completion` extra:
-
-```bash
-pip install -e ".[completion]"
+pip install -e .               # or: pip install -e ".[completion]" for Jedi
 ```
 
 ## Usage
 
-### Command Line
-
 ```bash
-# Launch IdleNext
-idlenext
-
-# Open a file directly
-idlenext path/to/script.py
-
-# Run as module
+idlenext                       # launch
+idlenext path/to/script.py     # open files on startup (missing paths are reported and skipped)
 python -m idlenext
 ```
 
-### Basic Operations
+### Editing
 
-- **New File**: Ctrl+N
-- **Open File**: Ctrl+O
-- **Save**: Ctrl+S
-- **Save As**: Ctrl+Shift+S
-- **Close Tab**: Ctrl+W
-- **Undo/Redo**: Ctrl+Z / Ctrl+Y
-- **Find**: Ctrl+F
-- **Replace**: Ctrl+H
-- **Go to Line**: Ctrl+G
-- **Go to Symbol**: Ctrl+Shift+O
-- **Go to Definition**: F12
-- **Find References**: Shift+F12
-- **Regex Tester**: Ctrl+Shift+R
-- **Code Completion**: Ctrl+Space or type '.'
+- Save: Ctrl+S. Files keep their original encoding (a UTF-8 BOM, UTF-16, or
+  Latin-1 fallback for non-UTF-8 files) and line endings (LF, CRLF, CR).
+- Completion: Ctrl+Space, or type `.`.
+- Escape exits Zen Mode (View > Zen Mode, F11 when no debug session is running).
 
-### Running Code
+### Running code
 
-- **Run File**: F5
-- **Debug File**: F5 (with debug panel visible)
-- **Run Selection**: Select code, then Run > Run Selection
+- **Run File** (F5): runs the current file in a fresh child Python process,
+  with the file's directory as working directory. The file is saved first if modified.
+- **Run Selection**: runs the selected text in the shell's child process.
+- **Stop Execution** (Run menu) kills the running Run File or Run Selection process.
+- Shell input goes to the child; Ctrl+D ends input (exits the REPL).
+
+User code never runs inside the IDE process.
 
 ### Debugging
 
-- **Toggle Breakpoint**: F9 or click the line number margin
-- **Step Into**: F11
-- **Step Over**: F10
-- **Step Out**: Shift+F11
-- **Continue**: F5
-- **Stop Debugging**: Shift+F5
+- **Start Debugging** (F5 while the Debug panel is shown; View > Show Debug Panel): the
+  debugger runs the file in a child process and runs to the first breakpoint
+  (or to completion if none is set).
+- **Step Into** (Debug menu, starts paused on the first line when no session is
+  running). While a session runs, F11 steps into.
+- **Step Over** (F10), **Step Out** (Shift+F11), **Continue** (F5), **Stop Debugging** (Shift+F5).
+- **Toggle Breakpoint**: F9 or click the line-number margin.
 
-## Themes
+Known limitation: the debuggee's stdin is `/dev/null`, so `input()` raises EOFError.
 
-IdleNext comes with several built-in themes:
+## Settings
 
-- **Light**: Classic light theme (default)
-- **Dark**: Modern dark theme
-- **Monokai**: Popular colorful dark theme
-- **Solarized Light**: Solarized color scheme (light variant)
-- **Solarized Dark**: Solarized color scheme (dark variant)
-
-Change themes via View > Theme menu.
-
-## Configuration
-
-Settings are stored in `~/.idlenext/settings.json`. You can edit preferences through View > Preferences.
-
-### Configurable Options
-
-- Font family and size
-- Tab width (spaces vs tabs)
-- Line numbers visibility
-- Current line highlighting
-- Auto-indent
-- Code completion on/off
-- Window and panel sizes
-
-## Requirements
-
-- Python 3.8+
-- Tkinter (usually included with Python)
-- Optional: Jedi (for enhanced code completion)
+Settings are stored in `~/.idlenext/settings.json`; edit them via View > Preferences.
+Options include font family and size, tab width and tabs vs. spaces, line
+numbers, current-line highlighting, auto-indent, auto-completion, theme, and
+window/panel sizes.
 
 ## Development
 
-### Running Tests
-
 ```bash
-pip install -e ".[dev]"
-pytest tests/
+make test       # creates .venv, installs dev extras (pytest, ruff, jedi), runs tests
+make lint       # ruff check (bug-class rules, see pyproject.toml)
+make build      # sdist + wheel
 ```
 
-### Project Structure
-
-```
-idlenext/
-├── __init__.py              # Package init, version
-├── __main__.py              # Entry point
-├── app.py                   # Main application class
-├── core/
-│   ├── settings.py          # Configuration management
-│   ├── project.py           # Project/workspace management
-│   └── utils.py             # Utilities
-├── ui/
-│   ├── main_window.py       # Main window
-│   ├── editor.py            # Code editor widget
-│   ├── shell.py             # Python REPL
-│   ├── filetree.py          # File browser
-│   ├── tab_manager.py       # Tab management
-│   ├── debug_panel.py       # Debugger UI
-│   ├── status_bar.py        # Status bar
-│   └── dialogs/             # Dialog windows
-├── services/
-│   ├── syntax/
-│   │   ├── highlighter.py   # Syntax highlighting
-│   │   └── themes.py        # Theme definitions
-│   ├── completion/
-│   │   ├── completer.py     # Code completion
-│   │   └── popup.py         # Completion popup
-│   └── debugger/
-│       ├── debugger.py      # Debug session
-│       └── breakpoints.py   # Breakpoint management
-└── resources/
-    └── themes/              # Theme files
-```
+The test suite uses a display; on headless machines run it under `xvfb-run -a pytest -q`.
 
 ## License
 
-MIT License - see LICENSE file for details.
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-## Acknowledgments
-
-- Inspired by Python IDLE
-- Uses design patterns from IDLE's text processing
-- Themes inspired by popular editors
+MIT (see `license` in `pyproject.toml`).
