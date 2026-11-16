@@ -369,3 +369,43 @@ def test_real_debug_run_output_reaches_shell(env, tmp_path):
                for i in range(0, len(ranges), 2))
     assert not win.debugger.is_running
     win.debugger.stop()
+
+
+def _pump(root, cond, timeout=15.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        root.update()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _type_in_shell(win, line):
+    win.shell.text.mark_set("insert", "end-1c")
+    win.shell.text.insert("insert", line)
+    win.shell._on_return(None)
+
+
+def test_shell_line_reaches_debuggee_stdin_and_releases_after(env, tmp_path):
+    root, win = env
+    p = tmp_path / "ask.py"
+    p.write_text("print('got', input())\n", encoding="utf-8")
+    win._open_file(str(p))
+    win._start_debug()
+    assert win.shell._stdin_target is not None
+    _type_in_shell(win, "ping")
+    assert _pump(root, lambda: "got ping" in win.shell.text.get("1.0", "end"))
+    assert _pump(root, lambda: win.shell._stdin_target is None)
+
+
+def test_step_into_without_session_starts_paused_on_entry(env, tmp_path):
+    root, win = env
+    p = tmp_path / "two.py"
+    p.write_text("x = 1\ny = 2\n", encoding="utf-8")
+    win._open_file(str(p))
+    win._debug_step()
+    assert _pump(root, lambda: win.debugger.is_running and win.debugger._session.paused)
+    assert win.debug_panel is not None
+    win._stop_debug()

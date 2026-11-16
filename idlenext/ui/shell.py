@@ -289,6 +289,8 @@ class PythonShell(ttk.Frame):
         self._worker: Optional[_Proc] = None
         self._worker_busy = False
         self._script: Optional[_Proc] = None
+        # External stdin owner (the debuggee): (send(text) -> bool, close())
+        self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
         self._closed = False
 
@@ -534,6 +536,11 @@ class PythonShell(ttk.Frame):
         self._lock_input()
 
         # A running program owns stdin: forward the line to it.
+        if self._stdin_target is not None:
+            if not self._stdin_target[0](command + "\n"):
+                self._write("[stdin closed]\n", "stderr")
+                self._lock_input()
+            return "break"
         target = self._script if self._script is not None else (
             self._worker if self._worker_busy else None)
         if target is not None:
@@ -634,6 +641,9 @@ class PythonShell(ttk.Frame):
 
     def _on_eof(self, event) -> Optional[str]:
         """Handle Ctrl+D: close stdin of a running script."""
+        if self._stdin_target is not None:
+            self._stdin_target[1]()
+            return "break"
         if self._script is not None:
             self._script.close_stdin()
             return "break"
@@ -737,6 +747,11 @@ class PythonShell(ttk.Frame):
         """
         if text:
             self._write_output(text, "stderr" if is_error else "stdout")
+
+    def set_stdin_target(self, send=None, close=None) -> None:
+        """Route typed lines (and Ctrl+D) to an external process, e.g. the
+        debuggee. Call with no arguments to restore normal REPL behaviour."""
+        self._stdin_target = (send, close) if send is not None else None
 
     def show_prompt(self) -> None:
         """Show a fresh prompt unless user code currently owns the shell."""

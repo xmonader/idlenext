@@ -992,8 +992,8 @@ class MainWindow(ttk.Frame):
 
     # Debug operations
 
-    def _start_debug(self) -> None:
-        """Start debugging the current file."""
+    def _start_debug(self, stop_on_entry: bool = False) -> None:
+        """Start debugging the current file (optionally paused on entry)."""
         editor = self._get_current_editor()
         if not editor:
             return
@@ -1019,8 +1019,9 @@ class MainWindow(ttk.Frame):
         # Start debugger
         self.debug_panel.on_debug_start()
         self.shell.write_output(f"\n[Debugging {editor.filepath}]\n")
+        self.shell.set_stdin_target(self.debugger.send_input, self.debugger.close_input)
         try:
-            self.debugger.start_file(editor.filepath)
+            self.debugger.start_file(editor.filepath, stop_on_entry=stop_on_entry)
         except Exception as e:
             logging.getLogger(__name__).exception("Could not start debugger")
             messagebox.showerror("Debug", f"Could not start debugging:\n{e}")
@@ -1033,9 +1034,11 @@ class MainWindow(ttk.Frame):
         self._clear_debug_display()
 
     def _debug_step(self) -> None:
-        """Step into."""
+        """Step into; with no session, start debugging paused on entry."""
         if self.debugger.is_running:
             self.debugger.step()
+        else:
+            self._start_debug(stop_on_entry=True)
 
     def _debug_step_over(self) -> None:
         """Step over."""
@@ -1124,7 +1127,8 @@ class MainWindow(ttk.Frame):
             self._clear_debug_display()
 
     def _clear_debug_display(self) -> None:
-        """Clear debug indicators from editors."""
+        """Clear debug indicators from editors and release the shell's stdin."""
+        self.shell.set_stdin_target()
         for editor in self._editors.values():
             editor.set_current_debug_line(None)
 

@@ -201,3 +201,14 @@ def test_reset_clears_state(root, shell):
     shell.reset()
     type_line(shell, "print(y)")
     assert wait_until(root, lambda: "NameError" in content(shell))
+
+
+def test_stdin_target_receives_lines_and_eof_instead_of_repl(root, shell):
+    got, closed = [], []
+    shell.set_stdin_target(lambda t: got.append(t) or True, lambda: closed.append(1))
+    type_line(shell, "1 + 1")
+    assert got == ["1 + 1\n"]
+    assert not shell._worker_busy and shell._worker is None
+    assert shell._on_eof(None) == "break" and closed == [1]
+    shell.set_stdin_target()
+    assert shell._on_eof(None) is None
