@@ -60,3 +60,37 @@ def test_dialog_highlights_and_survives_destroy(root):
     root.update()
     time.sleep(0.4)
     root.update()  # must not raise
+
+
+def test_dialog_enter_runs_test_once_and_errors_use_error_style(root):
+    from idlenext.ui.dialogs.regex_tester import RegexTesterDialog
+    d = RegexTesterDialog(root)
+    d.update()
+    d.set_test_string("a1 b2")
+    runs = []
+    orig = d._run_test
+    d._run_test = lambda: (runs.append(1), orig())[1]
+    d.buttons["Test"].configure(command=d._run_test)
+    d._primary = d._run_test
+    d.pattern_var.set(r"\w(\d)")
+    d.pattern_entry.event_generate("<Return>")
+    assert len(runs) == 1 and d.status_var.get() == "Found 2 match(es)"
+    assert str(d.status_label.cget("style")) == "DialogSmall.TLabel"
+    d.pattern_var.set("(")
+    d._run_test()
+    assert d.status_var.get().startswith("Error:")
+    assert str(d.status_label.cget("style")) == "DialogError.TLabel"
+    d.destroy()
+
+
+def test_dialog_match_tags_follow_theme_switch(root):
+    from idlenext.ui import design
+    from idlenext.ui.dialogs.regex_tester import RegexTesterDialog
+    design.apply_appearance(root, "light")
+    d = RegexTesterDialog(root)
+    light = d.test_text.tag_cget("match", "background")
+    design.apply_appearance(root, "dark")
+    root.update()
+    assert d.test_text.tag_cget("match", "background") != light
+    assert d.test_text.cget("background") == design.DARK["input_bg"]
+    d.destroy()

@@ -84,6 +84,11 @@ def ensure_styles(widget: tk.Misc) -> None:
               darkcolor=[("selected", t["accent_subtle"]), ("active", t["hover_bg"])],
               bordercolor=[("selected", t["accent"]), ("focus", t["border_strong"])],
               foreground=[("selected", t["accent_text"]), ("active", fg)])
+    style.configure("Dialog.Treeview", background=t["input_bg"], fieldbackground=t["input_bg"],
+                    foreground=fg, font=f("code_small"), borderwidth=0,
+                    rowheight=max(f("code_small").metrics("linespace") + 8, 22))
+    style.map("Dialog.Treeview", background=[("selected", t["selection_bg"])],
+              foreground=[("selected", t["selection_fg"])])
     # Inline-validation state for inputs
     for base in ("TEntry", "TSpinbox", "TCombobox"):
         name = f"Invalid.{base}"
@@ -330,3 +335,11 @@ class Dialog(tk.Toplevel):
             self._primary()
             return "break"
         return None
+
+
+def tint(color: str, base: str, amount: float) -> str:
+    """Blend ``color`` over ``base`` (both #RRGGBB) by ``amount`` in 0..1."""
+    c, b = color.lstrip("#"), base.lstrip("#")
+    mixed = [round(int(c[i:i + 2], 16) * amount + int(b[i:i + 2], 16) * (1 - amount))
+             for i in (0, 2, 4)]
+    return "#%02X%02X%02X" % tuple(mixed)
