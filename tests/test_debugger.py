@@ -381,3 +381,29 @@ def test_stop_on_entry_pauses_on_first_line(tmp_path):
     dbg.start_file(path, stop_on_entry=True)
     assert rec.finished.wait(15)
     assert rec.lines() == [1]
+
+
+def test_debuggee_input_receives_sent_line_and_eof(tmp_path):
+    path = write(tmp_path, """
+        a = input()
+        print("got:" + a)
+        try:
+            input()
+        except EOFError:
+            print("eof")
+        """)
+    dbg = IdleNextDebugger()
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    assert dbg.send_input("héllo\n")
+    deadline = time.time() + 10
+    while "got:" not in rec.output() and time.time() < deadline:
+        time.sleep(0.05)
+    dbg.close_input()
+    assert rec.finished.wait(15)
+    assert rec.output() == "got:héllo\neof\n"
+    assert dbg.send_input("x\n") is False
+
+
+def test_send_input_without_session_returns_false():
+    assert IdleNextDebugger().send_input("x\n") is False

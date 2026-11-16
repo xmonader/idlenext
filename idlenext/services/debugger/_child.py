@@ -2,7 +2,7 @@
 
 Launched as ``python -u _child.py <cmd_fd> <evt_fd>`` by IdleNextDebugger.
 Standard library only; deliberately does not import idlenext. The debuggee's
-own stdout/stderr are ordinary pipes handled by the parent; stdin is /dev/null.
+own stdout/stderr are ordinary pipes handled by the parent; stdin is a pipe the parent feeds (send_input).
 
 Parent -> child (cmd_fd), one JSON object per line:
   {"cmd": "init", "path": str, "code": str|null, "filename": str, "breakpoints": BPS,

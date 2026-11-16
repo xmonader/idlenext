@@ -88,6 +88,7 @@ class _Session:
         self.cmd_w = cmd_w
         self.evt_r = evt_r
         self.write_lock = threading.Lock()
+        self.stdin_lock = threading.Lock()
         self.paused = False
         self.stop_requested = False
         self.finished_sent = False
@@ -232,6 +233,7 @@ class IdleNextDebugger:
                 s.cmd_w.close()
             except OSError:
                 pass
+        self._close_stdin(s)
         with _live_lock:
             _live_procs.discard(s.proc)
         for q in list(s.pending.values()):
@@ -245,6 +247,14 @@ class IdleNextDebugger:
         if s.stop_requested:
             self._emit(DebugEvent(type="stopped"))
         self._emit(DebugEvent(type="finished"))
+
+    @staticmethod
+    def _close_stdin(s: _Session) -> None:
+        with s.stdin_lock:
+            try:
+                s.proc.stdin.close()
+            except (OSError, ValueError, AttributeError):
+                pass
 
     @staticmethod
     def _terminate(proc: subprocess.Popen, grace: float = 0.5) -> None:
@@ -291,7 +301,7 @@ class IdleNextDebugger:
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-u", _CHILD, str(cmd_r), str(evt_w)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, pass_fds=(cmd_r, evt_w),
                 cwd=cwd, env=env,
             )
@@ -317,6 +327,26 @@ class IdleNextDebugger:
         t = threading.Thread(target=self._read_events, args=(s,), daemon=True)
         s.threads.append(t)
         t.start()
+
+    def send_input(self, text: str) -> bool:
+        """Write text to the debuggee's stdin. False if there is no live session
+        or its stdin is closed."""
+        s = self._session
+        if s is None:
+            return False
+        with s.stdin_lock:
+            try:
+                s.proc.stdin.write(text.encode("utf-8"))
+                s.proc.stdin.flush()
+                return True
+            except (OSError, ValueError):  # child gone / stdin closed
+                return False
+
+    def close_input(self) -> None:
+        """Close the debuggee's stdin (EOF for input())."""
+        s = self._session
+        if s is not None:
+            self._close_stdin(s)
 
     def stop(self) -> None:
         """Kill the debuggee (terminate, then kill) and wait for cleanup."""
