@@ -1,0 +1,113 @@
+"""Tests for MainWindow quit/save/callback-error handling."""
+
+import os
+import tkinter as tk
+from tkinter import messagebox
+
+import pytest
+
+from idlenext.core.settings import Settings
+from idlenext.ui.main_window import MainWindow
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    settings = Settings(tmp_path / "settings.json")
+    win = MainWindow(root, settings)
+    yield root, win
+    try:
+        win.shell.shutdown()
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def open_modified(win, path, text="x = 1\n"):
+    path.write_text("old\n", encoding="utf-8")
+    win._open_file(str(path))
+    tab_id = win.tab_manager.get_current_tab_id()
+    editor = win._editors[tab_id]
+    editor.set_text(text)
+    win.tab_manager.set_modified(tab_id, True)
+    return tab_id, editor
+
+
+def test_exit_cancel_aborts_quit_and_keeps_tabs_usable(env, tmp_path, monkeypatch):
+    root, win = env
+    t1, e1 = open_modified(win, tmp_path / "a.py", "a = 1\n")
+    t2, e2 = open_modified(win, tmp_path / "b.py", "b = 2\n")
+    answers = iter([True, None])  # save first tab, cancel on second
+    monkeypatch.setattr(messagebox, "askyesnocancel", lambda *a, **k: next(answers))
+    destroyed = []
+    monkeypatch.setattr(win.parent, "destroy", lambda: destroyed.append(1))
+
+    win._exit()
+
+    assert not destroyed
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "a = 1\n"
+    # Both editors still registered: the cancelled quit must not orphan tab 1
+    assert t1 in win._editors and t2 in win._editors
+
+
+def test_exit_saves_and_destroys_and_kills_children(env, tmp_path, monkeypatch):
+    root, win = env
+    open_modified(win, tmp_path / "a.py", "a = 1\n")
+    monkeypatch.setattr(messagebox, "askyesnocancel", lambda *a, **k: True)
+    win.shell.run_selection("1")
+    root.update()
+    worker = win.shell._worker
+    destroyed = []
+    monkeypatch.setattr(win.parent, "destroy", lambda: destroyed.append(1))
+
+    win._exit()
+
+    assert destroyed
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "a = 1\n"
+    assert worker.popen.poll() is not None
+
+
+def test_failed_save_does_not_truncate_existing_file(env, tmp_path, monkeypatch):
+    root, win = env
+    tab_id, editor = open_modified(win, tmp_path / "a.py", "new\n")
+    errors = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: errors.append(a))
+
+    def boom(fd):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "fsync", boom)
+
+    assert win._do_save(tab_id, str(tmp_path / "a.py")) is False
+    assert errors
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "old\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".idlenext-")] == []
+
+
+def test_save_preserves_file_mode_and_content(env, tmp_path):
+    root, win = env
+    p = tmp_path / "a.py"
+    p.write_text("old\n", encoding="utf-8")
+    os.chmod(p, 0o755)
+    win._open_file(str(p))
+    tab_id = win.tab_manager.get_current_tab_id()
+    win._editors[tab_id].set_text("héllo\n")
+    assert win._do_save(tab_id, str(p))
+    assert p.read_text(encoding="utf-8") == "héllo\n"
+    assert os.stat(p).st_mode & 0o777 == 0o755
+
+
+def test_callback_exception_is_surfaced(env, monkeypatch):
+    root, win = env
+    shown = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: shown.append(a))
+
+    def bad():
+        raise ValueError("kaboom")
+    root.after(0, bad)
+    for _ in range(5):
+        root.update()
+    assert shown and "kaboom" in shown[0][1]

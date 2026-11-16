@@ -1,6 +1,8 @@
 """Main window for IdleNext."""
 
+import logging
 import os
+import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional, Dict, List
@@ -10,7 +12,7 @@ from idlenext.core.project import Project
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
-from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer, Diagnostic
+from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import CodeEditor
 from idlenext.ui.shell import PythonShell
@@ -18,7 +20,6 @@ from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.status_bar import StatusBar
 from idlenext.ui.debug_panel import DebugPanel
-from idlenext.ui.minimap import Minimap
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -50,6 +51,10 @@ class MainWindow(ttk.Frame):
         self.debugger.set_event_callback(self._on_debug_event)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
+
+        # Surface exceptions raised in Tk callbacks instead of losing them
+        self._in_callback_error = False
+        parent.report_callback_exception = self._report_callback_exception
 
         # Create UI
         self._create_menu()
@@ -165,6 +170,7 @@ class MainWindow(ttk.Frame):
         run_menu.add_command(label="Run File", command=self._run_file, accelerator="F5")
         run_menu.add_command(label="Run Selection", command=self._run_selection)
         run_menu.add_separator()
+        run_menu.add_command(label="Stop Execution", command=self._stop_run)
         run_menu.add_command(label="Clear Shell", command=self._clear_shell)
         run_menu.add_command(label="Reset Shell", command=self._reset_shell)
 
@@ -305,6 +311,24 @@ class MainWindow(ttk.Frame):
         self.settings.theme = theme_name
         self._apply_theme()
 
+    def _report_callback_exception(self, exc_type, exc_value, exc_tb) -> None:
+        """Log an exception from a Tk callback and tell the user."""
+        logging.getLogger(__name__).error(
+            "Unhandled exception in Tk callback",
+            exc_info=(exc_type, exc_value, exc_tb))
+        if self._in_callback_error:
+            return
+        self._in_callback_error = True
+        try:
+            messagebox.showerror(
+                "Unexpected Error",
+                f"{exc_type.__name__}: {exc_value}\n\n"
+                "The operation did not complete. Details were written to the log.")
+        except tk.TclError:
+            pass
+        finally:
+            self._in_callback_error = False
+
     # File operations
 
     def _new_file(self) -> None:
@@ -437,8 +461,7 @@ class MainWindow(ttk.Frame):
 
         try:
             content = editor.get_text()
-            with open(filepath, 'w', encoding='utf-8') as f:
-                f.write(content)
+            self._atomic_write(filepath, content)
 
             editor.filepath = filepath
             editor.modified = False
@@ -455,6 +478,29 @@ class MainWindow(ttk.Frame):
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
 
+    @staticmethod
+    def _atomic_write(filepath: str, content: str) -> None:
+        """Write via a temp file + rename so a failure never truncates the file."""
+        target = os.path.realpath(filepath)
+        directory = os.path.dirname(target) or "."
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".idlenext-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.chmod(tmp, os.stat(target).st_mode & 0o7777)
+            except FileNotFoundError:
+                pass
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+
     def _save_all(self) -> None:
         """Save all modified files."""
         for tab_id in self.tab_manager.get_modified_tabs():
@@ -470,8 +516,18 @@ class MainWindow(ttk.Frame):
 
     def _on_tab_close_request(self, tab_id: str, filepath: Optional[str]) -> bool:
         """Handle tab close request. Returns True if OK to close."""
+        if not self._confirm_close(tab_id, filepath):
+            return False
+        self._editors.pop(tab_id, None)
+        return True
+
+    def _confirm_close(self, tab_id: str, filepath: Optional[str]) -> bool:
+        """Offer to save a modified tab. True if the tab may be discarded.
+
+        Has no side effects on the tab/editor bookkeeping, so a later Cancel
+        (e.g. while quitting) leaves already-confirmed tabs fully usable.
+        """
         if not self.tab_manager.is_modified(tab_id):
-            self._editors.pop(tab_id, None)
             return True
 
         filename = os.path.basename(filepath) if filepath else "Untitled"
@@ -490,23 +546,32 @@ class MainWindow(ttk.Frame):
                 old_tab = self.tab_manager.get_current_tab_id()
                 self.tab_manager.select_tab(tab_id)
                 if not self._save_file_as():
-                    self.tab_manager.select_tab(old_tab)
+                    if old_tab:
+                        self.tab_manager.select_tab(old_tab)
                     return False
 
-        self._editors.pop(tab_id, None)
         return True
 
     def _exit(self) -> None:
         """Exit the application."""
-        # Check for unsaved changes
+        # Check for unsaved changes; any Cancel/failed save aborts the quit
         for tab_id in self.tab_manager.get_modified_tabs():
             filepath = self.tab_manager.get_tab_filepath(tab_id)
-            if not self._on_tab_close_request(tab_id, filepath):
+            self.tab_manager.select_tab(tab_id)
+            if not self._confirm_close(tab_id, filepath):
                 return  # User cancelled
 
         # Save project state
         if self.project:
-            self.project.save_metadata()
+            try:
+                self.project.save_metadata()
+            except OSError as e:
+                logging.getLogger(__name__).error("Could not save project metadata: %s", e)
+
+        # Stop child processes and the debuggee before the window goes away
+        self.shell.shutdown()
+        if self.debugger.is_running:
+            self.debugger.stop()
 
         self.parent.destroy()
 
@@ -801,6 +866,8 @@ class MainWindow(ttk.Frame):
         if editor.filepath:
             self.shell.run_file(editor.filepath)
             self.shell.focus()
+        else:
+            self.status_bar.set_message("Save the file before running it", 3000)
 
     def _run_selection(self) -> None:
         """Run selected code in the shell."""
@@ -822,6 +889,10 @@ class MainWindow(ttk.Frame):
             self._start_debug()
         else:
             self._run_file()
+
+    def _stop_run(self) -> None:
+        """Kill the running Run File / Run Selection process."""
+        self.shell.stop()
 
     def _clear_shell(self) -> None:
         """Clear the shell."""
@@ -903,7 +974,7 @@ class MainWindow(ttk.Frame):
     def _on_breakpoints_changed(self) -> None:
         """Update UI when breakpoints change."""
         # Update all editors
-        for tab_id, editor in self._editors.items():
+        for editor in self._editors.values():
             if editor.filepath:
                 bp_lines = self.breakpoint_manager.get_lines_for_file(editor.filepath)
                 editor.set_breakpoints(bp_lines)
@@ -916,8 +987,12 @@ class MainWindow(ttk.Frame):
 
     def _on_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event from debugger."""
-        # Schedule on main thread
-        self.parent.after(0, lambda: self._handle_debug_event(event))
+        # Schedule on main thread; the window may already be gone (quit while
+        # the debuggee thread is still emitting events).
+        try:
+            self.parent.after(0, lambda: self._handle_debug_event(event))
+        except (RuntimeError, tk.TclError):
+            pass
 
     def _handle_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event on main thread."""
@@ -1055,6 +1130,7 @@ class MainWindow(ttk.Frame):
             # Run commands
             Command("Run File", "Run current file", "F5", self._run_file, "Run"),
             Command("Run Selection", "Run selected code", "", self._run_selection, "Run"),
+            Command("Stop Execution", "Kill the running program", "", self._stop_run, "Run"),
             Command("Clear Shell", "Clear the shell output", "", self._clear_shell, "Run"),
             Command("Reset Shell", "Reset the Python shell", "", self._reset_shell, "Run"),
 
