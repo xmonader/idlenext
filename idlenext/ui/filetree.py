@@ -29,19 +29,21 @@ def _file_shapes():
             (rrect(5.5, 11.2, 8.5, 12.4, 0.5), 0.9)]
 
 
+# Header icons are drawn on whole-pixel geometry (2px strokes centred on pixel
+# edges, 1px frames on pixel edges) so straight edges stay crisp at 16px.
 def _plus_shapes():
-    return [(rrect(7.2, 3, 8.8, 13, 0.6), 1.0), (rrect(3, 7.2, 13, 8.8, 0.6), 1.0)]
+    return [(rrect(7, 3, 9, 13, 0.4), 1.0), (rrect(3, 7, 13, 9, 0.4), 1.0)]
 
 
 def _refresh_shapes():
-    return [(arc(8, 8, 5, 1.6, (285, 345)), 1.0),
-            (triangle((12.4, 1.2), (13.2, 7.6), (7.2, 5.6)), 1.0)]
+    return [(arc(8, 8, 4.8, 1.8, (292, 352)), 1.0),
+            (triangle((13.6, 1.8), (13.6, 8.0), (7.8, 5.8)), 1.0)]
 
 
 def _collapse_shapes():
     box = rrect(2, 2, 14, 14, 2.4)
-    return [(frame(box, rrect(3.4, 3.4, 12.6, 12.6, 1.2)), 1.0),
-            (rrect(5, 7.2, 11, 8.8, 0.5), 1.0)]
+    return [(frame(box, rrect(3, 3, 13, 13, 1.4)), 1.0),
+            (rrect(5, 7, 11, 9, 0.3), 1.0)]
 
 
 def file_kind(name: str) -> Optional[str]:
@@ -124,16 +126,21 @@ class FileTree(ttk.Frame):
         inner.place(relx=0.5, rely=0.4, anchor="center")
         self.empty_title = ttk.Label(inner, text="No folder open", style="ExplorerEmpty.TLabel")
         self.empty_title.pack(pady=(0, design.SP_2))
-        self.open_button = ttk.Button(inner, text="Open Folder\u2026", style="Accent.TButton",
+        self.open_button = ttk.Button(inner, text="Open folder\u2026", style="Accent.TButton",
                                       cursor="hand2", command=self._open_folder_clicked)
         self.open_button.pack(pady=(0, design.SP_2))
-        self.empty_hint = ttk.Label(inner, text="Browse and open the files in a project.",
+        self.empty_hint = ttk.Label(inner, text="Open a folder to browse its files.",
                                     style="ExplorerHint.TLabel", wraplength=170,
                                     justify="center")
         self.empty_hint.pack()
+        self.empty.bind("<Configure>", self._fit_empty_hint)
         self.recent_frame = ttk.Frame(inner, style="Sidebar.TFrame")
         self.recent_frame.pack(pady=(design.SP_3, 0))
         self._show_empty(True)
+
+    def _fit_empty_hint(self, event) -> None:
+        """Keep the hint's wrap width tied to the sidebar width."""
+        self.empty_hint.configure(wraplength=max(event.width - 2 * design.SP_4, 80))
 
     def _on_yscroll(self, lo: str, hi: str) -> None:
         """Drive the scrollbar and hide it while the whole tree fits."""
@@ -144,8 +151,8 @@ class FileTree(ttk.Frame):
             self.scrollbar.pack(side="right", fill="y", before=self.tree)
 
     def _icon_button(self, kind: str, command: Callable[[], None]) -> ttk.Button:
-        btn = ttk.Button(self.actions, style="Ghost.TButton", cursor="hand2",
-                         takefocus=False, command=command, padding=(4, 4))
+        btn = ttk.Button(self.actions, style="SidebarGhost.TButton", cursor="hand2",
+                         takefocus=False, command=command, padding=(4, 4), width=0)
         btn._icon_kind = kind  # type: ignore[attr-defined]
         btn.pack(side="left", padx=(0, 2))
         return btn

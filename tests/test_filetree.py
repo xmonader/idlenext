@@ -99,7 +99,7 @@ def test_empty_state_then_root_hides_it(themed, tmp_path):
     ft = FileTree(themed, on_open_folder=lambda: opened.append(1))
     assert ft.is_empty and ft.empty.winfo_manager() == "pack"
     assert ft.empty_title.cget("text") == "No folder open"
-    assert ft.open_button.cget("text") == "Open Folder…"
+    assert ft.open_button.cget("text") == "Open folder…"
     ft.open_button.invoke()
     assert opened == [1]
     ft.set_root(str(make_project(tmp_path)))
@@ -186,3 +186,14 @@ def test_theme_switch_recolours_icons_and_tags(themed, tmp_path):
     assert str(ft.tree.item(node, "image")[0]) != before
     assert ft.tree.tag_configure("hover", "background") != hover_before
     assert str(ft.tree.tag_configure("hover", "background")) == design.current(ft)["hover_bg"]
+
+
+def test_empty_hint_is_short_and_wraps_to_sidebar_width(themed):
+    from idlenext.ui.filetree import FileTree
+    ft = FileTree(themed)
+    themed.geometry("300x300")
+    themed.deiconify()
+    ft.pack(fill="both", expand=True)
+    themed.update()
+    assert ft.empty_hint.cget("text") == "Open a folder to browse its files."
+    assert int(str(ft.empty_hint.cget("wraplength"))) == ft.empty.winfo_width() - 2 * 16
