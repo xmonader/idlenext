@@ -1,10 +1,18 @@
 """Debug panel widget."""
 
+import os
+import reprlib
 import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable, Dict, Any, List
 
 from idlenext.services.debugger.debugger import DebugEvent, StackFrame
+
+
+_repr = reprlib.Repr()
+_repr.maxstring = _repr.maxother = 100
+_repr.maxlist = _repr.maxtuple = _repr.maxset = _repr.maxdict = 10
+_repr.maxlevel = 2
 
 
 class DebugPanel(ttk.Frame):
@@ -20,6 +28,7 @@ class DebugPanel(ttk.Frame):
         self._on_continue: Optional[Callable[[], None]] = None
         self._on_stop: Optional[Callable[[], None]] = None
         self._on_stack_select: Optional[Callable[[int], None]] = None
+        self._stack: List[StackFrame] = []
 
         self._create_widgets()
         self._set_state("stopped")
@@ -155,6 +164,9 @@ class DebugPanel(ttk.Frame):
     def _on_stack_item_select(self, event) -> None:
         """Handle stack frame selection."""
         selection = self.stack_list.curselection()
+        if selection and 0 <= selection[0] < len(self._stack):
+            # Listbox is innermost-first; self._stack is outermost-first.
+            self._update_variables(self._stack[len(self._stack) - 1 - selection[0]])
         if selection and self._on_stack_select:
             self._on_stack_select(selection[0])
 
@@ -185,6 +197,10 @@ class DebugPanel(ttk.Frame):
             self._update_stack(event.stack)
             if event.stack:
                 self._update_variables(event.stack[-1])
+
+        elif event.type == 'exception' and not event.stack:
+            # Uncaught error outside any frame: execution is already over.
+            self.status_label.configure(text=f"Exception: {event.exception}")
 
         elif event.type == 'exception':
             self._set_state("paused")
@@ -229,7 +245,9 @@ class DebugPanel(ttk.Frame):
     def _add_variable(self, parent: str, name: str, value: Any) -> None:
         """Add a variable to the tree."""
         try:
-            value_str = repr(value)
+            # reprlib bounds the work: repr() of a huge container would
+            # freeze the UI thread.
+            value_str = _repr.repr(value)
             if len(value_str) > 100:
                 value_str = value_str[:100] + "..."
             type_str = type(value).__name__
@@ -246,8 +264,9 @@ class DebugPanel(ttk.Frame):
     def _update_stack(self, stack: List[StackFrame]) -> None:
         """Update call stack view."""
         self.stack_list.delete(0, tk.END)
+        self._stack = list(stack)
 
-        for i, frame in enumerate(reversed(stack)):
+        for frame in reversed(stack):
             # Format: function (file:line)
             filename = frame.filename
             if len(filename) > 30:
@@ -263,6 +282,7 @@ class DebugPanel(ttk.Frame):
         """Clear all debug views."""
         self.variables_tree.delete(*self.variables_tree.get_children())
         self.stack_list.delete(0, tk.END)
+        self._stack = []
 
     def update_breakpoints(self, breakpoints: Dict[str, List[int]]) -> None:
         """Update breakpoints list.
@@ -273,6 +293,6 @@ class DebugPanel(ttk.Frame):
         self.breakpoints_list.delete(0, tk.END)
 
         for filepath, lines in sorted(breakpoints.items()):
-            filename = filepath.split('/')[-1]
+            filename = os.path.basename(filepath) or filepath
             for line in sorted(lines):
                 self.breakpoints_list.insert(tk.END, f"{filename}:{line}")
