@@ -317,53 +317,55 @@ class SyntaxHighlighter:
 
         Args:
             start: Starting position
-            open_bracket: The opening bracket character
-            close_bracket: The closing bracket character
+            open_bracket: The bracket character at `start`
+            close_bracket: Its partner character
             direction: 1 for forward, -1 for backward
 
         Returns:
             Position of matching bracket or None
         """
-        # Get all text
+        # Bounded window: never read the whole document per cursor move.
+        limit = self.BRACKET_SEARCH_CHARS
         if direction > 0:
-            text = self.text.get(f'{start}+1c', 'end')
+            text = self.text.get(f'{start}+1c', f'{start}+{limit + 1}c')
         else:
-            text = self.text.get('1.0', start)
-            text = text[::-1]  # Reverse for backward search
+            text = self.text.get(f'{start}-{limit}c', start)
+
+        def skipped(offset: int) -> bool:
+            """True if the bracket at `offset` (from start) is in a string/comment."""
+            names = self.text.tag_names(self._offset_index(start, offset))
+            return 'string' in names or 'comment' in names
+
+        # Brackets inside strings/comments are ignored, unless the origin
+        # bracket is itself inside one (then only match within that kind).
+        origin_skipped = skipped(0)
 
         depth = 1
-        in_string = False
-        string_char = None
-
-        for i, char in enumerate(text):
-            # Handle strings (simplified)
-            if char in '"\'':
-                if not in_string:
-                    in_string = True
-                    string_char = char
-                elif char == string_char:
-                    in_string = False
-
-            if in_string:
-                continue
-
+        for m in self._BRACKET_RE.finditer(text) if direction > 0 else \
+                reversed(list(self._BRACKET_RE.finditer(text))):
+            char = m.group()
             if direction > 0:
-                if char == open_bracket:
-                    depth += 1
-                elif char == close_bracket:
-                    depth -= 1
+                offset = m.start() + 1
             else:
-                if char == close_bracket:
-                    depth += 1
-                elif char == open_bracket:
-                    depth -= 1
-
+                offset = m.start() - len(text)  # negative, distance back from start
+            if skipped(offset) != origin_skipped:
+                continue
+            # `open_bracket` is the origin character, `close_bracket` its partner
+            if char == open_bracket:
+                depth += 1
+            elif char == close_bracket:
+                depth -= 1
             if depth == 0:
-                # Found match
-                if direction > 0:
-                    return f'{start}+{i + 1}c'
-                else:
-                    # Calculate position from end of reversed string
-                    return f'{start}-{i + 1}c'
+                return self._offset_index(start, offset)
 
         return None
+
+    # Characters examined on each side of the cursor when matching brackets
+    BRACKET_SEARCH_CHARS = 100_000
+    _BRACKET_RE = re.compile(r'[()\[\]{}]')
+
+    def _offset_index(self, start: str, offset: int) -> str:
+        """Text index `offset` characters from `start` (may be negative)."""
+        if offset >= 0:
+            return self.text.index(f'{start}+{offset}c')
+        return self.text.index(f'{start}-{-offset}c')

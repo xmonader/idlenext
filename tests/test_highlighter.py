@@ -141,3 +141,68 @@ def test_shorter_string_clears_old_tail(widget):
     hl.highlight_region("1.0", "2.end")
     assert tagged(text, "number")[:1] == ["1"]
     assert len(tagged(text, "number")) == 9
+
+
+def match_at(text, hl, index):
+    text.mark_set("insert", index)
+    hl.match_brackets()
+    r = text.tag_ranges("bracket_match")
+    return [str(x) for x in r]
+
+
+def test_bracket_forward_and_nested(widget):
+    text, hl = widget
+    text.insert("1.0", "f(a, (b), [c])\n")
+    hl.highlight_all()
+    assert match_at(text, hl, "1.1") == ["1.1", "1.2", "1.13", "1.14"]
+
+
+def test_bracket_backward_from_closing(widget):
+    text, hl = widget
+    text.insert("1.0", "f(a, (b), [c])\n")
+    hl.highlight_all()
+    assert match_at(text, hl, "1.13") == ["1.1", "1.2", "1.13", "1.14"]
+    assert match_at(text, hl, "1.7") == ["1.5", "1.6", "1.7", "1.8"]
+
+
+def test_bracket_backward_ignores_quote_chars_in_strings(widget):
+    text, hl = widget
+    text.insert("1.0", "x = foo(\"it's (\", 'a)')\n")
+    hl.highlight_all()
+    close = text.search(")", "end-1c", backwards=True)
+    open_ = text.search("(", "1.0")
+    assert match_at(text, hl, close) == [open_, "1.8", close, "1.23"]
+
+
+def test_bracket_forward_ignores_strings_and_comments(widget):
+    text, hl = widget
+    text.insert("1.0", "foo(')', # )\n    1)\n")
+    hl.highlight_all()
+    assert match_at(text, hl, "1.3") == ["1.3", "1.4", "2.5", "2.6"]
+
+
+def test_bracket_unmatched(widget):
+    text, hl = widget
+    text.insert("1.0", "foo((1)\n")
+    hl.highlight_all()
+    match_at(text, hl, "1.3")
+    assert text.tag_ranges("bracket_match") == ()
+    assert [str(x) for x in text.tag_ranges("bracket_mismatch")] == ["1.3", "1.4"]
+
+
+def test_bracket_inside_string_matches_within_string(widget):
+    text, hl = widget
+    text.insert("1.0", "s = '(a)' + ')'\n")
+    hl.highlight_all()
+    assert match_at(text, hl, "1.5") == ["1.5", "1.6", "1.7", "1.8"]
+
+
+def test_bracket_search_is_bounded_and_fast(widget):
+    text, hl = widget
+    text.insert("1.0", "(\n" + "x = 1\n" * 100000 + ")\n")
+    hl.highlight_all()
+    t = time.perf_counter()
+    match_at(text, hl, "1.0")
+    assert time.perf_counter() - t < 1
+    # beyond the window: reported as unmatched rather than scanning it all
+    assert text.tag_ranges("bracket_match") == ()
