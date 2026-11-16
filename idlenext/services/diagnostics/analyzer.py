@@ -1,5 +1,6 @@
 """Diagnostic analyzer using ruff or pyflakes for error detection."""
 
+import shutil
 import subprocess
 import json
 import logging
@@ -66,12 +67,8 @@ class DiagnosticAnalyzer:
         self._pyflakes_available = self._check_tool("pyflakes")
 
     def _check_tool(self, tool: str) -> bool:
-        """Check if a tool is available."""
-        try:
-            subprocess.run([tool, "--version"], capture_output=True, timeout=5)
-            return True
-        except (subprocess.SubprocessError, OSError):
-            return False
+        """Check if a tool is on PATH (no subprocess: this runs at startup)."""
+        return shutil.which(tool) is not None
 
     @property
     def available(self) -> bool:
