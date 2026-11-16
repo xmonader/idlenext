@@ -41,7 +41,7 @@ class IdleNextApp:
         install_app_icon(self.root)
 
         # Create main window
-        self.main_window = MainWindow(self.root, self.settings)
+        self.main_window = MainWindow(self.root, self.settings, start_empty=True)
 
         # Handle window close
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)

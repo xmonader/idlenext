@@ -20,6 +20,7 @@ from idlenext.ui.editor import CodeEditor
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
+from idlenext.ui.welcome import WelcomeScreen
 from idlenext.ui.status_bar import StatusBar
 from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
@@ -32,7 +33,7 @@ from idlenext.ui.dialogs import (
 class MainWindow(ttk.Frame):
     """Main application window."""
 
-    def __init__(self, parent: tk.Tk, settings: Settings):
+    def __init__(self, parent: tk.Tk, settings: Settings, start_empty: bool = False):
         super().__init__(parent)
 
         self.parent = parent
@@ -72,13 +73,25 @@ class MainWindow(ttk.Frame):
         # Pack self
         self.pack(fill="both", expand=True)
 
-        # Create initial untitled tab
-        self._new_file()
+        # Create initial untitled tab (or show the welcome screen)
+        if not start_empty:
+            self._new_file()
 
         self._restore_last_project()
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
+        self.after_idle(self._init_editor_split)
+
+    def _init_editor_split(self) -> None:
+        """Give the editor ~70% of the centre column on first layout."""
+        try:
+            self.update_idletasks()
+            height = self.center_paned.winfo_height()
+            if height > 300:
+                self.center_paned.sashpos(0, int(height * 0.70))
+        except tk.TclError:
+            pass
 
     def _create_menu(self) -> None:
         """Create the menu bar."""
@@ -243,7 +256,8 @@ class MainWindow(ttk.Frame):
         self.tab_manager = TabManager(
             self.editor_frame,
             on_tab_changed=self._on_tab_changed,
-            on_tab_close_request=self._on_tab_close_request
+            on_tab_close_request=self._on_tab_close_request,
+            on_new_tab_request=self._new_file,
         )
         self.tab_manager.pack(fill="both", expand=True)
 
@@ -255,6 +269,15 @@ class MainWindow(ttk.Frame):
         self.shell.pack(fill="both", expand=True)
         self.shell.set_running_callback(self._on_shell_running_changed)
 
+        self.welcome = WelcomeScreen(
+            self.tab_manager,
+            on_new=self._new_file,
+            on_open=self._open_file,
+            on_open_folder=self._open_folder,
+            on_open_recent=self._open_file,
+            recent_provider=self._existing_recent_files,
+        )
+        self.tab_manager.set_empty_widget(self.welcome)
         # Right sidebar - Symbol browser (outline)
         self.outline_frame = ttk.Frame(self.main_paned, width=200, style="Sidebar.TFrame")
         self.main_paned.add(self.outline_frame, weight=0)
@@ -293,8 +316,12 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
         self.parent.bind("<Control-Shift-F>", lambda e: self._show_search_in_files())
         self.parent.bind("<Control-Shift-P>", lambda e: self._show_command_palette())
+        self.parent.bind("<Control-Tab>", lambda e: self._cycle_tab(1))
+        self.parent.bind("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
+        self.parent.bind("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
 
         # Navigation
+        self.parent.bind("<Control-a>", self._on_select_all_key)
         self.parent.bind("<F12>", lambda e: self._goto_definition())
         self.parent.bind("<Shift-F12>", lambda e: self._find_references())
 
@@ -651,6 +678,21 @@ class MainWindow(ttk.Frame):
         return True
 
     def _confirm_close(self, tab_id: str, filepath: Optional[str]) -> bool:
+    def _cycle_tab(self, step: int) -> str:
+        self.tab_manager.select_next(step)
+        return "break"
+
+    def _on_select_all_key(self, event) -> Optional[str]:
+        """Ctrl+A selects the editor text (Tk's X11 default is line-start)."""
+        focus = self.parent.focus_get()
+        if focus is not None and str(focus).startswith(str(self.tab_manager)):
+            self._select_all()
+            return "break"
+        return None
+
+    def _existing_recent_files(self) -> List[str]:
+        return [p for p in self.settings.get_recent_files() if os.path.exists(p)]
+
         """Offer to save a modified tab. True if the tab may be discarded.
 
         Has no side effects on the tab/editor bookkeeping, so a later Cancel
@@ -709,12 +751,20 @@ class MainWindow(ttk.Frame):
     def _update_recent_menu(self) -> None:
         """Update the recent files menu."""
         self.recent_menu.delete(0, tk.END)
-        for filepath in self.settings.get_recent_files():
-            if os.path.exists(filepath):
-                self.recent_menu.add_command(
-                    label=filepath,
-                    command=lambda p=filepath: self._open_file(p)
-                )
+        paths = self._existing_recent_files()
+        for filepath in paths:
+            self.recent_menu.add_command(
+                label=filepath,
+                command=lambda p=filepath: self._open_file(p)
+            )
+        if paths:
+            self.recent_menu.add_separator()
+        self.recent_menu.add_command(label="Clear menu", command=self._clear_recent,
+                                     state="normal" if paths else "disabled")
+
+    def _clear_recent(self) -> None:
+        self.settings.set("recent_files", [])
+        self._update_recent_menu()
 
     # Edit operations
 
