@@ -32,6 +32,7 @@ completion = ["jedi>=0.18.0"]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
+    "pytest-timeout>=2.1",
 ]
 
 [project.scripts]
@@ -46,3 +47,4 @@ where = ["."]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+timeout = 120
