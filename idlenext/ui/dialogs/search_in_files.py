@@ -158,6 +158,8 @@ class SearchInFilesDialog(tk.Toplevel):
         self._results: List[SearchResult] = []
         self._search_thread: Optional[threading.Thread] = None
         self._cancel_event: Optional[threading.Event] = None
+        # (key, regex, use_regex) of the search that produced self._results
+        self._search_snapshot = None
 
         self._create_widgets()
         self._bind_events()
@@ -270,6 +272,12 @@ class SearchInFilesDialog(tk.Toplevel):
             self._cancel_event.set()
         super().destroy()
 
+    def _search_key(self) -> tuple:
+        """The query and options that define a search."""
+        return (self.search_var.get(), self.case_sensitive_var.get(),
+                self.regex_var.get(), self.whole_word_var.get(),
+                self.file_filter_var.get())
+
     def _do_search(self) -> None:
         """Execute the search."""
         query = self.search_var.get()
@@ -298,6 +306,7 @@ class SearchInFilesDialog(tk.Toplevel):
         self._cancel_event = cancel
         results: List[SearchResult] = []
         self._results = results
+        self._search_snapshot = (self._search_key(), regex, self.regex_var.get())
         self.results_tree.delete(*self.results_tree.get_children())
         self.status_var.set("Searching...")
         self.search_btn.configure(state="disabled")
@@ -373,18 +382,12 @@ class SearchInFilesDialog(tk.Toplevel):
             return
 
         replace_text = self.replace_var.get()
-        query = self.search_var.get()
-
-        if not query:
+        snapshot = self._search_snapshot
+        if snapshot is None or snapshot[0] != self._search_key():
+            self.status_var.set(
+                "Search settings changed since the last search: search again before Replace All")
             return
-
-        use_regex = self.regex_var.get()
-        try:
-            regex = build_search_regex(query, self.case_sensitive_var.get(),
-                                       use_regex, self.whole_word_var.get())
-        except re.error as e:
-            self.status_var.set(f"Invalid regex pattern: {e}")
-            return
+        _, regex, use_regex = snapshot
 
         # Group results by file
         files_to_modify = {}

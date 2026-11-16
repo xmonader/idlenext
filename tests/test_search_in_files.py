@@ -133,3 +133,35 @@ def test_dialog_reports_invalid_regex_and_searches(root, tmp_path):
         time.sleep(0.02)
     assert d.status_var.get() == "Found 1 results"
     d.destroy()
+
+
+def _search_done(root, d):
+    import time
+    d._search_thread.join(5)
+    deadline = time.time() + 5
+    while time.time() < deadline and d.search_btn.instate(["disabled"]):
+        root.update()
+        time.sleep(0.02)
+
+
+def test_replace_all_refuses_stale_query_and_uses_snapshot(root, tmp_path, monkeypatch):
+    import tkinter.messagebox as mb
+    from idlenext.ui.dialogs.search_in_files import SearchInFilesDialog
+    f = tmp_path / "a.py"
+    f.write_text("alpha = 1\nbeta = 2\n")
+    monkeypatch.setattr(mb, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(mb, "showwarning", lambda *a, **k: None)
+    d = SearchInFilesDialog(root, str(tmp_path))
+    d.search_var.set("alpha")
+    d._do_search()
+    _search_done(root, d)
+    d.search_var.set("beta")
+    d.replace_var.set("ZZZ")
+    d._do_replace_all()
+    assert f.read_text() == "alpha = 1\nbeta = 2\n"
+    assert "search again" in d.status_var.get()
+    # unchanged settings: replaces exactly what was searched
+    d.search_var.set("alpha")
+    d._do_replace_all()
+    assert f.read_text() == "ZZZ = 1\nbeta = 2\n"
+    d.destroy()
