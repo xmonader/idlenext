@@ -146,6 +146,9 @@ def resolve_mono_family(root: tk.Misc, requested: Optional[str] = None) -> str:
     return resolve_family(MONO_FONT_PREFERENCE, fams) or "TkFixedFont"
 
 
+SCROLLBAR_WIDTH = 10  # px; ttk scrollbars request this (clam thumb size = arrowsize)
+
+
 class _State:
     """Per-root design state (stored on the Tk root as ``_idlenext_design``)."""
 
@@ -155,6 +158,8 @@ class _State:
         self.fonts: Dict[str, tkfont.Font] = {}
         self.sash_images: Dict[str, tk.PhotoImage] = {}
         self.sash_ready = False
+        self.chevrons: Dict[str, tk.PhotoImage] = {}
+        self.chevrons_ready = False
 
 
 def _state(widget: tk.Misc) -> _State:
@@ -218,6 +223,59 @@ def _build_fonts(root: tk.Tk, st: _State, code_family: Optional[str] = None,
         except tk.TclError:
             pass
     tkfont.nametofont("TkFixedFont", root=root).configure(family=mono, size=size)
+
+
+def style_toggle(style: ttk.Style, name: str, t: Dict[str, str], bg: str) -> None:
+    """Style a Checkbutton/Radiobutton: accent fill + white tick when selected.
+
+    Shared by the global styles and any surface-specific variant (``bg`` is the
+    surface the control sits on), so light and dark stay consistent.
+    """
+    style.configure(name, background=bg, foreground=t["text"], indicatorcolor=t["input_bg"],
+                    indicatorbackground=t["input_bg"], bordercolor=t["border_strong"],
+                    lightcolor=bg, darkcolor=bg, padding=(2, 2), focuscolor=bg)
+    style.map(name,
+              background=[("active", bg)],
+              indicatorcolor=[("disabled", bg), ("selected", t["accent"]),
+                              ("pressed", t["pressed_bg"])],
+              indicatorbackground=[("disabled", bg), ("selected", t["accent"]),
+                                   ("pressed", t["pressed_bg"])],
+              indicatorforeground=[("selected", t["text_on_accent"])],
+              bordercolor=[("selected", t["accent"]), ("focus", t["accent"])],
+              foreground=[("disabled", t["text_disabled"])])
+    if name.endswith("TCheckbutton"):
+        style.configure(name, upperbordercolor=t["border_strong"])
+
+
+_CHEVRON_CLOSED = ((3, 1), (4, 2), (5, 3), (6, 4), (5, 5), (4, 6), (3, 7))
+_CHEVRON_OPEN = ((1, 3), (2, 4), (3, 5), (4, 6), (5, 5), (6, 4), (7, 3))
+
+
+def _ensure_chevrons(st: _State, style: ttk.Style, root: tk.Tk) -> None:
+    """Treeview disclosure arrows as small transparent images, recoloured in place."""
+    if st.chevrons_ready:
+        return
+    for key in ("closed", "open", "blank"):
+        st.chevrons[key] = tk.PhotoImage(master=root, name=f"idlenext_chev_{key}",
+                                         width=12, height=12)
+    style.element_create("IdleNext.indicator", "image", "idlenext_chev_closed",
+                         ("user2", "idlenext_chev_blank"), ("user1", "idlenext_chev_open"),
+                         width=14, sticky="")
+    style.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("IdleNext.indicator", {"side": "left", "sticky": ""}),
+        ("Treeitem.image", {"side": "left", "sticky": ""}),
+        ("Treeitem.text", {"sticky": "nswe"})]})])
+    st.chevrons_ready = True
+
+
+def _paint_chevrons(st: _State, t: Dict[str, str]) -> None:
+    for key, pts in (("closed", _CHEVRON_CLOSED), ("open", _CHEVRON_OPEN)):
+        img = st.chevrons[key]
+        img.blank()
+        for x, y in pts:  # 2px-thick stroke offset by (2, 2) inside the 12px box
+            for dx, dy in ((2, 2), (3, 2)) if key == "closed" else ((2, 2), (2, 3)):
+                img.put(t["text_muted"], to=(x + dx, y + dy))
+    st.chevrons["blank"].blank()
 
 
 def _ensure_sash(st: _State, style: ttk.Style, root: tk.Tk) -> None:
@@ -354,17 +412,7 @@ def _configure_ttk(root, style: ttk.Style, st: _State, t, f) -> None:
               selectforeground=[("!focus", fg)], **focus_map)
 
     for name in ("TCheckbutton", "TRadiobutton"):
-        style.configure(name, background=bg, foreground=fg, indicatorcolor=t["input_bg"],
-                        indicatorbackground=t["input_bg"], bordercolor=t["border_strong"],
-                        lightcolor=bg, darkcolor=bg, padding=(2, 2), focuscolor=bg)
-        style.map(name,
-                  background=[("active", bg)],
-                  indicatorcolor=[("disabled", bg), ("selected", t["accent"]),
-                                  ("pressed", t["pressed_bg"])],
-                  indicatorbackground=[("selected", t["accent"])],
-                  bordercolor=[("selected", t["accent"]), ("focus", t["accent"])],
-                  foreground=[("disabled", t["text_disabled"])])
-    style.configure("TCheckbutton", upperbordercolor=t["border_strong"])
+        style_toggle(style, name, t, bg)
 
     style.configure("TMenubutton", background=t["elevated_bg"], foreground=fg,
                     bordercolor=t["border_strong"], arrowcolor=t["text_muted"],
@@ -409,8 +457,8 @@ def _configure_ttk(root, style: ttk.Style, st: _State, t, f) -> None:
                 (f"{name}.thumb", {"expand": "1", "sticky": "nswe"})]})])
     style.configure("TScrollbar", troughcolor=bg, background=t["scroll_thumb"],
                     bordercolor=bg, lightcolor=t["scroll_thumb"],
-                    darkcolor=t["scroll_thumb"], gripcount=0, arrowsize=0,
-                    width=10, relief="flat", borderwidth=0)
+                    darkcolor=t["scroll_thumb"], gripcount=0, arrowsize=SCROLLBAR_WIDTH,
+                    width=SCROLLBAR_WIDTH, relief="flat", borderwidth=0)
     style.map("TScrollbar",
               background=[("pressed", t["scroll_thumb_hover"]), ("active", t["scroll_thumb_hover"])],
               lightcolor=[("pressed", t["scroll_thumb_hover"]), ("active", t["scroll_thumb_hover"])],
@@ -418,6 +466,8 @@ def _configure_ttk(root, style: ttk.Style, st: _State, t, f) -> None:
               bordercolor=[("!disabled", bg)])
 
     # Paned window + sash
+    _ensure_chevrons(st, style, root)
+    _paint_chevrons(st, t)
     _ensure_sash(st, style, root)
     _paint_sash(st, t)
     style.configure("TPanedwindow", background=bg)

@@ -54,17 +54,7 @@ def ensure_styles(widget: tk.Misc) -> None:
     style.configure("DialogCode.TLabel", background=bg, foreground=fg, font=f("code_small"))
     style.configure("Dialog.TSeparator", background=t["border"])
     for name in ("Dialog.TCheckbutton", "Dialog.TRadiobutton"):
-        style.configure(name, background=bg, foreground=fg, indicatorcolor=t["input_bg"],
-                        indicatorbackground=t["input_bg"], bordercolor=t["border_strong"],
-                        lightcolor=bg, darkcolor=bg, padding=(2, 2), focuscolor=bg)
-        style.map(name, background=[("active", bg)],
-                  indicatorcolor=[("disabled", bg), ("selected", t["accent"]),
-                                  ("pressed", t["pressed_bg"])],
-                  indicatorbackground=[("disabled", bg), ("selected", t["accent"]),
-                                       ("pressed", t["pressed_bg"])],
-                  indicatorforeground=[("selected", t["text_on_accent"])],
-                  bordercolor=[("selected", t["accent"]), ("focus", t["accent"])],
-                  foreground=[("disabled", t["text_disabled"])])
+        design.style_toggle(style, name, t, bg)
     style.configure("DialogGhost.TButton", background=bg, foreground=fg, bordercolor=bg,
                     lightcolor=bg, darkcolor=bg, padding=(8, 2), borderwidth=0)
     style.map("DialogGhost.TButton",

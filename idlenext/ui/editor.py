@@ -240,8 +240,6 @@ class CodeEditor(ttk.Frame):
         self._container.pack(fill="both", expand=True)
         self._container.grid_rowconfigure(0, weight=1)
         self._container.grid_columnconfigure(1, weight=1)
-        # Slim ttk scrollbars request ~1px; the grid slot gives them real width.
-        self._container.grid_columnconfigure(3, minsize=SP_2 + 2)
 
         self.text = tk.Text(
             self._container,
