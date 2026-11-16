@@ -65,3 +65,40 @@ def test_filter_matches_method_name_through_class(root):
     b.filter_var.set("target")
     shown = [s.name for s in b._node_to_symbol.values()]
     assert shown == ["Foo", "target"]
+
+
+def test_column_is_character_offset_with_non_ascii_before_symbol():
+    src = "é = 1; import os\ns = 'ü✓'; x = 1\nclass K: pass\n"
+    syms = {s.name: s for s in SymbolExtractor().extract(src)}
+    # `import os` starts at character column 7 (byte offset would be 8)
+    assert syms["os"].column == 7
+    assert syms["K"].column == 0
+
+
+def test_method_column_with_non_ascii_class_body():
+    src = "class K:\n    x: int = 1\n    def é(self): pass\n"
+    k = SymbolExtractor().extract(src)[0]
+    assert [(c.name, c.column) for c in k.children] == [("x", 4), ("é", 4)]
+
+
+def test_non_ascii_same_line_assign_column():
+    src = "'héllo'; y = 2\n"
+    s = SymbolExtractor().extract(src)[0]
+    assert (s.name, s.column) == ("y", 9)  # assignment starts after "'héllo'; "
+
+
+def test_class_annotated_assignments_and_nested_classes():
+    src = ("class Outer:\n    a: int = 1\n    b: str\n    class Inner:\n"
+           "        c: float = 2.0\n        def m(self): pass\n    def f(self): pass\n")
+    outer = SymbolExtractor().extract(src)[0]
+    assert [(c.type, c.name) for c in outer.children] == [
+        ("variable", "a"), ("variable", "b"), ("class", "Inner"), ("method", "f")]
+    inner = outer.children[2]
+    assert inner.parent == "Outer"
+    assert [(c.type, c.name) for c in inner.children] == [("variable", "c"), ("method", "m")]
+    assert [d.name for d in outer.descendants()] == ["a", "b", "Inner", "c", "m", "f"]
+
+
+def test_module_level_annotated_assignment():
+    got = names("MAX: int = 3\nname: str = 'x'\n")
+    assert got == [("constant", "MAX"), ("variable", "name")]

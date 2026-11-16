@@ -24,6 +24,14 @@ class Symbol:
         if self.children is None:
             self.children = []
 
+    def descendants(self) -> List["Symbol"]:
+        """All nested symbols (members, nested classes and their members)."""
+        out: List["Symbol"] = []
+        for child in self.children:
+            out.append(child)
+            out.extend(child.descendants())
+        return out
+
     @property
     def icon(self) -> str:
         """Get icon for symbol type."""
@@ -134,6 +142,15 @@ class SymbolExtractor(ast.NodeVisitor):
 
         return sig
 
+    def _char_col(self, node) -> int:
+        """Character column of a node (ast gives a UTF-8 byte offset)."""
+        offset = node.col_offset
+        idx = node.lineno - 1
+        if 0 <= idx < len(self._source_lines):
+            raw = self._source_lines[idx].encode('utf-8')
+            return len(raw[:offset].decode('utf-8', errors='ignore'))
+        return offset
+
     def _get_end_line(self, node) -> int:
         """Get end line of a node."""
         if hasattr(node, 'end_lineno') and node.end_lineno:
@@ -142,6 +159,10 @@ class SymbolExtractor(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         """Visit class definition."""
+        self.symbols.append(self._class_symbol(node, None))
+
+    def _class_symbol(self, node: ast.ClassDef, parent: Optional[str]) -> Symbol:
+        """Build a class Symbol with its methods, variables and nested classes."""
         bases = [ast.unparse(b) for b in node.bases]
         signature = f"({', '.join(bases)})" if bases else ""
 
@@ -150,7 +171,8 @@ class SymbolExtractor(ast.NodeVisitor):
             type='class',
             line=node.lineno,
             end_line=self._get_end_line(node),
-            column=node.col_offset,
+            column=self._char_col(node),
+            parent=parent,
             signature=signature,
             docstring=self._get_docstring(node),
         )
@@ -166,12 +188,23 @@ class SymbolExtractor(ast.NodeVisitor):
                     type='method',
                     line=child.lineno,
                     end_line=self._get_end_line(child),
-                    column=child.col_offset,
+                    column=self._char_col(child),
                     parent=node.name,
                     signature=self._get_signature(child),
                     docstring=self._get_docstring(child),
                 )
                 symbol.children.append(method)
+            elif isinstance(child, ast.ClassDef):
+                symbol.children.append(self._class_symbol(child, node.name))
+            elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
+                symbol.children.append(Symbol(
+                    name=child.target.id,
+                    type='variable',
+                    line=child.lineno,
+                    end_line=self._get_end_line(child),
+                    column=self._char_col(child),
+                    parent=node.name,
+                ))
             elif isinstance(child, ast.Assign):
                 # Class variable
                 for target in child.targets:
@@ -181,13 +214,13 @@ class SymbolExtractor(ast.NodeVisitor):
                             type='variable',
                             line=child.lineno,
                             end_line=self._get_end_line(child),
-                            column=child.col_offset,
+                            column=self._char_col(child),
                             parent=node.name,
                         )
                         symbol.children.append(var)
 
         self._current_class = old_class
-        self.symbols.append(symbol)
+        return symbol
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         """Visit function definition."""
@@ -200,7 +233,7 @@ class SymbolExtractor(ast.NodeVisitor):
             type='function',
             line=node.lineno,
             end_line=self._get_end_line(node),
-            column=node.col_offset,
+            column=self._char_col(node),
             signature=self._get_signature(node),
             docstring=self._get_docstring(node),
         )
@@ -217,7 +250,7 @@ class SymbolExtractor(ast.NodeVisitor):
                 type='import',
                 line=node.lineno,
                 end_line=node.lineno,
-                column=node.col_offset,
+                column=self._char_col(node),
             )
             self.symbols.append(symbol)
 
@@ -231,9 +264,21 @@ class SymbolExtractor(ast.NodeVisitor):
                 type='import',
                 line=node.lineno,
                 end_line=node.lineno,
-                column=node.col_offset,
+                column=self._char_col(node),
             )
             self.symbols.append(symbol)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        """Visit annotated assignment (module-level variables)."""
+        if self._current_class or not isinstance(node.target, ast.Name):
+            return
+        self.symbols.append(Symbol(
+            name=node.target.id,
+            type='constant' if node.target.id.isupper() else 'variable',
+            line=node.lineno,
+            end_line=self._get_end_line(node),
+            column=self._char_col(node),
+        ))
 
     def visit_Assign(self, node: ast.Assign) -> None:
         """Visit assignment (module-level variables)."""
@@ -249,7 +294,7 @@ class SymbolExtractor(ast.NodeVisitor):
                     type='constant' if is_constant else 'variable',
                     line=node.lineno,
                     end_line=self._get_end_line(node),
-                    column=node.col_offset,
+                    column=self._char_col(node),
                 )
                 self.symbols.append(symbol)
 
@@ -340,7 +385,7 @@ class SymbolBrowser(ttk.Frame):
         for symbol in self._symbols:
             if filter_text and filter_text not in symbol.name.lower() and not (
                     symbol.type == 'class'
-                    and any(filter_text in c.name.lower() for c in symbol.children)):
+                    and any(filter_text in c.name.lower() for c in symbol.descendants())):
                 continue
 
             if symbol.type == 'import':
@@ -376,10 +421,16 @@ class SymbolBrowser(ttk.Frame):
         if classes:
             for sym in classes:
                 class_node = self._add_symbol("", sym)
-                # Add children (methods)
-                for child in sym.children:
-                    if not filter_text or filter_text in child.name.lower():
-                        self._add_symbol(class_node, child)
+                self._add_children(class_node, sym, filter_text)
+
+    def _add_children(self, node: str, symbol: Symbol, filter_text: str) -> None:
+        """Add members of `symbol` (recursing into nested classes)."""
+        for child in symbol.children:
+            if filter_text and filter_text not in child.name.lower() and not any(
+                    filter_text in d.name.lower() for d in child.descendants()):
+                continue
+            child_node = self._add_symbol(node, child)
+            self._add_children(child_node, child, filter_text)
 
     def _add_symbol(self, parent: str, symbol: Symbol) -> str:
         """Add a symbol to the tree.
@@ -446,12 +497,19 @@ class SymbolBrowser(ttk.Frame):
         """
         for symbol in self._symbols:
             if symbol.line <= line <= symbol.end_line:
-                # Check children first (more specific)
+                # Most specific (deepest) containing symbol wins
                 for child in symbol.children:
                     if child.line <= line <= child.end_line:
-                        return child
+                        return self._deepest_at(child, line)
                 return symbol
         return None
+
+    @staticmethod
+    def _deepest_at(symbol: Symbol, line: int) -> Symbol:
+        for child in symbol.children:
+            if child.line <= line <= child.end_line:
+                return SymbolBrowser._deepest_at(child, line)
+        return symbol
 
     def select_symbol_at_line(self, line: int) -> None:
         """Select the symbol at the given line in the tree.
@@ -559,8 +617,7 @@ class SymbolSearchDialog(tk.Toplevel):
         all_symbols = []
         for symbol in self._symbols:
             all_symbols.append(symbol)
-            for child in symbol.children:
-                all_symbols.append(child)
+            all_symbols.extend(symbol.descendants())
 
         # Filter and sort by relevance
         for symbol in all_symbols:
