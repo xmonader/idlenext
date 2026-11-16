@@ -3,9 +3,10 @@
 import logging
 import os
 import queue
+import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
@@ -42,6 +43,8 @@ class MainWindow(ttk.Frame):
         self._project_path: Optional[str] = None  # For Jedi completion context
         self._editors: Dict[str, CodeEditor] = {}  # tab_id -> editor
         self._find_dialog: Optional[FindReplaceDialog] = None
+        self._find_highlighted = None  # editor currently showing find highlights
+        self._find_query: Optional[Tuple[str, bool, bool]] = None
         self._regex_dialog: Optional[RegexTesterDialog] = None
         self._search_in_files_dialog: Optional[SearchInFilesDialog] = None
         self._symbol_extractor = SymbolExtractor()
@@ -839,8 +842,10 @@ class MainWindow(ttk.Frame):
             self.parent,
             on_find=self._do_find,
             on_replace=self._do_replace,
-            on_replace_all=self._do_replace_all
+            on_replace_all=self._do_replace_all,
+            on_count=self._count_matches,
         )
+        self._find_dialog.bind("<Destroy>", self._on_find_dialog_destroy, add="+")
 
         # Pre-fill with selection if any
         sel = editor.get_selection()
@@ -848,6 +853,41 @@ class MainWindow(ttk.Frame):
             text = editor.text.get(sel[0], sel[1])
             if '\n' not in text:
                 self._find_dialog.set_find_text(text)
+
+    def _count_matches(self, pattern: str, case_sensitive: bool, regex: bool) -> Tuple[int, int]:
+        """Highlight all matches in the current editor; returns (current, total)."""
+        editor = self._get_current_editor()
+        if self._find_highlighted is not None and self._find_highlighted is not editor:
+            self._clear_find_highlights()
+        if not editor:
+            return 0, 0
+        self._find_highlighted = editor
+        self._find_query = (pattern, case_sensitive, regex)
+        try:
+            return editor.highlight_matches(pattern, case_sensitive, regex)
+        except re.error:
+            self._find_query = None
+            raise
+
+    def _refresh_find_highlights(self) -> None:
+        if self._find_query and self._find_dialog and self._find_dialog.winfo_exists():
+            try:
+                self._count_matches(*self._find_query)
+            except re.error:
+                pass
+
+    def _clear_find_highlights(self) -> None:
+        editor, self._find_highlighted = self._find_highlighted, None
+        self._find_query = None
+        if editor is not None:
+            try:
+                editor.clear_find_highlights()
+            except tk.TclError:
+                pass  # editor already destroyed with its tab
+
+    def _on_find_dialog_destroy(self, event) -> None:
+        if event.widget is self._find_dialog:
+            self._clear_find_highlights()
 
     def _show_replace(self) -> None:
         """Show find/replace dialog."""
@@ -885,7 +925,9 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        return editor.replace_next(old, new, case_sensitive, regex)
+        count = editor.replace_next(old, new, case_sensitive, regex)
+        self._refresh_find_highlights()
+        return count
 
     def _do_replace_all(self, old: str, new: str, case_sensitive: bool,
                         regex: bool = False) -> int:
@@ -893,8 +935,10 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if not editor:
             return 0
-        return editor.replace_text(old, new, all_occurrences=True,
-                                   case_sensitive=case_sensitive, regex=regex)
+        count = editor.replace_text(old, new, all_occurrences=True,
+                                    case_sensitive=case_sensitive, regex=regex)
+        self._refresh_find_highlights()
+        return count
 
     def _show_goto(self) -> None:
         """Show go to line dialog."""

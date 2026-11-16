@@ -1,5 +1,6 @@
 """Code editor widget with line numbers and syntax highlighting."""
 
+import bisect
 import re
 import sys
 import tkinter as tk
@@ -432,6 +433,16 @@ class CodeEditor(ttk.Frame):
         self.line_numbers.set_theme(theme)
         self.minimap.set_theme(theme)
         self._highlighter.set_theme(theme)
+        self._apply_find_tags()
+
+    def _apply_find_tags(self) -> None:
+        """Find-highlight tags: tinted backgrounds below the selection."""
+        tokens = design.current(self)
+        self.text.tag_configure("find_match", background=tokens["find_match_bg"])
+        self.text.tag_configure("find_current", background=tokens["find_current_bg"])
+        self.text.tag_raise("find_match")
+        self.text.tag_raise("find_current", "find_match")
+        self.text.tag_raise("sel")
 
     def _on_appearance_changed(self, event=None) -> None:
         """Re-theme when the app-wide light/dark appearance flips."""
@@ -1195,6 +1206,54 @@ class CodeEditor(ttk.Frame):
                 start = nxt
         except tk.TclError:
             return None
+
+    FIND_HIGHLIGHT_LIMIT = 5000
+
+    def highlight_matches(self, pattern: str, case_sensitive: bool = False,
+                          regex: bool = False) -> Tuple[int, int]:
+        """Tint every match of ``pattern``; returns (current 1-based index or 0, total).
+
+        Uses the same Python-re engine as regex find/replace (literals are
+        escaped). The match equal to the current selection is drawn stronger.
+        Only the first FIND_HIGHLIGHT_LIMIT matches are tagged; the total is
+        still exact. Raises re.error on an invalid pattern (highlights cleared).
+        """
+        self.clear_find_highlights()
+        if not pattern:
+            return 0, 0
+        spans = self._regex_spans(pattern if regex else re.escape(pattern), case_sensitive)
+        if not spans:
+            return 0, 0
+        text = self.text.get("1.0", "end-1c")
+        starts = [0]
+        for i, ch in enumerate(text):
+            if ch == "\n":
+                starts.append(i + 1)
+
+        def index(off: int) -> str:
+            line = bisect.bisect_right(starts, off) - 1
+            return f"{line + 1}.{off - starts[line]}"
+
+        shown = spans[:self.FIND_HIGHLIGHT_LIMIT]
+        args = [index(o) for s, e, _ in shown for o in (s, e)]
+        self.text.tag_add("find_match", *args)
+        current = 0
+        sel = self.text.tag_ranges("sel")
+        if sel:
+            lo = len(self.text.get("1.0", sel[0]))
+            hi = len(self.text.get("1.0", sel[1]))
+            for n, (s, e, _) in enumerate(spans, 1):
+                if (s, e) == (lo, hi):
+                    current = n
+                    if n <= len(shown):
+                        self.text.tag_add("find_current", index(s), index(e))
+                    break
+        return current, len(spans)
+
+    def clear_find_highlights(self) -> None:
+        """Remove all find highlights."""
+        self.text.tag_remove("find_match", "1.0", "end")
+        self.text.tag_remove("find_current", "1.0", "end")
 
     def find_text(self, pattern: str, case_sensitive: bool = False,
                   regex: bool = False, start: str = "1.0") -> Optional[str]:

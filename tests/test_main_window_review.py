@@ -287,3 +287,60 @@ def test_dialog_shows_invalid_regex_error_in_its_own_label(env):
         action()
         assert dlg.status_var.get().startswith("Invalid regex: missing )")
     dlg.destroy()
+
+
+def ranges(ed, tag):
+    r = [str(x) for x in ed.text.tag_ranges(tag)]
+    return list(zip(r[::2], r[1::2], strict=True))
+
+
+def test_find_highlights_all_matches_and_current(env):
+    root, win = env
+    ed = new_editor(win, "foo Foo\nbar foo\nfoobar\n")
+    assert win._count_matches("foo", False, False) == (0, 4)
+    assert ranges(ed, "find_match") == [("1.0", "1.3"), ("1.4", "1.7"),
+                                        ("2.4", "2.7"), ("3.0", "3.3")]
+    assert ranges(ed, "find_current") == []
+    # case-sensitive and whole-word (as folded by the dialog) are respected
+    assert win._count_matches("foo", True, False) == (0, 3)
+    assert win._count_matches(r"\b(?:foo)\b", True, True) == (0, 2)
+    # selecting a match makes it the current one
+    ed.text.tag_add("sel", "2.4", "2.7")
+    assert win._count_matches("foo", False, False) == (3, 4)
+    assert ranges(ed, "find_current") == [("2.4", "2.7")]
+
+
+def test_find_highlights_invalid_regex_clears_and_raises(env):
+    _, win = env
+    ed = new_editor(win, "abc\n")
+    win._count_matches("b", False, False)
+    with pytest.raises(re.error):
+        win._count_matches("(", False, True)
+    assert ranges(ed, "find_match") == []
+
+
+def test_find_highlights_capped_but_total_exact(env):
+    _, win = env
+    ed = new_editor(win, "x\n" * 6000)
+    assert win._count_matches("x", True, False) == (0, 6000)
+    assert len(ranges(ed, "find_match")) == 5000
+    assert not ed.text.tag_nextrange("find_match", "5001.0")
+
+
+def test_find_highlights_cleared_when_dialog_closes_and_refreshed_on_replace(env):
+    root, win = env
+    ed = new_editor(win, "a b a\n")
+    win._show_find()
+    dlg = win._find_dialog
+    dlg.find_var.set("a")
+    root.update()
+    assert dlg.status_var.get() == "2 found"
+    assert len(ranges(ed, "find_match")) == 2
+    win._do_replace_all("a", "z", True, False)
+    assert ranges(ed, "find_match") == []
+    dlg.find_var.set("z")
+    root.update()
+    assert dlg.status_var.get() == "2 found"
+    dlg.destroy()
+    root.update()
+    assert ranges(ed, "find_match") == []
