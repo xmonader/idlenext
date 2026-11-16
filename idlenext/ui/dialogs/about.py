@@ -5,78 +5,34 @@ import tkinter as tk
 from tkinter import ttk
 
 from idlenext import __version__
+from idlenext.resources.icon import ICON_PNG_B64
+from idlenext.ui import design
+from idlenext.ui.widgets import Dialog
+
+DESCRIPTION = "A modern, beginner-friendly Python IDE built with Tkinter."
 
 
-class AboutDialog(tk.Toplevel):
+class AboutDialog(Dialog):
     """About dialog window."""
 
     def __init__(self, parent):
         """Initialize the dialog."""
-        super().__init__(parent)
-
-        self.title("About IdleNext")
-        self.transient(parent)
-        self.resizable(False, False)
-
+        super().__init__(parent, "About IdleNext")
         self._create_widgets()
-
-        # Center on parent
-        self.update_idletasks()
-        x = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
-        y = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{x}+{y}")
-
-        # Bind escape and return to close
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Return>", lambda e: self.destroy())
+        self.add_buttons(("Close", self.destroy))
+        self.present(self.primary_button)
 
     def _create_widgets(self) -> None:
         """Create dialog widgets."""
-        main_frame = ttk.Frame(self, padding=20)
-        main_frame.pack(fill="both", expand=True)
-
-        # Logo/Title
-        title_label = ttk.Label(main_frame, text="IdleNext",
-                                 font=("Sans", 24, "bold"))
-        title_label.pack(pady=10)
-
-        # Version
-        version_label = ttk.Label(main_frame, text=f"Version {__version__}",
-                                   font=("Sans", 12))
-        version_label.pack()
-
-        # Description
-        desc_text = """
-A modern, beginner-friendly Python IDE
-built with Tkinter.
-
-Features:
-- Syntax highlighting
-- Code completion
-- Integrated debugger
-- Python REPL shell
-- Multi-file projects
-"""
-        desc_label = ttk.Label(main_frame, text=desc_text.strip(),
-                                justify="center")
-        desc_label.pack(pady=20)
-
-        # Python version
-        python_ver = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-        tk_ver = f"Tk {tk.TkVersion}"
-        info_label = ttk.Label(main_frame, text=f"Running on {python_ver}, {tk_ver}",
-                                font=("Sans", 9))
-        info_label.pack()
-
-        # Separator
-        ttk.Separator(main_frame, orient="horizontal").pack(fill="x", pady=15)
-
-        # Copyright
-        copyright_label = ttk.Label(main_frame,
-                                     text="Open source under MIT License",
-                                     font=("Sans", 9))
-        copyright_label.pack()
-
-        # Close button
-        ttk.Button(main_frame, text="Close",
-                   command=self.destroy).pack(pady=15)
+        body = self.body
+        body.configure(padding=(design.SP_6, design.SP_2))
+        self._icon = tk.PhotoImage(master=self, data=ICON_PNG_B64[64])
+        ttk.Label(body, image=self._icon, style="Dialog.TLabel").pack(pady=(0, design.SP_3))
+        self.title_label("IdleNext", body).pack()
+        ttk.Label(body, text=f"Version {__version__}", style="DialogMuted.TLabel").pack(
+            pady=(design.SP_1, design.SP_3))
+        ttk.Label(body, text=DESCRIPTION, style="Dialog.TLabel", justify="center",
+                  wraplength=300).pack()
+        py = sys.version_info
+        ttk.Label(body, text=f"Python {py.major}.{py.minor}.{py.micro}  ·  Tk {tk.TkVersion}"
+                  "  ·  MIT License", style="DialogSmall.TLabel").pack(pady=(design.SP_3, 0))
