@@ -494,3 +494,12 @@ def test_theme_roundtrip_returns_every_surface_to_light(env, tmp_path):
     back = _surface_colors(root)
     stale = {k: (light[k], back[k]) for k in light if k in back and light[k] != back[k]}
     assert not stale, stale
+
+
+def test_sidebar_headers_align_with_outline_and_edges(env):
+    root, win = env
+    root.geometry("1200x800")
+    root.deiconify()
+    root.update()
+    assert win.filetree.winfo_rooty() == win.symbol_browser.winfo_rooty()
+    assert win.filetree.winfo_rootx() == win.sidebar.winfo_rootx()

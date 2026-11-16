@@ -236,6 +236,8 @@ class MainWindow(ttk.Frame):
         style = ttk.Style(self.parent)
         style.layout("Single.TNotebook.Tab", [])
         style.configure("Single.TNotebook", tabmargins=0, padding=0)
+        # No client element: clam's inset would push Explorer 2px off the edges
+        style.layout("Single.TNotebook", [])
         self.sidebar_notebook = ttk.Notebook(self.sidebar, style="Single.TNotebook", width=240)
         self.sidebar_notebook.pack(fill="both", expand=True)
 
