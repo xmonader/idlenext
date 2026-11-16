@@ -67,13 +67,6 @@ class CompletionPopup(tk.Toplevel):
         self.listbox.bind("<Double-Button-1>", self._on_double_click)
         self.listbox.bind("<<ListboxSelect>>", self._on_selection_change)
 
-        # Bind parent events
-        self._bind_parent_events()
-
-    def _bind_parent_events(self):
-        """Bind events to intercept key presses from parent."""
-        # These bindings will be set up when showing the popup
-        pass
 
     def show(self, completions: List[Completion], x: int, y: int):
         """Show the popup with completions at the given position.
@@ -101,6 +94,9 @@ class CompletionPopup(tk.Toplevel):
         self.listbox.selection_set(0)
         self.listbox.see(0)
 
+        # Docstring preview changes the popup height, so update it before measuring
+        self._update_docstring()
+
         # Position popup
         # Ensure it stays on screen
         screen_width = self.winfo_screenwidth()
@@ -116,13 +112,12 @@ class CompletionPopup(tk.Toplevel):
             x = screen_width - popup_width - 10
         if y + popup_height > screen_height:
             y = y - popup_height - 20  # Show above cursor
+        x = max(0, x)
+        y = max(0, y)
 
         self.geometry(f"+{x}+{y}")
         self.deiconify()
         self.lift()
-
-        # Update docstring
-        self._update_docstring()
 
     def hide(self):
         """Hide the popup."""
