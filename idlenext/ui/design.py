@@ -55,6 +55,11 @@ LIGHT: Dict[str, str] = {
     # editor gutter
     "gutter_bg": "#FFFFFF",
     "gutter_fg": "#8E8E93",
+    # outline symbol kinds
+    "symbol_class": "#B35C00",
+    "symbol_function": "#7B3FC4",
+    "symbol_method": "#0A64D6",
+    "symbol_variable": "#0F7B6C",
 }
 
 DARK: Dict[str, str] = {
@@ -87,6 +92,10 @@ DARK: Dict[str, str] = {
     "scroll_thumb_hover": "#5E5E64",
     "gutter_bg": "#1E1E1E",
     "gutter_fg": "#7A7A80",
+    "symbol_class": "#E3A04A",
+    "symbol_function": "#B58CF0",
+    "symbol_method": "#6CB0FF",
+    "symbol_variable": "#4FC1B0",
 }
 
 PALETTES = {"light": LIGHT, "dark": DARK}
