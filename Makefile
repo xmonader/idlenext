@@ -99,7 +99,7 @@ install: $(VENV)/bin/activate
 	$(PIP) install -e .
 
 install-dev: $(VENV)/bin/activate
-	$(PIP) install -e ".[dev]"
+	$(PIP) install -e ".[dev,completion]"
 
 install-completion: $(VENV)/bin/activate
 	$(PIP) install -e ".[completion]"
@@ -132,12 +132,10 @@ else
 endif
 
 # Code quality targets
-lint: $(VENV)/bin/activate
-	$(PIP) install -q ruff
+lint: $(VENV)/bin/activate install-dev
 	$(VENV)/bin/ruff check $(PROJECT) tests
 
-format: $(VENV)/bin/activate
-	$(PIP) install -q ruff
+format: $(VENV)/bin/activate install-dev
 	$(VENV)/bin/ruff format $(PROJECT) tests
 	$(VENV)/bin/ruff check --fix $(PROJECT) tests
 
