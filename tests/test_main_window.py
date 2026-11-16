@@ -240,3 +240,60 @@ def test_start_debug_refused_while_running(env, tmp_path, monkeypatch):
     monkeypatch.setattr(win.debugger, "start_file", lambda p: started.append(p))
     win._start_debug()
     assert infos and not started
+
+
+def test_breakpoints_follow_line_edits(env, tmp_path):
+    root, win = env
+    p = tmp_path / "bp.py"
+    p.write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+    win._open_file(str(p))
+    tab_id = win.tab_manager.get_current_tab_id()
+    ed = win._editors[tab_id]
+    fp = str(p)
+    win.breakpoint_manager.add(fp, 2)
+    win.breakpoint_manager.add(fp, 4)
+    lines = lambda: sorted(win.breakpoint_manager.get_lines_for_file(fp))
+
+    ed.text.insert("1.0", "new\n")              # Enter at col 0 of line 1
+    assert lines() == [3, 5]
+    assert ed.line_numbers._breakpoints == {3, 5}   # markers re-synced
+    ed.text.insert("3.1", "\n")                 # Enter mid line 3: bp stays on 3
+    assert lines() == [3, 6]
+    ed.text.delete("4.0", "5.0")                # delete line 4
+    assert lines() == [3, 5]
+    win.breakpoint_manager.add(fp, 4)
+    ed.text.delete("4.0", "5.0")                # delete line 4 holding a bp
+    assert lines() == [3, 4]
+    ed.text.insert("4.0", "q\n")                # restore line count
+    assert lines() == [3, 5]
+    ed.text.delete("1.0", "4.0")                # delete lines 1-3 incl. bp on 3
+    assert lines() == [2]
+    ed.text.insert("end-1c", "x")               # no newline: no change
+    assert lines() == [2]
+
+
+def test_set_text_does_not_wipe_breakpoints(env, tmp_path):
+    root, win = env
+    p = tmp_path / "bp.py"
+    p.write_text("a\nb\n", encoding="utf-8")
+    win._open_file(str(p))
+    ed = win._editors[win.tab_manager.get_current_tab_id()]
+    win.breakpoint_manager.add(str(p), 2)
+    ed.set_text("a\nb\nc\n")
+    assert win.breakpoint_manager.get_lines_for_file(str(p)) == {2} or \
+        sorted(win.breakpoint_manager.get_lines_for_file(str(p))) == [2]
+
+
+def test_undo_of_newline_shifts_breakpoints(env, tmp_path):
+    root, win = env
+    p = tmp_path / "bp.py"
+    p.write_text("a\nb\nc\n", encoding="utf-8")
+    win._open_file(str(p))
+    ed = win._editors[win.tab_manager.get_current_tab_id()]
+    win.breakpoint_manager.add(str(p), 3)
+    ed.text.mark_set("insert", "1.1")
+    ed.text.insert("insert", "\n")
+    ed.text.edit_separator()
+    assert sorted(win.breakpoint_manager.get_lines_for_file(str(p))) == [4]
+    ed.text.edit_undo()
+    assert sorted(win.breakpoint_manager.get_lines_for_file(str(p))) == [3]

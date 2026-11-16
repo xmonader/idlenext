@@ -383,6 +383,8 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_lines_changed_callback(
+            lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
         editor.focus()
 
@@ -432,6 +434,8 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_lines_changed_callback(
+            lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
         # Update breakpoints display
         bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
@@ -1059,6 +1063,15 @@ class MainWindow(ttk.Frame):
         editor = self._editors.get(tab_id)
         if editor and editor.filepath:
             self.breakpoint_manager.toggle(editor.filepath, line)
+
+    def _on_lines_changed(self, editor: CodeEditor, start: int, delta: int) -> None:
+        """Keep breakpoints attached to their code when lines are added/removed.
+
+        shift_lines notifies _on_breakpoints_changed, which re-syncs the
+        markers of every open editor.
+        """
+        if editor.filepath:
+            self.breakpoint_manager.shift_lines(editor.filepath, start, delta)
 
     def _on_breakpoints_changed(self) -> None:
         """Update UI when breakpoints change."""

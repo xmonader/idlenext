@@ -153,6 +153,8 @@ class CodeEditor(ttk.Frame):
         self._idle_pending: Dict[str, str] = {}
         self._on_modified: Optional[Callable[[bool], None]] = None
         self._on_cursor_move: Optional[Callable[[int, int], None]] = None
+        self._on_lines_changed: Optional[Callable[[int, int], None]] = None
+        self._suppress_lines_hook = False
 
         # Get theme
         theme_name = settings.theme if settings else "light"
@@ -184,6 +186,7 @@ class CodeEditor(ttk.Frame):
 
         # Bind events
         self._bind_events()
+        self._install_lines_proxy()
 
         # Focus the text widget
         self.text.focus_set()
@@ -380,6 +383,68 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Button-4>", self._on_mousewheel)
         self.text.bind("<Button-5>", self._on_mousewheel)
         self.text.bind("<Configure>", lambda e: self.line_numbers.redraw())
+
+    def _install_lines_proxy(self) -> None:
+        """Intercept Tk text commands to report line-count changes.
+
+        The widget command is renamed and replaced by a proxy so every
+        insert/delete (typing, paste, programmatic) is seen with its exact
+        position, which <<Modified>> cannot provide.
+        """
+        name = str(self.text)
+        self._text_orig = name + "_orig"
+        self.text.tk.call("rename", name, self._text_orig)
+        self.text.tk.createcommand(name, self._text_proxy)
+
+    def _text_proxy(self, *args):
+        call = self.text.tk.call
+        orig = self._text_orig
+        change = None  # (start_line, delta)
+        if self._on_lines_changed and not self._suppress_lines_hook and args:
+            try:
+                if args[0] == "insert" and len(args) >= 3:
+                    newlines = sum(str(t).count("\n") for t in args[2::2])
+                    if newlines:
+                        line, col = str(call(orig, "index", args[1])).split(".")
+                        change = (int(line) if col == "0" else int(line) + 1, newlines)
+                elif args[0] == "delete" and len(args) >= 2:
+                    first = str(call(orig, "index", args[1]))
+                    last = str(call(orig, "index", args[2])) if len(args) > 2 \
+                        else str(call(orig, "index", first + "+1c"))
+                    removed = str(call(orig, "get", first, last)).count("\n")
+                    if removed:
+                        l1, c1 = first.split(".")
+                        c2 = last.split(".")[1]
+                        # Whole lines removed -> they (and their breakpoints)
+                        # go; otherwise line l1 survives, joined to l2's tail.
+                        whole = c1 == "0" and c2 == "0"
+                        change = (int(l1) if whole else int(l1) + 1, -removed)
+                elif args[0] == "edit" and len(args) > 1 and args[1] in ("undo", "redo"):
+                    before = int(str(call(orig, "index", "end-1c")).split(".")[0])
+                    result = call((orig,) + args)
+                    after = int(str(call(orig, "index", "end-1c")).split(".")[0])
+                    here = int(str(call(orig, "index", "insert")).split(".")[0])
+                    if after != before:
+                        # Exact position is unknown for undo/redo; approximate
+                        # from the cursor, which Tk leaves at the edit.
+                        delta = after - before
+                        start = here - delta + 1 if delta > 0 else here + 1
+                        self._on_lines_changed(max(start, 1), delta)
+                    return result
+            except (tk.TclError, ValueError):
+                change = None
+        result = call((orig,) + args)
+        if change:
+            self._on_lines_changed(*change)
+        return result
+
+    def set_lines_changed_callback(self, callback: Callable[[int, int], None]) -> None:
+        """Set callback(start_line, delta) fired when edits add/remove lines.
+
+        Lines >= start_line move by delta; for delta < 0 lines in
+        [start_line, start_line - delta) were deleted.
+        """
+        self._on_lines_changed = callback
 
     def _on_text_modified(self, event) -> None:
         """Handle text modification.
@@ -831,8 +896,12 @@ class CodeEditor(ttk.Frame):
     def set_text(self, content: str) -> None:
         """Set text content."""
         self._cancel_snippet()
-        self.text.delete("1.0", "end")
-        self.text.insert("1.0", content)
+        self._suppress_lines_hook = True
+        try:
+            self.text.delete("1.0", "end")
+            self.text.insert("1.0", content)
+        finally:
+            self._suppress_lines_hook = False
         self.text.edit_reset()  # Clear undo history
         self.text.edit_modified(False)
         self._saved_text = self.get_text()
