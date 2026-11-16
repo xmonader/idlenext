@@ -1,5 +1,6 @@
 ## Current State
 - Done (2026-11-16): two hardening rounds + independent review; 363 tests green on Python 3.10–3.14; `make lint` clean; CI workflow (3.10–3.14 under xvfb) added, not yet run on GitHub.
+- Done (2026-11-16): UI/UX polish — design system (idlenext/ui/design.py), custom tab bar, welcome screen, restyled sidebars/status/shell/debug/dialogs, app icon; 478 tests.
 - Next: push and confirm CI; manual exploratory session in the real app.
 
 ## Key Decisions
@@ -11,6 +12,9 @@
 - Regex Find/Replace uses Python `re` for both (consistent semantics, backrefs).
 - Lint: project ruff config enforces bug-class rules only (E9,F,B,PLE).
 
+- UI: all colours/fonts come from design.py tokens; components re-theme on <<AppearanceChanged>>; shared widgets (Tooltip, PlaceholderEntry, Dialog) in ui/widgets.py. Tk Vars must pass master= explicitly.
+
 ## Known gaps
+- No tab drag-to-reorder; command palette focus-out close untested without a window manager.
 - Debugger values are bounded repr snapshots (no lazy container expansion).
 - Breakpoints set in an untitled tab are refused (status message) until first save.
