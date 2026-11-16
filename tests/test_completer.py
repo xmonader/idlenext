@@ -85,6 +85,31 @@ class TestCompleter:
         # Should return empty list
         assert completions == []
 
+    @pytest.mark.parametrize("use_jedi", [True, False])
+    @pytest.mark.parametrize("source,line,col", [
+        ("", 1, 0),
+        ("x = 1\n", 2, 0),
+        ("x = ", 1, 4),
+        ("    ", 1, 4),
+        ("pri", 1, 0),
+        ("pri", 5, 0),
+        ("pri", 0, 0),
+    ])
+    def test_no_popup_without_prefix(self, use_jedi, source, line, col):
+        """No prefix and no preceding dot must not list every builtin."""
+        completer = Completer()
+        if use_jedi and not completer.has_jedi:
+            pytest.skip("jedi not installed")
+        completer._jedi_available = use_jedi
+        assert completer.get_completions(source, line, col) == []
+
+    def test_dot_still_completes_with_jedi(self):
+        completer = Completer()
+        if not completer.has_jedi:
+            pytest.skip("jedi not installed")
+        names = [c.name for c in completer.get_completions("import os\nos.", 2, 3)]
+        assert "path" in names
+
     def test_no_match(self):
         """Test completion with no matches."""
         completer = Completer()

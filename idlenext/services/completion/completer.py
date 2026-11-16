@@ -2,9 +2,12 @@
 
 import keyword
 import builtins
+import logging
 import os
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 # Try to import Jedi
 try:
@@ -131,10 +134,29 @@ class Completer:
         Returns:
             List of Completion objects
         """
+        if not self._has_completion_context(source, line, column):
+            return []
+
         if self._jedi_available:
             return self._get_jedi_completions(source, line, column, filepath)
         else:
             return self._get_basic_completions(source, line, column)
+
+    @staticmethod
+    def _has_completion_context(source: str, line: int, column: int) -> bool:
+        """True if there is a partial word before the cursor or it follows a '.'.
+
+        An empty prefix elsewhere would make Jedi list every builtin/global,
+        which is noise for the editor's auto-trigger.
+        """
+        lines = source.split('\n')
+        if line < 1 or line > len(lines):
+            return False
+        text = lines[line - 1][:max(column, 0)]
+        if not text:
+            return False
+        last = text[-1]
+        return last.isalnum() or last == '_' or last == '.'
 
     def _get_jedi_completions(self, source: str, line: int, column: int,
                                filepath: Optional[str] = None) -> List[Completion]:
@@ -176,13 +198,14 @@ class Completer:
 
         except Exception:
             # Fall back to basic completion on error
+            logger.warning("Jedi completion failed; using basic completion", exc_info=True)
             return self._get_basic_completions(source, line, column)
 
     def _get_basic_completions(self, source: str, line: int, column: int) -> List[Completion]:
         """Get basic completions (keywords and builtins only)."""
         # Get the partial word being typed
         lines = source.split('\n')
-        if line > len(lines):
+        if line < 1 or line > len(lines):
             return []
 
         current_line = lines[line - 1]
