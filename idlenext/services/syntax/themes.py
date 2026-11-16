@@ -46,6 +46,9 @@ class Theme:
     breakpoint_bg: str = ""
     current_line_debug: str = ""
 
+    # Chrome appearance this theme pairs with ("light" or "dark")
+    appearance: str = "light"
+
     def __post_init__(self):
         # Set defaults for optional colors
         if not self.shell_stdout:
@@ -63,68 +66,71 @@ class Theme:
 # Built-in themes
 LIGHT_THEME = Theme(
     name="light",
+    appearance="light",
     background="#ffffff",
-    foreground="#000000",
-    cursor="#000000",
-    selection="#b4d5fe",
-    current_line="#f5f5f5",
-    line_numbers_bg="#f0f0f0",
-    line_numbers_fg="#999999",
-    keyword="#0000ff",
-    builtin="#900090",
-    string="#00aa00",
-    comment="#dd0000",
-    number="#ff8000",
-    operator="#000000",
-    decorator="#aa5500",
-    class_name="#0000ff",
-    function_name="#0000aa",
-    parameter="#aa5500",
-    self_param="#900090",
-    constant="#0000ff",
-    error="#ff0000",
-    bracket_match="#ccffcc",
-    bracket_mismatch="#ffcccc",
-    shell_stdout="#000000",
-    shell_stderr="#cc0000",
-    shell_prompt="#0000ff",
-    breakpoint_bg="#ffcccc",
-    current_line_debug="#ffffaa",
+    foreground="#1d1d1f",
+    cursor="#1d1d1f",
+    selection="#cce0fa",
+    current_line="#f5f7fa",
+    line_numbers_bg="#ffffff",
+    line_numbers_fg="#8e8e93",
+    keyword="#9b2393",
+    builtin="#0f6e9e",
+    string="#b5391f",
+    comment="#6b7280",
+    number="#0b6bcb",
+    operator="#1d1d1f",
+    decorator="#8a5a00",
+    class_name="#176b87",
+    function_name="#2f5da8",
+    parameter="#8a4b08",
+    self_param="#9b2393",
+    constant="#0b6bcb",
+    error="#c9302c",
+    bracket_match="#d5ebd0",
+    bracket_mismatch="#f8d0ce",
+    shell_stdout="#1d1d1f",
+    shell_stderr="#c9302c",
+    shell_prompt="#0a64d6",
+    breakpoint_bg="#fbd5d3",
+    current_line_debug="#fff3c4",
 )
 
 DARK_THEME = Theme(
     name="dark",
+    appearance="dark",
     background="#1e1e1e",
     foreground="#d4d4d4",
     cursor="#ffffff",
     selection="#264f78",
-    current_line="#282828",
+    current_line="#262628",
     line_numbers_bg="#1e1e1e",
-    line_numbers_fg="#858585",
-    keyword="#569cd6",
+    line_numbers_fg="#7a7a80",
+    keyword="#c586c0",
     builtin="#4ec9b0",
     string="#ce9178",
-    comment="#6a9955",
+    comment="#7f9f6d",
     number="#b5cea8",
     operator="#d4d4d4",
     decorator="#dcdcaa",
     class_name="#4ec9b0",
     function_name="#dcdcaa",
     parameter="#9cdcfe",
-    self_param="#4ec9b0",
+    self_param="#569cd6",
     constant="#4fc1ff",
-    error="#f44747",
-    bracket_match="#4a5d23",
+    error="#f2736f",
+    bracket_match="#3b4f2a",
     bracket_mismatch="#5a1d1d",
     shell_stdout="#d4d4d4",
-    shell_stderr="#f44747",
-    shell_prompt="#569cd6",
+    shell_stderr="#f2736f",
+    shell_prompt="#6cb0ff",
     breakpoint_bg="#5a1d1d",
     current_line_debug="#4a4a00",
 )
 
 MONOKAI_THEME = Theme(
     name="monokai",
+    appearance="dark",
     background="#272822",
     foreground="#f8f8f2",
     cursor="#f8f8f0",
@@ -185,6 +191,7 @@ SOLARIZED_LIGHT_THEME = Theme(
 
 SOLARIZED_DARK_THEME = Theme(
     name="solarized-dark",
+    appearance="dark",
     background="#002b36",
     foreground="#839496",
     cursor="#839496",
@@ -231,7 +238,16 @@ def get_theme(name: str) -> Theme:
     Returns:
         The theme, or light theme if not found
     """
-    return THEMES.get(name, LIGHT_THEME)
+    return THEMES.get(_normalize(name), LIGHT_THEME)
+
+
+def _normalize(name: str) -> str:
+    return str(name).strip().lower().replace("_", "-")
+
+
+def appearance_for(name: str) -> str:
+    """Chrome appearance ("light" or "dark") that pairs with a theme name."""
+    return get_theme(name).appearance
 
 
 def get_theme_names() -> list:
