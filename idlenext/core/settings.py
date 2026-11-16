@@ -1,10 +1,15 @@
 """Configuration management for IdleNext."""
 
+import copy
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from idlenext.core.utils import get_config_dir
+from idlenext.core.utils import atomic_write_text, get_config_dir
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_SETTINGS = {
@@ -62,28 +67,62 @@ class Settings:
         if config_file is None:
             config_file = get_config_dir() / "settings.json"
         self.config_file = config_file
-        self._settings: Dict[str, Any] = DEFAULT_SETTINGS.copy()
+        self._settings: Dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS)
         self._load()
 
+    @staticmethod
+    def _valid_type(key: str, value: Any) -> bool:
+        """True if value has the same type as the default for key."""
+        default = DEFAULT_SETTINGS[key]
+        if default is None:
+            return value is None or isinstance(value, str)
+        if isinstance(default, bool):
+            return isinstance(value, bool)
+        if isinstance(default, int):
+            return isinstance(value, int) and not isinstance(value, bool)
+        if isinstance(default, list):
+            return isinstance(value, list) and all(isinstance(v, str) for v in value)
+        return isinstance(value, type(default))
+
+    def _backup_corrupt(self) -> None:
+        """Move an unreadable settings file aside so it is not overwritten."""
+        backup = self.config_file.with_name(self.config_file.name + ".corrupt")
+        try:
+            os.replace(self.config_file, backup)
+            logger.warning("Corrupt settings moved to %s", backup)
+        except OSError as e:
+            logger.warning("Could not back up corrupt settings: %s", e)
+
     def _load(self) -> None:
-        """Load settings from disk."""
-        if self.config_file.exists():
-            try:
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    saved = json.load(f)
-                # Merge with defaults (so new settings get default values)
-                for key, value in saved.items():
-                    if key in self._settings:
-                        self._settings[key] = value
-            except (json.JSONDecodeError, IOError):
-                # Use defaults on error
-                pass
+        """Load settings from disk, falling back to defaults on any problem."""
+        if not self.config_file.exists():
+            return
+        try:
+            with open(self.config_file, 'r', encoding='utf-8') as f:
+                saved = json.load(f)
+            if not isinstance(saved, dict):
+                raise ValueError(f"expected a JSON object, got {type(saved).__name__}")
+        except (ValueError, UnicodeDecodeError) as e:
+            # JSONDecodeError is a ValueError
+            logger.warning("Invalid settings file %s: %s", self.config_file, e)
+            self._backup_corrupt()
+            return
+        except OSError as e:
+            logger.warning("Cannot read settings file %s: %s", self.config_file, e)
+            return
+        # Merge with defaults (so new settings get default values)
+        for key, value in saved.items():
+            if key not in self._settings:
+                continue
+            if self._valid_type(key, value):
+                self._settings[key] = value
+            else:
+                logger.warning("Ignoring setting %r with invalid value %r", key, value)
 
     def save(self) -> None:
-        """Save settings to disk."""
+        """Save settings to disk atomically."""
         self.config_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config_file, 'w', encoding='utf-8') as f:
-            json.dump(self._settings, f, indent=2)
+        atomic_write_text(self.config_file, json.dumps(self._settings, indent=2))
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a setting value.
@@ -116,24 +155,20 @@ class Settings:
             key: Specific setting to reset, or None to reset all
         """
         if key is None:
-            self._settings = DEFAULT_SETTINGS.copy()
+            self._settings = copy.deepcopy(DEFAULT_SETTINGS)
         elif key in DEFAULT_SETTINGS:
-            self._settings[key] = DEFAULT_SETTINGS[key]
+            self._settings[key] = copy.deepcopy(DEFAULT_SETTINGS[key])
         self.save()
 
     def add_recent_file(self, filepath: str) -> None:
         """Add a file to the recent files list."""
-        recent = self._settings.get("recent_files", [])
-
-        # Remove if already present
-        if filepath in recent:
-            recent.remove(filepath)
+        recent = [f for f in self._settings.get("recent_files", []) if f != filepath]
 
         # Add to front
         recent.insert(0, filepath)
 
         # Trim to max length
-        max_recent = self._settings.get("max_recent_files", 10)
+        max_recent = max(0, self._settings.get("max_recent_files", 10))
         recent = recent[:max_recent]
 
         self._settings["recent_files"] = recent

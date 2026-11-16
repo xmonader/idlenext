@@ -130,3 +130,60 @@ class TestSettings:
 
         settings.theme = "dark"
         assert settings.theme == "dark"
+
+
+class TestSettingsRobustness:
+    """Corrupt files, bad types, atomic persistence."""
+
+    def test_corrupt_json_falls_back_and_backs_up(self, tmp_path):
+        cfg = tmp_path / "settings.json"
+        cfg.write_text('{"font_size": 1', encoding="utf-8")
+        s = Settings(cfg)
+        assert s.font_size == DEFAULT_SETTINGS["font_size"]
+        assert (tmp_path / "settings.json.corrupt").read_text(encoding="utf-8") == '{"font_size": 1'
+        s.set("font_size", 14)
+        assert json.loads(cfg.read_text(encoding="utf-8"))["font_size"] == 14
+
+    def test_non_dict_json_does_not_crash(self, tmp_path):
+        cfg = tmp_path / "settings.json"
+        cfg.write_text("[1, 2]", encoding="utf-8")
+        assert Settings(cfg).font_size == DEFAULT_SETTINGS["font_size"]
+
+    def test_undecodable_bytes_do_not_crash(self, tmp_path):
+        cfg = tmp_path / "settings.json"
+        cfg.write_bytes(b'\xff\xfe\x00bad')
+        assert Settings(cfg).tab_width == DEFAULT_SETTINGS["tab_width"]
+
+    def test_invalid_types_ignored(self, tmp_path):
+        cfg = tmp_path / "settings.json"
+        cfg.write_text(json.dumps({
+            "font_size": "big", "use_tabs": 1, "theme": ["x"],
+            "recent_files": "a.py", "tab_width": True, "word_wrap": True,
+        }), encoding="utf-8")
+        s = Settings(cfg)
+        assert s.font_size == DEFAULT_SETTINGS["font_size"]
+        assert s.get("use_tabs") is False
+        assert s.theme == "light"
+        assert s.get_recent_files() == []
+        assert s.tab_width == 4
+        assert s.get("word_wrap") is True
+
+    def test_defaults_not_mutated_by_recent_files(self, tmp_path):
+        s = Settings(tmp_path / "a.json")
+        s.add_recent_file("/x.py")
+        assert DEFAULT_SETTINGS["recent_files"] == []
+        assert Settings(tmp_path / "b.json").get_recent_files() == []
+
+    def test_save_leaves_no_temp_files_and_failure_keeps_original(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "settings.json"
+        s = Settings(cfg)
+        s.set("font_size", 13)
+        assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
+
+        import idlenext.core.utils as utils
+        monkeypatch.setattr(utils.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("boom")))
+        with pytest.raises(OSError):
+            s.set("font_size", 20)
+        monkeypatch.undo()
+        assert json.loads(cfg.read_text(encoding="utf-8"))["font_size"] == 13
+        assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
