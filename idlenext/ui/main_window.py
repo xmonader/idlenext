@@ -545,14 +545,41 @@ class MainWindow(ttk.Frame):
         self.filetree.set_root(folder)
         self.settings.set("last_project", folder)
         self._project_path = folder
+        self._remember_project(folder)
         # Update all editor completers with the project path
         for editor in self._editors.values():
             editor._completer.set_project_path(folder)
+
+    def _remember_project(self, folder: str) -> None:
+        """Record ``folder`` as most recent and offer the others in the empty state."""
+        recent = [f for f in self.settings.get("recent_projects") or [] if f != folder]
+        recent.insert(0, folder)
+        self.settings.set("recent_projects", recent[:8])
+        self._offer_recent_projects()
+
+    def _offer_recent_projects(self) -> None:
+        """Feed existing, non-current recent folders (and last_project) to the explorer."""
+        current = os.path.realpath(self._project_path) if getattr(self, "_project_path", None) else None
+        candidates = list(self.settings.get("recent_projects") or [])
+        last = self.settings.get("last_project")
+        if last:
+            candidates.append(last)
+        seen, folders = set(), []
+        for f in candidates:
+            if not f or not os.path.isdir(f):
+                continue
+            real = os.path.realpath(f)
+            if real == current or real in seen:
+                continue
+            seen.add(real)
+            folders.append(f)
+        self.filetree.set_recent_folders(folders)
 
     def _restore_last_project(self) -> None:
         """Reopen the last project folder if it still exists."""
         folder = self.settings.get("last_project")
         if not folder or not os.path.isdir(folder):
+            self._offer_recent_projects()
             return
         try:
             self._set_project(folder)

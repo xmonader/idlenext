@@ -344,3 +344,19 @@ def test_find_highlights_cleared_when_dialog_closes_and_refreshed_on_replace(env
     dlg.destroy()
     root.update()
     assert ranges(ed, "find_match") == []
+
+
+def test_recent_projects_offered_in_empty_explorer(env, tmp_path):
+    _, win = env
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    win._set_project(str(a))
+    win._set_project(str(b))
+    assert win.settings.get("recent_projects")[:2] == [str(b), str(a)]
+    # the current project is not offered; the other one is
+    assert win.filetree._recent == [str(a)]
+    # a deleted folder is dropped
+    a.rmdir()
+    win._offer_recent_projects()
+    assert win.filetree._recent == []

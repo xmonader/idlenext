@@ -44,6 +44,7 @@ DEFAULT_SETTINGS = {
 
     # Last opened project
     "last_project": None,
+    "recent_projects": [],
 
     # Auto-save
     "auto_save": False,
