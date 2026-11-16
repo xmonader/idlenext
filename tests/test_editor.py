@@ -378,3 +378,22 @@ def test_triple_quote_far_above_viewport_restyles_viewport(ed, root):
     # Everything from line 10 down to the next ''' (line 2500) is now a string
     assert "string" in _tags_at(ed, "2495.1")
     assert "keyword" not in _tags_at(ed, "2495.1")
+
+
+def test_programmatic_edit_away_from_cursor_is_rehighlighted(ed, root):
+    ed.set_text("\n".join(f"x{i} = {i}" for i in range(1, 11)) + "\n")
+    ed.text.mark_set("insert", "1.0")
+    root.update()
+    spans = []
+    real = ed._highlighter.highlight_region
+    ed._highlighter.highlight_region = lambda a, b: (spans.append((a, b)), real(a, b))
+    time.sleep(0.05)
+    root.update()
+    spans.clear()
+    ed.replace_text("x8", "y8", all_occurrences=True)
+    time.sleep(0.1)
+    root.update()
+    assert spans, "no re-highlight scheduled"
+    first = int(spans[0][0].split(".")[0])
+    last = int(spans[-1][1].split(".")[0])
+    assert first <= 8 <= last

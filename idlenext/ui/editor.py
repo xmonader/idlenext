@@ -442,11 +442,14 @@ class CodeEditor(ttk.Frame):
 
     def _lines_pre(self, *args) -> str:
         """Compute (start_line delta) for an insert/delete about to happen."""
-        if not self._on_lines_changed or self._suppress_lines_hook:
+        if self._suppress_lines_hook:
             return ""
         call = self.text.tk.call
         orig = self._text_orig
         try:
+            self._note_edit(args)
+            if not self._on_lines_changed:
+                return ""
             if args[0] == "insert" and len(args) >= 3:
                 newlines = sum(str(t).count("\n") for t in args[2::2])
                 if newlines:
@@ -467,6 +470,21 @@ class CodeEditor(ttk.Frame):
         except (tk.TclError, ValueError):
             pass
         return ""
+
+    def _note_edit(self, args) -> None:
+        """Record the exact lines an insert/delete dirties for re-highlighting."""
+        if args[0] == "insert" and len(args) >= 3:
+            line = int(str(self.text.tk.call(self._text_orig, "index", args[1])).split(".")[0])
+            last = line + sum(str(t).count("\n") for t in args[2::2])
+        elif args[0] == "delete" and len(args) >= 2:
+            line = last = int(str(self.text.tk.call(
+                self._text_orig, "index", args[1])).split(".")[0])
+        else:
+            return
+        first, end = self._edit_span or (line, last)
+        self._edit_span = (min(first, line), max(end, last))
+        if self._edit_hl_id is None:
+            self._edit_hl_id = self.after(40, self._rehighlight_edit)
 
     def _lines_post(self, start: str, delta: str) -> None:
         if not self._on_lines_changed:
@@ -504,7 +522,6 @@ class CodeEditor(ttk.Frame):
         # lines themselves (an edit far above the viewport can change string
         # state for the viewport).
         self._highlighter.schedule_highlight()
-        self._mark_edited_line()
 
         # Update line numbers
         self.line_numbers.redraw()
@@ -512,13 +529,6 @@ class CodeEditor(ttk.Frame):
         # Update minimap (debounced)
         if self._minimap_visible:
             self.minimap.schedule_update()
-
-    def _mark_edited_line(self) -> None:
-        line = int(self.text.index("insert").split('.')[0])
-        first, last = self._edit_span or (line, line)
-        self._edit_span = (min(first, line), max(last, line))
-        if self._edit_hl_id is None:
-            self._edit_hl_id = self.after(40, self._rehighlight_edit)
 
     def _rehighlight_edit(self) -> None:
         """Debounced: re-tokenise the edited lines (extends to end of
