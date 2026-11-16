@@ -251,12 +251,9 @@ class MainWindow(ttk.Frame):
         self.shell_frame = ttk.Frame(self.center_paned, style="Panel.TFrame")
         self.center_paned.add(self.shell_frame, weight=1)
 
-        shell_header = ttk.Frame(self.shell_frame, style="Panel.TFrame")
-        shell_header.pack(fill="x")
-        ttk.Label(shell_header, text="Python shell", style="PanelHeading.TLabel").pack(
-            anchor="w", padx=design.SP_3, pady=(design.SP_2, design.SP_1))
         self.shell = PythonShell(self.shell_frame, settings=self.settings)
         self.shell.pack(fill="both", expand=True)
+        self.shell.set_running_callback(self._on_shell_running_changed)
 
         # Right sidebar - Symbol browser (outline)
         self.outline_frame = ttk.Frame(self.main_paned, width=200, style="Sidebar.TFrame")
@@ -271,8 +268,10 @@ class MainWindow(ttk.Frame):
         # Status bar
         self.status_bar = StatusBar(self)
         self.status_bar.pack(fill="x", side="bottom")
-        # 1px hairline above the status bar
-        ttk.Frame(self, height=1, style="Hairline.TFrame").pack(fill="x", side="bottom")
+        self.status_bar.set_callbacks(on_goto_line=self._show_goto,
+                                      on_stop=self._stop_run)
+        self.status_bar.set_indent(bool(self.settings.get("use_tabs", False)),
+                                   self.settings.tab_width)
         # Packed last so the status bar keeps its space when the window is short
         self.main_paned.pack(fill="both", expand=True)
 
@@ -1023,6 +1022,10 @@ class MainWindow(ttk.Frame):
         else:
             self._run_file()
 
+    def _on_shell_running_changed(self, running: bool, label: str) -> None:
+        """Mirror the shell's running state in the status bar."""
+        self.status_bar.set_running(label if running else None)
+
     def _stop_run(self) -> None:
         """Kill the running Run File / Run Selection process."""
         self.shell.stop()
@@ -1063,6 +1066,7 @@ class MainWindow(ttk.Frame):
 
         # Start debugger
         self.debug_panel.on_debug_start()
+        self.status_bar.set_debug_state("Debugging \u2014 running")
         self.shell.write_output(f"\n[Debugging {editor.filepath}]\n")
         self.shell.set_stdin_target(self.debugger.send_input, self.debugger.close_input)
         try:
@@ -1171,6 +1175,11 @@ class MainWindow(ttk.Frame):
             if editor:
                 editor.goto_line(event.lineno)
                 editor.set_current_debug_line(event.lineno)
+            self.status_bar.set_debug_state(
+                f"Debugging \u2014 paused at line {event.lineno}")
+
+        elif event.type == 'exception' and event.stack:
+            self.status_bar.set_debug_state("Debugging \u2014 paused on exception")
 
         elif event.type == 'finished':
             self._clear_debug_display()
@@ -1183,6 +1192,7 @@ class MainWindow(ttk.Frame):
     def _clear_debug_display(self) -> None:
         """Clear debug indicators from editors and release the shell's stdin."""
         self.shell.set_stdin_target()
+        self.status_bar.set_debug_state(None)
         for editor in self._editors.values():
             editor.set_current_debug_line(None)
 
@@ -1199,8 +1209,14 @@ class MainWindow(ttk.Frame):
             line, col = editor.get_cursor_position()
             self.status_bar.set_position(line, col)
             self.status_bar.set_modified(editor.modified)
+            self._refresh_file_info(editor)
             # Update symbol browser
             self._update_symbol_browser()
+
+    def _refresh_file_info(self, editor) -> None:
+        """Show the editor's encoding and line endings in the status bar."""
+        self.status_bar.set_encoding(getattr(editor, 'file_encoding', 'utf-8'))
+        self.status_bar.set_newline(getattr(editor, 'file_newline', '\n'))
 
     def _on_editor_modified(self, tab_id: str, modified: bool) -> None:
         """Handle editor modification state change."""
@@ -1290,6 +1306,8 @@ class MainWindow(ttk.Frame):
         editor.file_newline = newline
         editor.set_text(content)
         self.tab_manager.set_modified(tab_id, False)
+        if editor is self._get_current_editor():
+            self._refresh_file_info(editor)
 
     def _on_search_result_select(self, filepath: str, line: int, column: int) -> None:
         """Handle search result selection."""
