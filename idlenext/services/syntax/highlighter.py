@@ -154,15 +154,10 @@ class SyntaxHighlighter:
         if self.text.compare(start_idx, '>=', end_idx):
             return
 
-        # Remove existing tags in region
-        for tag in ['keyword', 'builtin', 'string', 'comment', 'number',
-                    'operator', 'decorator', 'class_name', 'function_name',
-                    'parameter', 'self_param', 'constant']:
-            self.text.tag_remove(tag, start_idx, end_idx)
-
-        # Always tokenise from the start of the document: a region that begins
-        # inside a triple-quoted string would otherwise be mis-tokenised.
-        content = self.text.get('1.0', end_idx)
+        # Always tokenise the whole document: a region that begins inside a
+        # triple-quoted string (or ends inside one) would otherwise be
+        # mis-tokenised.
+        content = self.text.get('1.0', 'end')
         if not content:
             return
 
@@ -181,9 +176,45 @@ class SyntaxHighlighter:
             return line_starts[line - 1] + col
 
         region_start = to_offset(start_idx)
-        region_end = len(content)
+        region_end = to_offset(end_idx)
+        matches = list(self._compiled_pattern.finditer(content))
 
-        for match in self._compiled_pattern.finditer(content):
+        # A string token straddling the region end must be fully covered,
+        # otherwise its tail keeps stale tags from before the edit.
+        # Likewise, if the "inside a string" state at the region end differs
+        # from what the old tags say, everything below is stale: extend to
+        # the end of the document.
+        def string_at(offset: int):
+            for m in matches:
+                if m.start() > offset:
+                    break
+                if m.end() > offset and m.lastgroup.startswith('string_'):
+                    return m
+            return None
+
+        def stale_at(offset: int) -> bool:
+            """True if the old tags disagree with the new tokenisation."""
+            old = 'string' in self.text.tag_names(to_index(offset))
+            return old != (string_at(offset) is not None)
+
+        if region_end < len(content):
+            if stale_at(region_end):
+                region_end = len(content)
+            else:
+                tok = string_at(region_end)
+                if tok is not None and tok.start() < region_end:
+                    region_end = tok.end()
+                    if region_end < len(content) and stale_at(region_end):
+                        region_end = len(content)
+            end_idx = to_index(region_end)
+
+        # Remove existing tags in region
+        for tag in ['keyword', 'builtin', 'string', 'comment', 'number',
+                    'operator', 'decorator', 'class_name', 'function_name',
+                    'parameter', 'self_param', 'constant']:
+            self.text.tag_remove(tag, start_idx, end_idx)
+
+        for match in matches:
             if match.start() >= region_end:
                 break
             if match.end() <= region_start:

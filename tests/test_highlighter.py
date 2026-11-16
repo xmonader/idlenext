@@ -108,3 +108,36 @@ def test_large_file_is_fast(widget):
     hl.highlight_all()
     assert time.perf_counter() - t < 5
     assert len(tagged(text, "function_name")) == 5000
+
+
+def test_opening_triple_quote_updates_tags_below_region(widget):
+    """Region ends mid-document; an opened docstring must restyle the rest."""
+    text, hl = widget
+    body = "".join(f"import m{i}\n" for i in range(40))
+    text.insert("1.0", "x = 1\n" + body)
+    hl.highlight_all()
+    assert len(tagged(text, "keyword")) == 40
+    text.insert("1.0", '"""\n')
+    hl.highlight_region("1.0", "5.end")
+    assert tagged(text, "keyword") == []
+    assert len(tagged(text, "string")) == 1
+
+
+def test_closing_triple_quote_restores_tags_below_region(widget):
+    text, hl = widget
+    text.insert("1.0", '"""\n' + "".join(f"import m{i}\n" for i in range(40)))
+    hl.highlight_all()
+    assert tagged(text, "keyword") == []
+    text.insert("3.0", '"""\n')  # closes the string at line 3
+    hl.highlight_region("1.0", "2.end")
+    assert len(tagged(text, "keyword")) == 39  # line 2 is inside the string
+
+
+def test_shorter_string_clears_old_tail(widget):
+    text, hl = widget
+    text.insert("1.0", '"""\n' + "a = 1\n" * 10 + '"""\nimport os\n')
+    hl.highlight_all()
+    text.insert("3.0", '"""\n')  # now ends at line 3; rest is code
+    hl.highlight_region("1.0", "2.end")
+    assert tagged(text, "number")[:1] == ["1"]
+    assert len(tagged(text, "number")) == 9
