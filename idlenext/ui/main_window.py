@@ -751,11 +751,11 @@ class MainWindow(ttk.Frame):
 
         # Start from current position
         start = editor.text.index("insert+1c")
-        pos = editor.find_text(pattern, case_sensitive, regex, start)
+        match = editor.find_match(pattern, case_sensitive, regex, start)
 
-        if pos:
+        if match:
+            pos, end = match
             # Select the found text
-            end = f"{pos}+{len(pattern)}c"
             editor.text.tag_remove("sel", "1.0", "end")
             editor.text.tag_add("sel", pos, end)
             editor.text.mark_set("insert", end)
@@ -764,27 +764,23 @@ class MainWindow(ttk.Frame):
 
         return None
 
-    def _do_replace(self, old: str, new: str, case_sensitive: bool) -> int:
+    def _do_replace(self, old: str, new: str, case_sensitive: bool,
+                    regex: bool = False) -> int:
         """Replace next occurrence."""
         editor = self._get_current_editor()
         if not editor:
             return 0
+        return editor.replace_text(old, new, all_occurrences=False,
+                                   case_sensitive=case_sensitive, regex=regex)
 
-        # First find
-        if self._do_find(old, case_sensitive, False):
-            # Then replace selection
-            editor.text.delete("sel.first", "sel.last")
-            editor.text.insert("insert", new)
-            return 1
-        return 0
-
-    def _do_replace_all(self, old: str, new: str, case_sensitive: bool) -> int:
+    def _do_replace_all(self, old: str, new: str, case_sensitive: bool,
+                        regex: bool = False) -> int:
         """Replace all occurrences."""
         editor = self._get_current_editor()
         if not editor:
             return 0
         return editor.replace_text(old, new, all_occurrences=True,
-                                   case_sensitive=case_sensitive)
+                                   case_sensitive=case_sensitive, regex=regex)
 
     def _show_goto(self) -> None:
         """Show go to line dialog."""

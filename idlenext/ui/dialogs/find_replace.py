@@ -9,15 +9,15 @@ class FindReplaceDialog(tk.Toplevel):
     """Find and Replace dialog window."""
 
     def __init__(self, parent, on_find: Callable[[str, bool, bool], Optional[str]] = None,
-                 on_replace: Callable[[str, str, bool], int] = None,
-                 on_replace_all: Callable[[str, str, bool], int] = None):
+                 on_replace: Callable[[str, str, bool, bool], int] = None,
+                 on_replace_all: Callable[[str, str, bool, bool], int] = None):
         """Initialize the dialog.
 
         Args:
             parent: Parent window
             on_find: Callback (pattern, case_sensitive, regex) -> position or None
-            on_replace: Callback (old, new, case_sensitive) -> count
-            on_replace_all: Callback (old, new, case_sensitive) -> count
+            on_replace: Callback (old, new, case_sensitive, regex) -> count
+            on_replace_all: Callback (old, new, case_sensitive, regex) -> count
         """
         super().__init__(parent)
 
@@ -115,7 +115,8 @@ class FindReplaceDialog(tk.Toplevel):
             return
 
         if self._on_replace:
-            count = self._on_replace(find_text, replace_text, self.case_var.get())
+            count = self._on_replace(find_text, replace_text, self.case_var.get(),
+                                 self.regex_var.get())
             self.status_var.set(f"Replaced {count} occurrence(s)")
 
     def _do_replace_all(self) -> None:
@@ -128,7 +129,8 @@ class FindReplaceDialog(tk.Toplevel):
             return
 
         if self._on_replace_all:
-            count = self._on_replace_all(find_text, replace_text, self.case_var.get())
+            count = self._on_replace_all(find_text, replace_text, self.case_var.get(),
+                                 self.regex_var.get())
             self.status_var.set(f"Replaced {count} occurrence(s)")
 
     def set_find_text(self, text: str) -> None:
