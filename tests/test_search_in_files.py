@@ -126,9 +126,10 @@ def test_dialog_reports_invalid_regex_and_searches(root, tmp_path):
     d.search_var.set("needle")
     d._do_search()
     d._search_thread.join(5)
-    for _ in range(50):
+    import time
+    deadline = time.time() + 5
+    while time.time() < deadline and d.search_btn.instate(["disabled"]):
         root.update()
-        if d.search_btn.instate(["!disabled"]):
-            break
+        time.sleep(0.02)
     assert d.status_var.get() == "Found 1 results"
     d.destroy()
