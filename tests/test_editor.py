@@ -312,3 +312,25 @@ def test_destroy_cancels_completion_poll(ed, root):
     root.update()  # a leaked after() would raise on the dead widget
     time.sleep(0.4)
     root.update()
+
+
+# --- per-keystroke cost on a large file ---------------------------------------
+
+def test_typing_cost_on_20k_line_file_is_bounded(ed, root):
+    ed.set_text("\n".join(f"def f{i}(a):\n    return a + {i}" for i in range(10000)))
+    ed.set_lines_changed_callback(lambda start, delta: None)
+    ed.settings = SimpleNamespace(get=lambda k, d=None: True, theme="light", tab_width=4)
+    ed.text.mark_set("insert", "end-1c")
+    ed.text.see("insert")
+    root.update()
+    ev = SimpleNamespace(keysym="x")
+    n = 40
+    t0 = time.perf_counter()
+    for _ in range(n):
+        ed.text.insert("insert", " ")  # prefix ends in space: no completion context
+        ed._on_key_release(ev)
+        ed._trigger_completion(None)
+        ed._on_cursor_change()
+        root.update_idletasks()
+    per_key = (time.perf_counter() - t0) / n
+    assert per_key < 0.05, f"{per_key * 1000:.1f} ms per keystroke"
