@@ -1,54 +1,270 @@
-"""File tree sidebar widget."""
+"""File tree sidebar widget (the "Explorer")."""
 
 import os
+import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
-from typing import Optional, Callable, Dict
+from typing import Callable, Dict, List, Optional
+
+from idlenext.ui import design
+from idlenext.ui.icons import (
+    arc, frame, render_png, rrect, triangle,
+)
+
+_PYTHON_EXT = ('.py', '.pyw', '.pyi')
+_TEXT_EXT = ('.txt', '.md', '.rst')
+_CONFIG_EXT = ('.json', '.yaml', '.yml', '.toml', '.ini', '.cfg')
+_SKIP_DIRS = ('__pycache__', 'venv', '.venv', 'node_modules', 'build', 'dist',
+              '.git', '.hg', '.svn')
+
+
+def _folder_shapes():
+    return [(rrect(1, 4, 15, 14, 1.6), 1.0), (rrect(1, 2.2, 7, 6.5, 1.1), 1.0)]
+
+
+def _file_shapes():
+    outer = rrect(3, 1, 13, 15, 1.6)
+    return [(outer, 0.16), (frame(outer, rrect(4, 2, 12, 14, 0.8)), 1.0),
+            (rrect(5.5, 6, 10.5, 7.2, 0.5), 0.9), (rrect(5.5, 8.6, 10.5, 9.8, 0.5), 0.9),
+            (rrect(5.5, 11.2, 8.5, 12.4, 0.5), 0.9)]
+
+
+def _plus_shapes():
+    return [(rrect(7.2, 3, 8.8, 13, 0.6), 1.0), (rrect(3, 7.2, 13, 8.8, 0.6), 1.0)]
+
+
+def _refresh_shapes():
+    return [(arc(8, 8, 5, 1.6, (285, 345)), 1.0),
+            (triangle((12.4, 1.2), (13.2, 7.6), (7.2, 5.6)), 1.0)]
+
+
+def _collapse_shapes():
+    box = rrect(2, 2, 14, 14, 2.4)
+    return [(frame(box, rrect(3.4, 3.4, 12.6, 12.6, 1.2)), 1.0),
+            (rrect(5, 7.2, 11, 8.8, 0.5), 1.0)]
+
+
+def file_kind(name: str) -> Optional[str]:
+    """Icon/tag kind of a file name, or None when the file is not shown."""
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix in _PYTHON_EXT:
+        return "python"
+    if suffix in _TEXT_EXT:
+        return "text"
+    if suffix in _CONFIG_EXT:
+        return "config"
+    return None
 
 
 class FileTree(ttk.Frame):
-    """File tree browser using ttk.Treeview."""
+    """Explorer: header with actions, project row, folder/file tree, empty state."""
+
+    ICON_SIZE = 16
 
     def __init__(self, parent, on_file_select: Optional[Callable[[str], None]] = None,
+                 on_open_folder: Optional[Callable[[], None]] = None,
+                 on_new_file: Optional[Callable[[], None]] = None,
+                 on_open_recent: Optional[Callable[[str], None]] = None,
                  **kwargs):
+        kwargs.setdefault("style", "Sidebar.TFrame")
         super().__init__(parent, **kwargs)
 
         self._root_path: Optional[Path] = None
         self._on_file_select = on_file_select
+        self._on_open_folder = on_open_folder
+        self._on_new_file = on_new_file
+        self._on_open_recent = on_open_recent
+        self._recent: List[str] = []
         self._node_paths: Dict[str, str] = {}  # node_id -> filepath
+        self._node_kind: Dict[str, str] = {}   # node_id -> folder|python|text|config
+        self._icons: Dict[str, tk.PhotoImage] = {}
+        self._hover: Optional[str] = None
 
         self._create_widgets()
         self._bind_events()
+        self._apply_colors()
+        self._toplevel = self.winfo_toplevel()
+        self._appearance_bind = self._toplevel.bind(
+            design.APPEARANCE_EVENT, self._on_appearance_changed, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    # --- construction -------------------------------------------------------
 
     def _create_widgets(self) -> None:
-        """Create file tree widgets."""
-        # Header with project name
-        self.header = ttk.Label(self, text="No folder open", anchor="w",
-                                 font=("Sans", 10, "bold"))
-        self.header.pack(fill="x", padx=5, pady=5)
+        sp = design.SP_2
+        # Header: "Explorer" + right-aligned ghost icon buttons
+        self.header_row = ttk.Frame(self, style="Sidebar.TFrame")
+        self.header_row.pack(fill="x", padx=(design.SP_3, design.SP_1),
+                             pady=(design.SP_2, design.SP_1))
+        self.title = ttk.Label(self.header_row, text="Explorer", style="SidebarHeading.TLabel")
+        self.title.pack(side="left")
+        self.actions = ttk.Frame(self.header_row, style="Sidebar.TFrame")
+        self.actions.pack(side="right")
+        self.btn_collapse = self._icon_button("collapse", self.collapse_all)
+        self.btn_refresh = self._icon_button("refresh", self.refresh)
+        self.btn_new = self._icon_button("plus", self._new_file_clicked)
 
-        # Treeview with scrollbar
-        container = ttk.Frame(self)
-        container.pack(fill="both", expand=True)
+        # Project name: subtle bold row
+        self.header = ttk.Label(self, text="", anchor="w", style="ExplorerProject.TLabel")
+        self.header.pack(fill="x", padx=design.SP_3, pady=(0, design.SP_1))
 
-        self.tree = ttk.Treeview(container, show="tree", selectmode="browse")
-        self.tree.pack(side="left", fill="both", expand=True)
+        # Tree
+        self.container = ttk.Frame(self, style="Sidebar.TFrame")
+        self.tree = ttk.Treeview(self.container, show="tree", selectmode="browse")
+        self.tree.pack(side="left", fill="both", expand=True, padx=(sp // 2, 0))
+        self.scrollbar = ttk.Scrollbar(self.container, orient="vertical",
+                                       command=self.tree.yview)
+        self.scrollbar.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=self.scrollbar.set)
 
-        scrollbar = ttk.Scrollbar(container, orient="vertical",
-                                   command=self.tree.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=scrollbar.set)
+        # Empty state (shown until a folder is set)
+        self.empty = ttk.Frame(self, style="Sidebar.TFrame")
+        inner = ttk.Frame(self.empty, style="Sidebar.TFrame")
+        inner.place(relx=0.5, rely=0.4, anchor="center")
+        self.empty_title = ttk.Label(inner, text="No folder open", style="ExplorerEmpty.TLabel")
+        self.empty_title.pack(pady=(0, design.SP_2))
+        self.open_button = ttk.Button(inner, text="Open Folder\u2026", style="Accent.TButton",
+                                      cursor="hand2", command=self._open_folder_clicked)
+        self.open_button.pack(pady=(0, design.SP_2))
+        self.empty_hint = ttk.Label(inner, text="Browse and open the files in a project.",
+                                    style="ExplorerHint.TLabel", wraplength=170,
+                                    justify="center")
+        self.empty_hint.pack()
+        self.recent_frame = ttk.Frame(inner, style="Sidebar.TFrame")
+        self.recent_frame.pack(pady=(design.SP_3, 0))
+        self._show_empty(True)
 
-        # Configure tags for different file types
-        self.tree.tag_configure("folder", foreground="#0066cc")
-        self.tree.tag_configure("python", foreground="#306998")
-        self.tree.tag_configure("file", foreground="#666666")
+    def _icon_button(self, kind: str, command: Callable[[], None]) -> ttk.Button:
+        btn = ttk.Button(self.actions, style="Ghost.TButton", cursor="hand2",
+                         takefocus=False, command=command, padding=(4, 4))
+        btn._icon_kind = kind  # type: ignore[attr-defined]
+        btn.pack(side="left", padx=(0, 2))
+        return btn
 
     def _bind_events(self) -> None:
         """Bind tree events."""
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<Return>", self._on_return)
         self.tree.bind("<<TreeviewOpen>>", self._on_expand)
+        self.tree.bind("<Motion>", self._on_motion)
+        self.tree.bind("<Leave>", lambda e: self._set_hover(None))
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._set_hover(None))
+
+    # --- theming ------------------------------------------------------------
+
+    def _apply_colors(self) -> None:
+        t = design.current(self)
+        style = ttk.Style(self)
+        style.configure("ExplorerProject.TLabel", background=t["sidebar_bg"],
+                        foreground=t["text"], font=design.font(self, "ui_medium"))
+        style.configure("ExplorerEmpty.TLabel", background=t["sidebar_bg"],
+                        foreground=t["text_muted"], font=design.font(self, "ui"))
+        style.configure("ExplorerHint.TLabel", background=t["sidebar_bg"],
+                        foreground=t["text_muted"], font=design.font(self, "ui_small"))
+        style.configure("ExplorerLink.TLabel", background=t["sidebar_bg"],
+                        foreground=t["accent_text"], font=design.font(self, "ui_small"))
+
+        colors = {"folder": t["warning"], "python": t["info"],
+                  "text": t["text_muted"], "config": t["symbol_variable"]}
+        shapes = {"folder": _folder_shapes(), "python": _file_shapes(),
+                  "text": _file_shapes(), "config": _file_shapes()}
+        self._icons = {k: render_png(self, shapes[k], self.ICON_SIZE, colors[k]) for k in colors}
+        for node, kind in self._node_kind.items():
+            if self.tree.exists(node):
+                self.tree.item(node, image=self._icons[kind])
+        glyphs = {"plus": _plus_shapes(), "refresh": _refresh_shapes(),
+                  "collapse": _collapse_shapes()}
+        self._action_icons = {k: render_png(self, v, 16, t["text_muted"]) for k, v in glyphs.items()}
+        for btn in (self.btn_collapse, self.btn_refresh, self.btn_new):
+            btn.configure(image=self._action_icons[btn._icon_kind])
+        self.tree.tag_configure("hover", background=t["hover_bg"])
+        self._rebuild_recent()
+
+    def _on_appearance_changed(self, event=None) -> None:
+        try:
+            if self.winfo_exists():
+                self._apply_colors()
+        except tk.TclError:
+            pass
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            try:
+                self._toplevel.unbind(design.APPEARANCE_EVENT, self._appearance_bind)
+            except (tk.TclError, AttributeError):
+                pass
+
+    # --- hover --------------------------------------------------------------
+
+    def _on_motion(self, event) -> None:
+        self._set_hover(self.tree.identify_row(event.y) or None)
+
+    def _set_hover(self, node: Optional[str]) -> None:
+        if node == self._hover:
+            return
+        if self._hover and self.tree.exists(self._hover):
+            tags = tuple(t for t in self.tree.item(self._hover, "tags") if t != "hover")
+            self.tree.item(self._hover, tags=tags)
+        self._hover = None
+        if node and node not in self.tree.selection():
+            self.tree.item(node, tags=tuple(self.tree.item(node, "tags")) + ("hover",))
+            self._hover = node
+
+    # --- empty state --------------------------------------------------------
+
+    def _show_empty(self, empty: bool) -> None:
+        if empty:
+            self.container.pack_forget()
+            self.header.pack_forget()
+            self.empty.pack(fill="both", expand=True)
+        else:
+            self.empty.pack_forget()
+            self.header.pack(fill="x", padx=design.SP_3, pady=(0, design.SP_1))
+            self.container.pack(fill="both", expand=True)
+        state = "disabled" if empty else "normal"
+        self.btn_collapse.configure(state=state)
+        self.btn_refresh.configure(state=state)
+
+    @property
+    def is_empty(self) -> bool:
+        return self._root_path is None
+
+    def set_recent_folders(self, folders: List[str]) -> None:
+        """Folders offered as links in the empty state (existing directories only)."""
+        self._recent = [f for f in folders if f and os.path.isdir(f)][:3]
+        self._rebuild_recent()
+
+    def _rebuild_recent(self) -> None:
+        for child in self.recent_frame.winfo_children():
+            child.destroy()
+        for folder in getattr(self, "_recent", []):
+            link = ttk.Label(self.recent_frame, text=os.path.basename(folder.rstrip(os.sep)) or folder,
+                             style="ExplorerLink.TLabel", cursor="hand2")
+            link.pack()
+            link.bind("<Button-1>", lambda e, f=folder: self._open_recent_clicked(f))
+
+    def _open_folder_clicked(self) -> None:
+        if self._on_open_folder:
+            self._on_open_folder()
+
+    def _open_recent_clicked(self, folder: str) -> None:
+        if self._on_open_recent:
+            self._on_open_recent(folder)
+
+    def _new_file_clicked(self) -> None:
+        if self._on_new_file:
+            self._on_new_file()
+
+    # --- tree content -------------------------------------------------------
+
+    def collapse_all(self) -> None:
+        """Close every expanded folder."""
+        def close(nodes):
+            for n in nodes:
+                if self.tree.item(n, "open"):
+                    self.tree.item(n, open=False)
+                close(self.tree.get_children(n))
+        close(self.tree.get_children())
 
     def set_root(self, path: str) -> None:
         """Set the root directory to display.
@@ -57,11 +273,14 @@ class FileTree(ttk.Frame):
             path: Root directory path
         """
         self._root_path = Path(path)
-        self.header.configure(text=self._root_path.name)
+        self.header.configure(text=self._root_path.name or str(self._root_path))
+        self._show_empty(False)
 
         # Clear existing items
+        self._hover = None
         self.tree.delete(*self.tree.get_children())
         self._node_paths.clear()
+        self._node_kind.clear()
 
         # Populate tree
         self._populate_node("", self._root_path)
@@ -94,37 +313,23 @@ class FileTree(ttk.Frame):
                 is_dir = item.is_dir()
             except OSError:
                 continue
-            if is_dir and item.name in ('__pycache__', 'venv', '.venv',
-                                                  'node_modules', 'build', 'dist',
-                                                  '.git', '.hg', '.svn'):
+            if is_dir and item.name in _SKIP_DIRS:
                 continue
 
-            # Determine icon/tag
             if is_dir:
-                tag = "folder"
-                # Add dummy child for lazy loading
-                node_id = self.tree.insert(parent, "end", text=f"📁 {item.name}",
-                                            tags=(tag,), open=False)
+                kind = "folder"
+                node_id = self.tree.insert(parent, "end", text=f" {item.name}",
+                                           image=self._icons[kind], open=False)
                 self.tree.insert(node_id, "end", text="")  # Dummy for expand arrow
             else:
-                # Filter to relevant files
-                suffix = item.suffix.lower()
-                if suffix in ('.py', '.pyw', '.pyi'):
-                    tag = "python"
-                    icon = "🐍"
-                elif suffix in ('.txt', '.md', '.rst'):
-                    tag = "file"
-                    icon = "📄"
-                elif suffix in ('.json', '.yaml', '.yml', '.toml', '.ini', '.cfg'):
-                    tag = "file"
-                    icon = "⚙️"
-                else:
+                kind = file_kind(item.name)
+                if kind is None:
                     continue  # Skip other files
-
-                node_id = self.tree.insert(parent, "end", text=f"{icon} {item.name}",
-                                            tags=(tag,))
+                node_id = self.tree.insert(parent, "end", text=f" {item.name}",
+                                           image=self._icons[kind])
 
             self._node_paths[node_id] = str(item)
+            self._node_kind[node_id] = kind
 
     def _on_expand(self, event) -> None:
         """Handle node expansion for lazy loading."""
