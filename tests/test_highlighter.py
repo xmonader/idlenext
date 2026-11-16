@@ -206,3 +206,24 @@ def test_bracket_search_is_bounded_and_fast(widget):
     assert time.perf_counter() - t < 1
     # beyond the window: reported as unmatched rather than scanning it all
     assert text.tag_ranges("bracket_match") == ()
+
+
+def test_region_highlight_cost_independent_of_file_size(widget):
+    text, hl = widget
+    text.insert("1.0", "def f(a, b):\n    return a + b  # c\n" * 10000)
+    hl.highlight_all()
+    t = time.perf_counter()
+    for _ in range(5):
+        hl.highlight_region("15000.0", "15040.end")
+    per_call = (time.perf_counter() - t) / 5
+    assert per_call < 0.08, per_call
+    assert len(tagged(text, "function_name")) == 10000
+
+
+def test_unmatched_bracket_is_fast_on_large_file(widget):
+    text, hl = widget
+    text.insert("1.0", "x = 1\n" * 20000 + "foo(\n")
+    hl.highlight_all()
+    t = time.perf_counter()
+    match_at(text, hl, "20001.3")
+    assert time.perf_counter() - t < 0.15

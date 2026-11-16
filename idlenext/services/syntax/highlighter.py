@@ -154,10 +154,10 @@ class SyntaxHighlighter:
         if self.text.compare(start_idx, '>=', end_idx):
             return
 
-        # Always tokenise the whole document: a region that begins inside a
-        # triple-quoted string (or ends inside one) would otherwise be
-        # mis-tokenised.
-        content = self.text.get('1.0', 'end')
+        # Tokenise from a safe line start (one not inside a multi-line string
+        # according to the current tags) so cost is ~O(region), not O(file).
+        base_line = self._safe_start_line(int(start_idx.split('.')[0]))
+        content = self.text.get(f'{base_line}.0', 'end')
         if not content:
             return
 
@@ -169,15 +169,26 @@ class SyntaxHighlighter:
 
         def to_index(offset: int) -> str:
             line = bisect.bisect_right(line_starts, offset) - 1
-            return f"{line + 1}.{offset - line_starts[line]}"
+            return f"{line + base_line}.{offset - line_starts[line]}"
 
         def to_offset(index: str) -> int:
             line, col = map(int, index.split('.'))
-            return line_starts[line - 1] + col
+            return line_starts[line - base_line] + col
 
         region_start = to_offset(start_idx)
         region_end = to_offset(end_idx)
-        matches = list(self._compiled_pattern.finditer(content))
+
+        # Lazily tokenised: only as far as the region (plus straddling
+        # strings) needs.
+        matches = []
+        it = self._compiled_pattern.finditer(content)
+
+        def upto(offset: int) -> None:
+            while not matches or matches[-1].start() <= offset:
+                m = next(it, None)
+                if m is None:
+                    return
+                matches.append(m)
 
         # A string token straddling the region end must be fully covered,
         # otherwise its tail keeps stale tags from before the edit.
@@ -185,11 +196,14 @@ class SyntaxHighlighter:
         # from what the old tags say, everything below is stale: extend to
         # the end of the document.
         def string_at(offset: int):
-            for m in matches:
+            upto(offset)
+            for m in reversed(matches):
                 if m.start() > offset:
-                    break
+                    continue
                 if m.end() > offset and m.lastgroup.startswith('string_'):
                     return m
+                if m.end() <= offset:
+                    break
             return None
 
         def stale_at(offset: int) -> bool:
@@ -207,6 +221,7 @@ class SyntaxHighlighter:
                     if region_end < len(content) and stale_at(region_end):
                         region_end = len(content)
             end_idx = to_index(region_end)
+        upto(region_end)
 
         # Remove existing tags in region
         for tag in ['keyword', 'builtin', 'string', 'comment', 'number',
@@ -222,6 +237,14 @@ class SyntaxHighlighter:
             # lastgroup is e.g. "keyword_9"; strip the _N suffix
             tag_name = match.lastgroup.rsplit('_', 1)[0]
             self.text.tag_add(tag_name, to_index(match.start()), to_index(match.end()))
+
+    def _safe_start_line(self, line: int) -> int:
+        """Nearest line at or above `line` whose start is outside any string."""
+        while line > 1 and 'string' in self.text.tag_names(f'{line}.0'):
+            r = self.text.tag_prevrange('string', f'{line}.0+1c')
+            new_line = int(str(r[0]).split('.')[0]) if r else line - 1
+            line = new_line if new_line < line else line - 1
+        return max(line, 1)
 
     def highlight_current_line(self):
         """Highlight the current line."""
