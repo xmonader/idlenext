@@ -1,5 +1,6 @@
 """Syntax highlighting engine for Python code."""
 
+import bisect
 import re
 import keyword
 import builtins
@@ -35,9 +36,11 @@ class SyntaxHighlighter:
     # Token patterns (order matters - more specific patterns first)
     PATTERNS = [
         # Multi-line strings (triple quotes)
-        ('string', r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''),
-        # Single-line strings
-        ('string', r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''),
+        # (an unterminated one runs to end of text, like in Python)
+        ('string', r'"""(?:\\[\s\S]|[\s\S])*?(?:"""|\Z)|\'\'\'(?:\\[\s\S]|[\s\S])*?(?:\'\'\'|\Z)'),
+        # Single-line strings (an unterminated one stops at end of line;
+        # a backslash may escape the newline)
+        ('string', r'"(?:[^"\\\n]|\\[\s\S])*(?:"|$)|\'(?:[^\'\\\n]|\\[\s\S])*(?:\'|$)'),
         # f-strings (simplified - doesn't handle nested braces)
         ('string', r'[fFrRbBuU]?"(?:[^"\\]|\\.)*"|[fFrRbBuU]?\'(?:[^\'\\]|\\.)*\''),
         # Comments
@@ -145,65 +148,49 @@ class SyntaxHighlighter:
             start: Start index (e.g., "1.0")
             end: End index (e.g., "end")
         """
+        # Normalise indices so the scan below can work with plain offsets
+        start_idx = self.text.index(start)
+        end_idx = self.text.index(end)
+        if self.text.compare(start_idx, '>=', end_idx):
+            return
+
         # Remove existing tags in region
         for tag in ['keyword', 'builtin', 'string', 'comment', 'number',
                     'operator', 'decorator', 'class_name', 'function_name',
                     'parameter', 'self_param', 'constant']:
-            self.text.tag_remove(tag, start, end)
+            self.text.tag_remove(tag, start_idx, end_idx)
 
-        # Get text content
-        content = self.text.get(start, end)
+        # Always tokenise from the start of the document: a region that begins
+        # inside a triple-quoted string would otherwise be mis-tokenised.
+        content = self.text.get('1.0', end_idx)
         if not content:
             return
 
-        # Calculate start offset for index conversion
-        start_line, start_col = map(int, self.text.index(start).split('.'))
+        line_starts = [0]
+        pos = content.find('\n')
+        while pos != -1:
+            line_starts.append(pos + 1)
+            pos = content.find('\n', pos + 1)
 
-        # Find and tag all matches
+        def to_index(offset: int) -> str:
+            line = bisect.bisect_right(line_starts, offset) - 1
+            return f"{line + 1}.{offset - line_starts[line]}"
+
+        def to_offset(index: str) -> int:
+            line, col = map(int, index.split('.'))
+            return line_starts[line - 1] + col
+
+        region_start = to_offset(start_idx)
+        region_end = len(content)
+
         for match in self._compiled_pattern.finditer(content):
-            # Find which group matched
-            for key, value in match.groupdict().items():
-                if value is not None:
-                    # Extract tag name (remove the _N suffix)
-                    tag_name = key.rsplit('_', 1)[0]
-
-                    # Calculate text indices
-                    match_start = match.start()
-                    match_end = match.end()
-
-                    # Convert to text widget indices
-                    start_idx = self._offset_to_index(content, match_start, start_line, start_col)
-                    end_idx = self._offset_to_index(content, match_end, start_line, start_col)
-
-                    # Apply tag
-                    self.text.tag_add(tag_name, start_idx, end_idx)
-                    break
-
-    def _offset_to_index(self, content: str, offset: int, start_line: int, start_col: int) -> str:
-        """Convert a character offset to a text widget index.
-
-        Args:
-            content: The text content
-            offset: Character offset from start of content
-            start_line: Starting line number
-            start_col: Starting column number
-
-        Returns:
-            Text widget index string (e.g., "3.15")
-        """
-        line = start_line
-        col = start_col
-
-        for i, char in enumerate(content):
-            if i >= offset:
+            if match.start() >= region_end:
                 break
-            if char == '\n':
-                line += 1
-                col = 0
-            else:
-                col += 1
-
-        return f"{line}.{col}"
+            if match.end() <= region_start:
+                continue
+            # lastgroup is e.g. "keyword_9"; strip the _N suffix
+            tag_name = match.lastgroup.rsplit('_', 1)[0]
+            self.text.tag_add(tag_name, to_index(match.start()), to_index(match.end()))
 
     def highlight_current_line(self):
         """Highlight the current line."""
