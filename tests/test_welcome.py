@@ -203,3 +203,14 @@ def test_menu_accelerators_match_real_bindings(env):
                 continue
             assert accel in expected, f"{label}: unknown accelerator {accel}"
             assert win.parent.bind(expected[accel]), f"{label}: {accel} has no binding"
+
+
+def test_welcome_buttons_equal_width_and_hints_share_a_column(env):
+    root, win, _ = env
+    root.deiconify()
+    root.update()
+    w = win.welcome
+    buttons = (w.new_button, w.open_button, w.folder_button)
+    assert len({b.winfo_width() for b in buttons}) == 1
+    hint_x = {lbl.winfo_x() for lbl in w.new_button.master.grid_slaves(column=1)}
+    assert len(hint_x) == 1

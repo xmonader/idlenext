@@ -53,7 +53,7 @@ class _RecentRow(tk.Frame):
 
     def apply_colors(self) -> None:
         t = design.current(self)
-        bg = t["hover_bg"] if self._hover else t["window_bg"]
+        bg = t["hover_bg"] if self._hover else t["editor_bg"]
         self.configure(background=bg)
         self.name.configure(background=bg, foreground=t["accent_text"])
         self.where.configure(background=bg, foreground=t["text_muted"])
@@ -76,48 +76,54 @@ class WelcomeScreen(ttk.Frame):
         self._recent_provider = recent_provider
         self._rows: List[_RecentRow] = []
 
-        col = ttk.Frame(self)
-        col.place(relx=0.5, rely=0.42, anchor="center")
+        self.configure(style="Editor.TFrame")
+        col = ttk.Frame(self, style="Editor.TFrame")
+        # Slightly above geometric centre reads as centred (optical centre)
+        col.place(relx=0.5, rely=0.44, anchor="center")
 
-        ttk.Label(col, text="IdleNext", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(col, text="IdleNext", style="EditorHero.TLabel").pack()
         ttk.Label(col, text="A fast, focused Python editor.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(design.SP_1, design.SP_6))
+                  style="EditorMuted.TLabel").pack(pady=(design.SP_1, design.SP_6))
 
-        actions = ttk.Frame(col)
-        actions.pack(anchor="w", fill="x")
-        self.new_button = self._action(actions, "New file", "Ctrl+N", on_new, accent=True)
-        self.open_button = self._action(actions, "Open file…", "Ctrl+O", on_open)
-        self.folder_button = self._action(actions, "Open folder…", "", on_open_folder)
+        # One grid keeps buttons, shortcut hints and the tips table in shared
+        # columns: buttons (equal width) | hint column.
+        grid = ttk.Frame(col, style="Editor.TFrame")
+        grid.pack()
+        grid.columnconfigure(0, minsize=220)
+        self.new_button = self._action(grid, 0, "New file", "Ctrl+N", on_new, primary=True)
+        self.open_button = self._action(grid, 1, "Open file\u2026", "Ctrl+O", on_open)
+        self.folder_button = self._action(grid, 2, "Open folder\u2026", "", on_open_folder)
 
-        self._recent_box = ttk.Frame(col)
+        self._recent_box = ttk.Frame(grid, style="Editor.TFrame")
         self._recent_heading = ttk.Label(self._recent_box, text="Recent",
-                                         style="Heading.TLabel")
+                                         style="EditorHeading.TLabel")
         self._recent_heading.pack(anchor="w", padx=design.SP_3, pady=(0, design.SP_1))
-        self._recent_list = ttk.Frame(self._recent_box)
+        self._recent_list = ttk.Frame(self._recent_box, style="Editor.TFrame")
         self._recent_list.pack(anchor="w", fill="x")
+        self._recent_box.grid(row=3, column=0, columnspan=2, sticky="ew",
+                              pady=(design.SP_6, 0))
 
-        self._tips = ttk.Frame(col)
-        self._tips.pack(anchor="w", pady=(design.SP_6, 0), padx=design.SP_3)
         for i, (label, keys) in enumerate(self.TIPS):
-            ttk.Label(self._tips, text=label, style="Small.TLabel").grid(
-                row=i, column=0, sticky="w", pady=1)
-            ttk.Label(self._tips, text=keys, style="Small.TLabel").grid(
-                row=i, column=1, sticky="w", padx=(design.SP_4, 0), pady=1)
+            top = design.SP_6 if i == 0 else 0
+            ttk.Label(grid, text=label, style="EditorSmall.TLabel").grid(
+                row=4 + i, column=0, sticky="w", padx=(design.SP_1, 0),
+                pady=(top, 2))
+            ttk.Label(grid, text=keys, style="EditorSmall.TLabel").grid(
+                row=4 + i, column=1, sticky="w", padx=(design.SP_3, 0),
+                pady=(top, 2))
 
         self.winfo_toplevel().bind(design.APPEARANCE_EVENT, self._on_appearance, add="+")
         self.bind("<Map>", lambda e: self.refresh() if e.widget is self else None)
         self.refresh()
 
-    def _action(self, parent, text: str, hint: str, command, accent: bool = False):
-        row = ttk.Frame(parent)
-        row.pack(anchor="w", fill="x", pady=2)
-        button = ttk.Button(row, text=text, command=command, width=16,
-                            padding=(design.SP_3, 6),
-                            style="Accent.TButton" if accent else "Ghost.TButton",
-                            cursor="hand2")
-        button.pack(side="left")
-        ttk.Label(row, text=hint, style="Small.TLabel").pack(
-            side="left", padx=(design.SP_3, 0))
+    def _action(self, grid, row: int, text: str, hint: str, command,
+                primary: bool = False):
+        button = ttk.Button(grid, text=text, command=command, width=0,
+                            padding=(design.SP_3, 6), cursor="hand2",
+                            style="Accent.TButton" if primary else "Secondary.TButton")
+        button.grid(row=row, column=0, sticky="ew", pady=3)
+        ttk.Label(grid, text=hint, style="EditorSmall.TLabel").grid(
+            row=row, column=1, sticky="w", padx=(design.SP_3, 0))
         return button
 
     def refresh(self) -> None:
@@ -131,10 +137,9 @@ class WelcomeScreen(ttk.Frame):
             row.pack(anchor="w", fill="x")
             self._rows.append(row)
         if paths:
-            self._recent_box.pack(anchor="w", fill="x", pady=(design.SP_6, 0),
-                                  before=self._tips)
+            self._recent_box.grid()
         else:
-            self._recent_box.pack_forget()
+            self._recent_box.grid_remove()
 
     @property
     def recent_rows(self) -> List[_RecentRow]:
