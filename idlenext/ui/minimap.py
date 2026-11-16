@@ -3,6 +3,21 @@
 import tkinter as tk
 from typing import Optional, Callable
 
+from idlenext.ui import design
+from idlenext.services.syntax.themes import Theme
+
+
+def _mix(fg: str, bg: str, t: float) -> str:
+    """Blend two ``#rrggbb`` colours: ``t`` of fg over bg."""
+    def parts(c: str):
+        c = c.lstrip("#")
+        return [int(c[i:i + 2], 16) for i in (0, 2, 4)]
+    try:
+        mixed = [round(f * t + b * (1 - t)) for f, b in zip(parts(fg), parts(bg), strict=True)]
+    except ValueError:
+        return fg
+    return "#%02x%02x%02x" % tuple(mixed)
+
 
 class Minimap(tk.Canvas):
     """A minimap showing a zoomed-out view of the code."""
@@ -15,9 +30,11 @@ class Minimap(tk.Canvas):
             text_widget: The text widget to mirror
         """
         # Default configuration
-        kwargs.setdefault("width", 100)
+        kwargs.setdefault("width", 88)
         kwargs.setdefault("highlightthickness", 0)
+        kwargs.setdefault("borderwidth", 0)
         kwargs.setdefault("bg", "#f5f5f5")
+        kwargs.setdefault("cursor", "hand2")
 
         super().__init__(parent, **kwargs)
 
@@ -30,6 +47,7 @@ class Minimap(tk.Canvas):
         self._keyword_color = "#0000aa"
         self._string_color = "#008800"
         self._comment_color = "#888888"
+        self._edge_color = "#dddddd"
 
         self._dragging = False
         self._pending_update: Optional[str] = None
@@ -67,6 +85,19 @@ class Minimap(tk.Canvas):
         self._text_color = text
         self._visible_region_color = visible_region
         self.update()
+
+    def set_theme(self, theme: Theme) -> None:
+        """Derive all minimap colours from the editor theme and tokens."""
+        tokens = design.current(self)
+        bg = _mix(theme.foreground, theme.background, 0.04)
+        self._text_color = _mix(theme.foreground, bg, 0.45)
+        self._keyword_color = _mix(theme.keyword, bg, 0.75)
+        self._string_color = _mix(theme.string, bg, 0.75)
+        self._comment_color = _mix(theme.comment, bg, 0.55)
+        self._visible_region_color = _mix(tokens["accent"], bg, 0.20)
+        self._edge_color = _mix(theme.foreground, bg, 0.12)
+        self.configure(bg=bg)
+        self.schedule_update()
 
     def schedule_update(self, delay: int = 60) -> None:
         """Coalesce redraw requests; one redraw per `delay` ms at most."""
@@ -156,6 +187,7 @@ class Minimap(tk.Canvas):
 
         # Draw visible region indicator
         self._draw_visible_region(total_lines, line_height)
+        self.create_line(0, 0, 0, canvas_height, fill=self._edge_color, tags="edge")
 
     def _draw_visible_region(self, total_lines: int, line_height: float) -> None:
         """Draw the rectangle showing the visible portion of the document."""
