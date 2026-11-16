@@ -167,6 +167,9 @@ class CodeEditor(ttk.Frame):
         # Initialize services
         self._highlighter = SyntaxHighlighter(self.text, self._theme)
         self._completer = Completer()
+        self._completion_req = 0  # id of the newest completion request
+        self._completion_ctx: Optional[tuple] = None  # (id, index, line prefix)
+        self._completion_poll: Optional[str] = None
         self._snippet_manager = SnippetManager()
 
         # Create popups
@@ -300,6 +303,14 @@ class CodeEditor(ttk.Frame):
             except tk.TclError:
                 pass
         self._idle_pending.clear()
+        self._completion_ctx = None
+        if self._completion_poll is not None:
+            try:
+                self.after_cancel(self._completion_poll)
+            except tk.TclError:
+                pass
+            self._completion_poll = None
+        self._completer.shutdown()
         pending = getattr(self._highlighter, "_pending_highlight", None)
         if pending:
             try:
@@ -817,25 +828,52 @@ class CodeEditor(ttk.Frame):
         if not (self.settings and self.settings.get("auto_complete", True)):
             return ""
 
-        # Get current position and source
-        source = self.text.get("1.0", "end-1c")
         pos = self.text.index("insert")
         line, col = map(int, pos.split('.'))  # line is 1-based, col is 0-based (what Jedi needs)
-
-        # Get completions
-        completions = self._completer.get_completions(source, line, col, self._filepath)
-
-        if completions:
-            # Get screen position for popup
-            bbox = self.text.bbox("insert")
-            if bbox:
-                x = self.text.winfo_rootx() + bbox[0]
-                y = self.text.winfo_rooty() + bbox[1] + bbox[3]
-                self._completion_popup.show(completions, x, y)
-        else:
+        prefix = self.text.get("insert linestart", "insert")
+        if not Completer.line_has_context(prefix):
+            # Cheap per-line check: no document copy for the common no-op case
+            self._completion_req += 1  # invalidate anything in flight
+            self._completion_ctx = None
             self._completion_popup.hide()
+        else:
+            source = self.text.get("1.0", "end-1c")
+            self._completion_req += 1
+            self._completion_ctx = (self._completion_req, pos, prefix)
+            self._completer.submit(self._completion_req, source, line, col, self._filepath)
+            self._schedule_completion_poll()
 
         return "break" if event and event.keysym == 'space' else ""
+
+    def _schedule_completion_poll(self) -> None:
+        if self._completion_poll is None:
+            self._completion_poll = self.after(15, self._poll_completions)
+
+    def _poll_completions(self) -> None:
+        """Tk-thread side of the worker queue: show the newest, drop stale."""
+        self._completion_poll = None
+        ctx = self._completion_ctx
+        latest = None
+        for req_id, completions in self._completer.poll_results():
+            if ctx is not None and req_id == ctx[0]:
+                latest = completions
+        if ctx is None:
+            return
+        if latest is None:
+            self._schedule_completion_poll()  # newest request still running
+            return
+        self._completion_ctx = None
+        if (self.text.index("insert") != ctx[1]
+                or self.text.get("insert linestart", "insert") != ctx[2]):
+            return  # cursor or text moved since the request: stale
+        if not latest:
+            self._completion_popup.hide()
+            return
+        bbox = self.text.bbox("insert")
+        if bbox:
+            x = self.text.winfo_rootx() + bbox[0]
+            y = self.text.winfo_rooty() + bbox[1] + bbox[3]
+            self._completion_popup.show(latest, x, y)
 
     def _on_completion_select(self, completion: Completion) -> None:
         """Handle completion selection."""

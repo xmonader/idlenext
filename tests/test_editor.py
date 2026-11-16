@@ -1,7 +1,9 @@
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from idlenext.services.completion.completer import Completer, Completion
 from idlenext.ui.editor import CodeEditor
 
 
@@ -240,3 +242,73 @@ def test_destroy_cancels_pending_highlight(root):
     assert pending
     e.destroy()
     assert e._highlighter._pending_highlight is None
+
+
+# --- async completion ---------------------------------------------------------
+
+class _SlowCompleter(Completer):
+    def __init__(self, delay):
+        super().__init__()
+        self.delay = delay
+        self.calls = []
+
+    def get_completions(self, source, line, column, filepath=None):
+        self.calls.append(source)
+        time.sleep(self.delay)
+        return [Completion(name=source.split("\n")[line - 1][:column] + "_x",
+                           type="variable")]
+
+
+def _async_ed(ed, delay):
+    ed.settings = SimpleNamespace(get=lambda k, d=None: True, theme="light", tab_width=4)
+    ed._completer.shutdown()
+    ed._completer = _SlowCompleter(delay)
+    shown = []
+    ed._completion_popup.show = lambda comps, x, y: shown.append([c.name for c in comps])
+    ed._completion_popup.hide = lambda: None
+    return shown
+
+
+def _pump(root, cond, timeout=5.0):
+    end = time.time() + timeout
+    while not cond() and time.time() < end:
+        root.update()
+        time.sleep(0.005)
+
+
+def test_completion_does_not_block_tk_thread(ed, root):
+    shown = _async_ed(ed, 0.5)
+    ed.text.insert("1.0", "abc")
+    ed.text.mark_set("insert", "end-1c")
+    t0 = time.perf_counter()
+    ed._trigger_completion(None)
+    root.update()
+    assert time.perf_counter() - t0 < 0.25  # worker sleeps 0.5s
+    assert shown == []
+    _pump(root, lambda: shown)
+    assert shown == [["abc_x"]]
+
+
+def test_stale_completion_results_are_dropped(ed, root):
+    shown = _async_ed(ed, 0.2)
+    ed.text.insert("1.0", "ab")
+    ed._trigger_completion(None)           # request 1 (slow, running)
+    time.sleep(0.05)
+    ed.text.insert("end-1c", "c")
+    ed._trigger_completion(None)           # request 2 supersedes
+    ed.text.insert("end-1c", "d")          # cursor moves after request 2
+    _pump(root, lambda: len(ed._completer.calls) >= 2 and ed._completion_ctx is None)
+    root.update()
+    assert shown == []  # 1 superseded, 2 stale because the text changed
+
+
+def test_destroy_cancels_completion_poll(ed, root):
+    _async_ed(ed, 0.3)
+    ed.text.insert("1.0", "ab")
+    ed._trigger_completion(None)
+    assert ed._completion_poll is not None
+    ed.destroy()
+    assert ed._completion_poll is None
+    root.update()  # a leaked after() would raise on the dead widget
+    time.sleep(0.4)
+    root.update()
