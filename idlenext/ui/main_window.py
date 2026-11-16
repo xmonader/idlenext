@@ -402,7 +402,9 @@ class MainWindow(ttk.Frame):
             return
 
         # Check if already open
-        if self.tab_manager.select_by_filepath(filepath):
+        existing = self._find_tab_for_path(filepath)
+        if existing:
+            self.tab_manager.select_tab(existing)
             return
 
         try:
@@ -553,6 +555,14 @@ class MainWindow(ttk.Frame):
         """Perform the save operation."""
         editor = self._editors.get(tab_id)
         if not editor:
+            return False
+
+        owner = self._find_tab_for_path(filepath)
+        if owner is not None and owner != tab_id:
+            messagebox.showerror(
+                "Save",
+                f"{filepath} is already open in another tab.\n"
+                "Close that tab first or choose a different name.")
             return False
 
         try:

@@ -104,3 +104,46 @@ def test_replace_wraps_to_top(env):
     assert win._do_replace("foo", "Q", False) == 1
     assert ed.get_text() == "Q bar\nbaz\n"
     assert win._do_replace("nope", "Q", False) == 0
+
+
+def test_open_same_file_via_symlink_and_dotdot_reuses_tab(env, tmp_path):
+    _, win = env
+    p = tmp_path / "a.py"
+    p.write_text("a\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(p)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    base = len(win.tab_manager.get_all_tab_ids())
+    win._open_file(str(p))
+    win._open_file(str(link))
+    win._open_file(str(sub / ".." / "a.py"))
+    assert len(win.tab_manager.get_all_tab_ids()) == base + 1
+
+
+def test_save_refused_when_another_tab_owns_realpath(env, tmp_path):
+    _, win = env
+    p = tmp_path / "a.py"
+    p.write_text("orig\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(p)
+    win._open_file(str(p))
+    first = win.tab_manager.get_current_tab_id()
+    new_editor(win, "other\n")
+    second = win.tab_manager.get_current_tab_id()
+    assert win._do_save(second, str(link)) is False
+    assert p.read_text(encoding="utf-8") == "orig\n"
+    assert win._do_save(first, str(p)) is True
+
+
+def test_debug_line_event_reuses_symlinked_tab(env, tmp_path):
+    from idlenext.services.debugger.debugger import DebugEvent
+    _, win = env
+    p = tmp_path / "a.py"
+    p.write_text("a\nb\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(p)
+    win._open_file(str(link))
+    base = len(win.tab_manager.get_all_tab_ids())
+    win._handle_debug_event(DebugEvent(type="line", filename=str(p), lineno=2))
+    assert len(win.tab_manager.get_all_tab_ids()) == base

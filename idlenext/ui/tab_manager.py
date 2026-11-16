@@ -3,6 +3,7 @@
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, Optional
+import os
 from pathlib import Path
 
 
@@ -42,6 +43,17 @@ class TabManager(ttk.Notebook):
 
         self._context_tab_id = None
 
+    @staticmethod
+    def _key(filepath: str) -> str:
+        """Identity of a file: symlinks, relative and ../ spellings collapse."""
+        return os.path.realpath(filepath)
+
+    def _forget_path(self, tab_id: str) -> None:
+        # By value, not by recomputing realpath: a symlink may have been
+        # retargeted since the tab was registered.
+        for key in [k for k, v in self._tab_ids.items() if v == tab_id]:
+            del self._tab_ids[key]
+
     def add_tab(self, frame: ttk.Frame, filepath: Optional[str] = None,
                 title: Optional[str] = None) -> str:
         """Add a new tab.
@@ -56,16 +68,16 @@ class TabManager(ttk.Notebook):
         """
         # Generate tab ID
         if filepath:
-            if filepath in self._tab_ids:
+            if self._key(filepath) in self._tab_ids:
                 # Tab already exists, select it
-                tab_id = self._tab_ids[filepath]
+                tab_id = self._tab_ids[self._key(filepath)]
                 self.select(self._tabs[tab_id])
                 return tab_id
             # Counter, not hash(filepath): a hash id collides with a tab that was
             # renamed via Save As and then had the old path reopened.
             self._id_counter += 1
             tab_id = f"tab_{self._id_counter}"
-            self._tab_ids[filepath] = tab_id
+            self._tab_ids[self._key(filepath)] = tab_id
         else:
             self._untitled_counter += 1
             tab_id = f"untitled_{self._untitled_counter}"
@@ -120,8 +132,7 @@ class TabManager(ttk.Notebook):
         del self._tabs[tab_id]
         del self._modified[tab_id]
         self._titles.pop(tab_id, None)
-        if filepath and filepath in self._tab_ids:
-            del self._tab_ids[filepath]
+        self._forget_path(tab_id)
         if tab_id in self._filepaths:
             del self._filepaths[tab_id]
 
@@ -147,11 +158,10 @@ class TabManager(ttk.Notebook):
         old_filepath = self._filepaths.get(tab_id)
 
         # Update filepath mappings
-        if old_filepath and old_filepath in self._tab_ids:
-            del self._tab_ids[old_filepath]
+        self._forget_path(tab_id)
 
         self._filepaths[tab_id] = filepath
-        self._tab_ids[filepath] = tab_id
+        self._tab_ids[self._key(filepath)] = tab_id
 
         # Update tab title
         self.set_tab_title(tab_id, Path(filepath).name)
@@ -194,8 +204,8 @@ class TabManager(ttk.Notebook):
 
         Returns True if tab exists and was selected.
         """
-        if filepath in self._tab_ids:
-            self.select_tab(self._tab_ids[filepath])
+        if self._key(filepath) in self._tab_ids:
+            self.select_tab(self._tab_ids[self._key(filepath)])
             return True
         return False
 
