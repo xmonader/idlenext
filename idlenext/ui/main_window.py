@@ -294,7 +294,7 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Shift-F12>", lambda e: self._find_references())
 
         # View
-        self.parent.bind("<F11>", lambda e: self._toggle_zen_mode())
+        self.parent.bind("<F11>", lambda e: self._on_f11())
         self.parent.bind("<Escape>", lambda e: self._exit_zen_mode_if_active())
 
         # Run/Debug
@@ -1319,6 +1319,13 @@ class MainWindow(ttk.Frame):
         ]
 
     # Zen Mode
+
+    def _on_f11(self) -> None:
+        """F11 steps into while a debug session runs, else toggles Zen Mode."""
+        if self.debugger.is_running:
+            self.debugger.step()
+        else:
+            self._toggle_zen_mode()
 
     def _toggle_zen_mode(self) -> None:
         """Toggle zen (distraction-free) mode."""

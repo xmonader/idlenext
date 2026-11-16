@@ -409,3 +409,16 @@ def test_step_into_without_session_starts_paused_on_entry(env, tmp_path):
     assert _pump(root, lambda: win.debugger.is_running and win.debugger._session.paused)
     assert win.debug_panel is not None
     win._stop_debug()
+
+
+def test_f11_steps_when_debugging_else_toggles_zen(env, monkeypatch):
+    root, win = env
+    steps, zen = [], []
+    monkeypatch.setattr(win.debugger, "step", lambda: steps.append(1))
+    monkeypatch.setattr(win, "_toggle_zen_mode", lambda: zen.append(1))
+    monkeypatch.setattr(type(win.debugger), "is_running", property(lambda s: True))
+    win._on_f11()
+    monkeypatch.setattr(type(win.debugger), "is_running", property(lambda s: False))
+    win._on_f11()
+    assert steps == [1] and zen == [1]
+    root.event_generate("<F11>")  # binding is wired to the handler without error
