@@ -316,7 +316,7 @@ class Dialog(tk.Toplevel):
         self.deiconify()
         if focus is not None:
             focus.focus_force()
-            if isinstance(focus, (ttk.Entry, tk.Entry)):
+            if isinstance(focus, (ttk.Entry, tk.Entry)) and str(focus.cget("state")) != "readonly":
                 focus.select_range(0, tk.END)
                 focus.icursor(tk.END)
 
