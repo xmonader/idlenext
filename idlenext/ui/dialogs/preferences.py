@@ -1,11 +1,35 @@
 """Preferences dialog."""
 
 import tkinter as tk
-from tkinter import ttk, font as tkfont
+from tkinter import messagebox, ttk, font as tkfont
 from typing import Callable, Optional
 
 from idlenext.core.settings import Settings
 from idlenext.services.syntax.themes import get_theme_names
+
+
+# (setting key, label, min, max) -- mirrors the Spinbox ranges, which do not
+# stop the user from typing arbitrary text.
+INT_FIELDS = (
+    ("font_size", "Font Size", 8, 72),
+    ("tab_width", "Tab Width", 1, 8),
+    ("window_width", "Window Width", 800, 2560),
+    ("window_height", "Window Height", 600, 1440),
+    ("sidebar_width", "Sidebar Width", 150, 500),
+    ("shell_font_size", "Shell Font Size", 8, 72),
+    ("shell_height", "Shell Height", 100, 500),
+)
+
+
+def parse_int_field(raw, label: str, lo: int, hi: int) -> int:
+    """Parse a spinbox value, raising ValueError with a user-facing message."""
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number (got {str(raw)!r}).") from None
+    if not lo <= value <= hi:
+        raise ValueError(f"{label} must be between {lo} and {hi}.")
+    return value
 
 
 class PreferencesDialog(tk.Toplevel):
@@ -88,7 +112,7 @@ class PreferencesDialog(tk.Toplevel):
 
         # Font size
         ttk.Label(parent, text="Font Size:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.fontsize_var = tk.IntVar(value=self.settings.get("font_size"))
+        self.fontsize_var = tk.StringVar(value=self.settings.get("font_size"))
         fontsize_spin = ttk.Spinbox(parent, from_=8, to=72, width=5,
                                      textvariable=self.fontsize_var)
         fontsize_spin.grid(row=row, column=1, sticky="w", padx=5, pady=5)
@@ -96,7 +120,7 @@ class PreferencesDialog(tk.Toplevel):
 
         # Tab width
         ttk.Label(parent, text="Tab Width:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.tabwidth_var = tk.IntVar(value=self.settings.get("tab_width"))
+        self.tabwidth_var = tk.StringVar(value=self.settings.get("tab_width"))
         tabwidth_spin = ttk.Spinbox(parent, from_=1, to=8, width=5,
                                      textvariable=self.tabwidth_var)
         tabwidth_spin.grid(row=row, column=1, sticky="w", padx=5, pady=5)
@@ -149,18 +173,18 @@ class PreferencesDialog(tk.Toplevel):
         size_frame = ttk.Frame(parent)
         size_frame.grid(row=row, column=1, sticky="w", padx=5, pady=5)
 
-        self.width_var = tk.IntVar(value=self.settings.get("window_width"))
+        self.width_var = tk.StringVar(value=self.settings.get("window_width"))
         ttk.Spinbox(size_frame, from_=800, to=2560, width=6,
                     textvariable=self.width_var).pack(side="left")
         ttk.Label(size_frame, text=" x ").pack(side="left")
-        self.height_var = tk.IntVar(value=self.settings.get("window_height"))
+        self.height_var = tk.StringVar(value=self.settings.get("window_height"))
         ttk.Spinbox(size_frame, from_=600, to=1440, width=6,
                     textvariable=self.height_var).pack(side="left")
         row += 1
 
         # Sidebar width
         ttk.Label(parent, text="Sidebar Width:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.sidebar_var = tk.IntVar(value=self.settings.get("sidebar_width"))
+        self.sidebar_var = tk.StringVar(value=self.settings.get("sidebar_width"))
         ttk.Spinbox(parent, from_=150, to=500, width=6,
                     textvariable=self.sidebar_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
 
@@ -178,23 +202,43 @@ class PreferencesDialog(tk.Toplevel):
 
         # Shell font size
         ttk.Label(parent, text="Shell Font Size:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.shellfontsize_var = tk.IntVar(value=self.settings.get("shell_font_size"))
+        self.shellfontsize_var = tk.StringVar(value=self.settings.get("shell_font_size"))
         ttk.Spinbox(parent, from_=8, to=72, width=5,
                     textvariable=self.shellfontsize_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
         row += 1
 
         # Shell height
         ttk.Label(parent, text="Shell Height:").grid(row=row, column=0, sticky="e", padx=5, pady=5)
-        self.shellheight_var = tk.IntVar(value=self.settings.get("shell_height"))
+        self.shellheight_var = tk.StringVar(value=self.settings.get("shell_height"))
         ttk.Spinbox(parent, from_=100, to=500, width=6,
                     textvariable=self.shellheight_var).grid(row=row, column=1, sticky="w", padx=5, pady=5)
 
-    def _apply(self) -> None:
-        """Apply settings."""
+    def _collect_ints(self) -> dict:
+        """Validate all numeric fields; raises ValueError naming the first bad one."""
+        raw = {
+            "font_size": self.fontsize_var, "tab_width": self.tabwidth_var,
+            "window_width": self.width_var, "window_height": self.height_var,
+            "sidebar_width": self.sidebar_var, "shell_font_size": self.shellfontsize_var,
+            "shell_height": self.shellheight_var,
+        }
+        return {key: parse_int_field(raw[key].get(), label, lo, hi)
+                for key, label, lo, hi in INT_FIELDS}
+
+    def _apply(self) -> bool:
+        """Validate and apply settings. Returns False (and changes nothing) on bad input."""
+        try:
+            ints = self._collect_ints()
+        except ValueError as e:
+            messagebox.showerror("Invalid setting", str(e), parent=self)
+            return False
+        if not self.font_var.get().strip() or not self.shellfont_var.get().strip():
+            messagebox.showerror("Invalid setting", "Font family must not be empty.", parent=self)
+            return False
+
         # Editor settings
         self.settings.set("font_family", self.font_var.get(), save=False)
-        self.settings.set("font_size", self.fontsize_var.get(), save=False)
-        self.settings.set("tab_width", self.tabwidth_var.get(), save=False)
+        self.settings.set("font_size", ints["font_size"], save=False)
+        self.settings.set("tab_width", ints["tab_width"], save=False)
         self.settings.set("use_tabs", self.usetabs_var.get(), save=False)
         self.settings.set("show_line_numbers", self.linenums_var.get(), save=False)
         self.settings.set("highlight_current_line", self.highlight_var.get(), save=False)
@@ -203,25 +247,30 @@ class PreferencesDialog(tk.Toplevel):
 
         # Appearance settings
         self.settings.set("theme", self.theme_var.get(), save=False)
-        self.settings.set("window_width", self.width_var.get(), save=False)
-        self.settings.set("window_height", self.height_var.get(), save=False)
-        self.settings.set("sidebar_width", self.sidebar_var.get(), save=False)
+        self.settings.set("window_width", ints["window_width"], save=False)
+        self.settings.set("window_height", ints["window_height"], save=False)
+        self.settings.set("sidebar_width", ints["sidebar_width"], save=False)
 
         # Shell settings
         self.settings.set("shell_font_family", self.shellfont_var.get(), save=False)
-        self.settings.set("shell_font_size", self.shellfontsize_var.get(), save=False)
-        self.settings.set("shell_height", self.shellheight_var.get(), save=False)
+        self.settings.set("shell_font_size", ints["shell_font_size"], save=False)
+        self.settings.set("shell_height", ints["shell_height"], save=False)
 
         # Save all at once
-        self.settings.save()
+        try:
+            self.settings.save()
+        except OSError as e:
+            messagebox.showerror("Could not save settings", str(e), parent=self)
+            return False
 
         if self._on_apply:
             self._on_apply()
+        return True
 
     def _ok(self) -> None:
-        """Apply and close."""
-        self._apply()
-        self.destroy()
+        """Apply and close (stays open if validation fails)."""
+        if self._apply():
+            self.destroy()
 
     def _reset(self) -> None:
         """Reset to default settings."""
