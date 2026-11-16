@@ -1,7 +1,6 @@
 """File tree sidebar widget."""
 
 import os
-import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
 from typing import Optional, Callable, Dict
@@ -67,6 +66,13 @@ class FileTree(ttk.Frame):
         # Populate tree
         self._populate_node("", self._root_path)
 
+    @staticmethod
+    def _safe_is_dir(path: Path) -> bool:
+        try:
+            return path.is_dir()
+        except OSError:
+            return False
+
     def _populate_node(self, parent: str, path: Path) -> None:
         """Populate a tree node with its children.
 
@@ -75,21 +81,26 @@ class FileTree(ttk.Frame):
             path: Directory path to populate
         """
         try:
-            items = sorted(path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
-        except PermissionError:
+            items = sorted(path.iterdir(), key=lambda x: (not self._safe_is_dir(x), x.name.lower()))
+        except OSError:
+            # Permission denied, directory deleted/renamed since listing, etc.
             return
 
         for item in items:
             # Skip hidden files and common non-source directories
             if item.name.startswith('.'):
                 continue
-            if item.is_dir() and item.name in ('__pycache__', 'venv', '.venv',
+            try:
+                is_dir = item.is_dir()
+            except OSError:
+                continue
+            if is_dir and item.name in ('__pycache__', 'venv', '.venv',
                                                   'node_modules', 'build', 'dist',
                                                   '.git', '.hg', '.svn'):
                 continue
 
             # Determine icon/tag
-            if item.is_dir():
+            if is_dir:
                 tag = "folder"
                 # Add dummy child for lazy loading
                 node_id = self.tree.insert(parent, "end", text=f"📁 {item.name}",
@@ -118,18 +129,14 @@ class FileTree(ttk.Frame):
     def _on_expand(self, event) -> None:
         """Handle node expansion for lazy loading."""
         node_id = self.tree.focus()
-        if not node_id:
-            return
+        if node_id:
+            self._load_children(node_id)
 
-        # Get children
+    def _load_children(self, node_id: str) -> None:
+        """Replace the lazy-loading placeholder of a folder node with its contents."""
         children = self.tree.get_children(node_id)
-
-        # Check if it's a dummy node (lazy loading placeholder)
         if len(children) == 1 and self.tree.item(children[0], "text") == "":
-            # Remove dummy
             self.tree.delete(children[0])
-
-            # Populate real children
             path = self._node_paths.get(node_id)
             if path:
                 self._populate_node(node_id, Path(path))
@@ -165,8 +172,23 @@ class FileTree(ttk.Frame):
 
     def refresh(self) -> None:
         """Refresh the file tree."""
-        if self._root_path:
-            self.set_root(str(self._root_path))
+        if not self._root_path:
+            return
+        open_paths = {self._node_paths[n] for n in self._node_paths
+                      if self.tree.item(n, "open")}
+        selected = self.get_selected_path()
+        self.set_root(str(self._root_path))
+        self._restore_open(self.tree.get_children(), open_paths)
+        if selected:
+            self.select_file(selected)
+
+    def _restore_open(self, nodes, open_paths) -> None:
+        """Re-expand previously open folders (loading lazily) after a refresh."""
+        for node in nodes:
+            if self._node_paths.get(node) in open_paths:
+                self._load_children(node)
+                self.tree.item(node, open=True)
+                self._restore_open(self.tree.get_children(node), open_paths)
 
     def get_selected_path(self) -> Optional[str]:
         """Get the currently selected path."""
