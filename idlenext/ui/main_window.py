@@ -17,7 +17,7 @@ from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
-from idlenext.ui.editor import CodeEditor
+from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
@@ -127,7 +127,7 @@ class MainWindow(ttk.Frame):
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Edit", menu=edit_menu)
         edit_menu.add_command(label="Undo", command=self._undo, accelerator="Ctrl+Z")
-        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Shift+Z")
+        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Y")
         edit_menu.add_separator()
         edit_menu.add_command(label="Cut", command=self._cut, accelerator="Ctrl+X")
         edit_menu.add_command(label="Copy", command=self._copy, accelerator="Ctrl+C")
@@ -313,28 +313,50 @@ class MainWindow(ttk.Frame):
         # Packed last so the status bar keeps its space when the window is short
         self.main_paned.pack(fill="both", expand=True)
 
+    def _bind_app(self, seq: str, func, passthrough: bool = False) -> None:
+        """Bind an app shortcut on the toplevel and on the editor/shell tag.
+
+        Tk runs the widget class bindings (Text: Ctrl+O opens a line, Ctrl+H
+        deletes, ...) before the toplevel's. The tag sits ahead of the class, so
+        the shortcut fires there and stops the event, once.
+        """
+        self.parent.bind(seq, func)
+
+        def on_tag(event):
+            result = func(event)
+            return result if passthrough else "break"
+
+        self.parent.bind_class(APP_SHORTCUT_TAG, seq, on_tag)
+
+    def _tag_shell_shortcuts(self) -> None:
+        install_shortcut_tag(self.shell.text)
+
     def _create_bindings(self) -> None:
         """Create keyboard bindings."""
         # File operations
-        self.parent.bind("<Control-n>", lambda e: self._new_file())
-        self.parent.bind("<Control-o>", lambda e: self._open_file())
-        self.parent.bind("<Control-s>", lambda e: self._save_file())
-        self.parent.bind("<Control-Shift-S>", lambda e: self._save_file_as())
-        self.parent.bind("<Control-w>", lambda e: self._close_tab())
-        self.parent.bind("<Control-q>", lambda e: self._exit())
-        self.parent.bind("<Control-Tab>", lambda e: self._cycle_tab(1))
-        self.parent.bind("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
-        self.parent.bind("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
+        self._bind_app("<Control-n>", lambda e: self._new_file())
+        self._bind_app("<Control-o>", lambda e: self._open_file())
+        self._bind_app("<Control-s>", lambda e: self._save_file())
+        self._bind_app("<Control-Shift-S>", lambda e: self._save_file_as())
+        self._bind_app("<Control-w>", lambda e: self._close_tab())
+        self._bind_app("<Control-q>", lambda e: self._exit())
+        self._bind_app("<Control-Tab>", lambda e: self._cycle_tab(1))
+        self._bind_app("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
+        self._bind_app("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
 
         # Edit operations
-        self.parent.bind("<Control-a>", self._on_select_all_key)
-        self.parent.bind("<Control-f>", lambda e: self._show_find())
-        self.parent.bind("<Control-h>", lambda e: self._show_replace())
-        self.parent.bind("<Control-g>", lambda e: self._show_goto())
-        self.parent.bind("<Control-Shift-O>", lambda e: self._show_symbol_search())
-        self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
-        self.parent.bind("<Control-Shift-F>", lambda e: self._show_search_in_files())
-        self.parent.bind("<Control-Shift-P>", lambda e: self._show_command_palette())
+        self._bind_app("<Control-a>", self._on_select_all_key, passthrough=True)
+        self._bind_app("<Control-y>", self._on_redo_key)
+        self._bind_app("<Control-Shift-Z>", self._on_redo_key)
+        self._bind_app("<Control-f>", lambda e: self._show_find())
+        self._bind_app("<Control-h>", lambda e: self._show_replace())
+        self._bind_app("<Control-g>", lambda e: self._show_goto())
+        self._bind_app("<Control-Shift-O>", lambda e: self._show_symbol_search())
+        self._bind_app("<Control-Shift-R>", lambda e: self._show_regex_tester())
+        self._bind_app("<Control-Shift-F>", lambda e: self._show_search_in_files())
+        self._bind_app("<Control-Shift-P>", lambda e: self._show_command_palette())
+
+        self._tag_shell_shortcuts()
 
         # Navigation
         self.parent.bind("<F12>", lambda e: self._goto_definition())
@@ -720,6 +742,13 @@ class MainWindow(ttk.Frame):
 
     def _cycle_tab(self, step: int) -> str:
         self.tab_manager.select_next(step)
+        return "break"
+
+    def _on_redo_key(self, event) -> str:
+        """Ctrl+Y / Ctrl+Shift+Z: redo in the editor; never Tk's paste or the shell."""
+        focus = self.parent.focus_get()
+        if focus is not None and str(focus).startswith(str(self.tab_manager)):
+            self._redo()
         return "break"
 
     def _on_select_all_key(self, event) -> Optional[str]:

@@ -175,6 +175,20 @@ class LineNumbers(tk.Canvas):
             self._on_breakpoint_toggle(line)
 
 
+# Bindtag that carries the app-wide shortcuts. It sits ahead of the Text class
+# tag so Tk's own Ctrl+O/H/F/N/Y behaviour never runs for an app shortcut.
+APP_SHORTCUT_TAG = "IdleNextShortcuts"
+
+
+def install_shortcut_tag(widget: tk.Misc) -> None:
+    """Put APP_SHORTCUT_TAG right before the widget's class tag."""
+    tags = list(widget.bindtags())
+    if APP_SHORTCUT_TAG in tags:
+        return
+    tags.insert(tags.index(widget.winfo_class()), APP_SHORTCUT_TAG)
+    widget.bindtags(tuple(tags))
+
+
 class CodeEditor(ttk.Frame):
     """Code editor widget with line numbers and syntax highlighting."""
 
@@ -471,6 +485,10 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Key>", self._on_key_press)
         self.text.bind("<Return>", self._on_return)
         self.text.bind("<Tab>", self._on_tab)
+        install_shortcut_tag(self.text)
+        # No app meaning; keep Tk's delete-char / kill-line out of the editor.
+        self.text.bind("<Control-d>", lambda e: "break")
+        self.text.bind("<Control-k>", lambda e: "break")
         self.text.bind("<BackSpace>", self._on_backspace)
 
         # Cursor movement
@@ -749,6 +767,8 @@ class CodeEditor(ttk.Frame):
 
     def _on_tab(self, event) -> None:
         """Handle tab key."""
+        if event is not None and event.state & 0x4:
+            return None  # Ctrl+Tab belongs to the tab switcher
         if self._completion_popup.is_visible():
             self._completion_popup.select_current()
             return "break"
