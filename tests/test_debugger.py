@@ -703,3 +703,53 @@ def test_stopped_session_reports_no_exit_code(tmp_path):
     assert [e for e in rec.events if e.type == "finished"][0].exit_code is None
 
 
+# -- stepping only through user code ----------------------------------------
+
+LIB_PROG = """\
+    import json
+    def cb(o):
+        return str(o)
+    x = json.dumps({"a": 1})
+    y = json.dumps(object(), default=cb)
+    print(x, y)
+"""
+
+
+def test_step_into_skips_stdlib_but_reaches_user_callbacks(tmp_path):
+    path = write(tmp_path, LIB_PROG)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step())
+    dbg.start_file(path, stop_on_entry=True)
+    assert rec.finished.wait(20)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert all(name == "prog.py" for name, _ in stops), stops
+    assert [ln for _, ln in stops] == [1, 2, 4, 5, 3, 6], stops
+
+
+def test_step_out_of_callback_returns_to_next_user_line(tmp_path):
+    path = write(tmp_path, LIB_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step_out())
+    dbg.start_file(path)
+    assert rec.finished.wait(20)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [("prog.py", 3), ("prog.py", 6)], stops
+
+
+def test_breakpoint_in_library_file_still_triggers(tmp_path):
+    path = write(tmp_path, "import json\njson.dumps({})\nprint('end')\n")
+    lib = subprocess.run([sys.executable, "-c", "import json;print(json.__file__)"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    with open(lib, encoding="utf-8") as f:
+        target = next(i for i, l in enumerate(f, 1)
+                      if l.strip().startswith("return _default_encoder.encode(obj)"))
+    mgr = BreakpointManager()
+    mgr.add(lib, target)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(20)
+    stops = [(e.filename, e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [(lib, target)], stops
