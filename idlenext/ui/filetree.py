@@ -81,6 +81,10 @@ class FileTree(ttk.Frame):
         self._node_kind: Dict[str, str] = {}   # node_id -> folder|python|text|config
         self._icons: Dict[str, tk.PhotoImage] = {}
         self._hover: Optional[str] = None
+        self._dir_stamps: Dict[str, Optional[int]] = {}  # loaded dir -> mtime_ns when listed
+        self._ops = None  # file operations behind the context menu (see set_operations)
+        self._expansion_cb: Optional[Callable[[str, bool], None]] = None
+        self._context_menu: Optional[tk.Menu] = None
 
         self._create_widgets()
         self._bind_events()
@@ -162,6 +166,12 @@ class FileTree(ttk.Frame):
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<Return>", self._on_return)
         self.tree.bind("<<TreeviewOpen>>", self._on_expand)
+        self.tree.bind("<<TreeviewClose>>", self._on_close)
+        self.tree.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<Menu>", self._on_menu_key)
+        self.tree.bind("<Shift-F10>", self._on_menu_key)
+        self.tree.bind("<F2>", self._on_f2)
+        self.tree.bind("<Delete>", self._on_delete)
         self.tree.bind("<Motion>", self._on_motion)
         self.tree.bind("<Leave>", lambda e: self._set_hover(None))
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._set_hover(None))
@@ -279,14 +289,24 @@ class FileTree(ttk.Frame):
             for n in nodes:
                 if self.tree.item(n, "open"):
                     self.tree.item(n, open=False)
+                    self._notify_expansion(self._node_paths.get(n), False)
                 close(self.tree.get_children(n))
         close(self.tree.get_children())
 
-    def set_root(self, path: str) -> None:
+    def set_expansion_callback(self, callback: Optional[Callable[[str, bool], None]]) -> None:
+        """Call ``callback(path, expanded)`` when the user opens or closes a folder."""
+        self._expansion_cb = callback
+
+    def _notify_expansion(self, path: Optional[str], expanded: bool) -> None:
+        if path and self._expansion_cb:
+            self._expansion_cb(path, expanded)
+
+    def set_root(self, path: str, expanded=None) -> None:
         """Set the root directory to display.
 
         Args:
             path: Root directory path
+            expanded: Folder paths to show expanded (those that no longer exist are ignored)
         """
         self._root_path = Path(path)
         self.header.configure(text=self._root_path.name or str(self._root_path))
@@ -297,9 +317,12 @@ class FileTree(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         self._node_paths.clear()
         self._node_kind.clear()
+        self._dir_stamps.clear()
 
         # Populate tree
         self._populate_node("", self._root_path)
+        if expanded:
+            self._restore_open(self.tree.get_children(), set(expanded))
 
     @staticmethod
     def _safe_is_dir(path: Path) -> bool:
@@ -308,6 +331,14 @@ class FileTree(ttk.Frame):
         except OSError:
             return False
 
+    @staticmethod
+    def _stamp(path) -> Optional[int]:
+        """Modification time of a directory, which changes when entries are added or removed."""
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return None
+
     def _populate_node(self, parent: str, path: Path) -> None:
         """Populate a tree node with its children.
 
@@ -315,36 +346,41 @@ class FileTree(ttk.Frame):
             parent: Parent node ID ("" for root)
             path: Directory path to populate
         """
+        # Stamp before listing: a change made while listing shows up as a change later
+        self._dir_stamps[str(path)] = self._stamp(path)
+        entries = []
         try:
-            items = sorted(path.iterdir(), key=lambda x: (not self._safe_is_dir(x), x.name.lower()))
+            with os.scandir(path) as it:
+                for entry in it:
+                    # Skip hidden files and common non-source directories
+                    if entry.name.startswith('.'):
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        continue
+                    if is_dir and entry.name in _SKIP_DIRS:
+                        continue
+                    entries.append((entry.name, entry.path, is_dir))
         except OSError:
             # Permission denied, directory deleted/renamed since listing, etc.
             return
+        entries.sort(key=lambda e: (not e[2], e[0].lower()))
 
-        for item in items:
-            # Skip hidden files and common non-source directories
-            if item.name.startswith('.'):
-                continue
-            try:
-                is_dir = item.is_dir()
-            except OSError:
-                continue
-            if is_dir and item.name in _SKIP_DIRS:
-                continue
-
+        for name, full, is_dir in entries:
             if is_dir:
                 kind = "folder"
-                node_id = self.tree.insert(parent, "end", text=f" {item.name}",
+                node_id = self.tree.insert(parent, "end", text=f" {name}",
                                            image=self._icons[kind], open=False)
                 self.tree.insert(node_id, "end", text="")  # Dummy for expand arrow
             else:
-                kind = file_kind(item.name)
+                kind = file_kind(name)
                 if kind is None:
                     continue  # Skip other files
-                node_id = self.tree.insert(parent, "end", text=f" {item.name}",
+                node_id = self.tree.insert(parent, "end", text=f" {name}",
                                            image=self._icons[kind])
 
-            self._node_paths[node_id] = str(item)
+            self._node_paths[node_id] = full
             self._node_kind[node_id] = kind
 
     def _on_expand(self, event) -> None:
@@ -352,6 +388,13 @@ class FileTree(ttk.Frame):
         node_id = self.tree.focus()
         if node_id:
             self._load_children(node_id)
+            self._reload_if_stale(node_id)
+            self._notify_expansion(self._node_paths.get(node_id), True)
+
+    def _on_close(self, event) -> None:
+        node_id = self.tree.focus()
+        if node_id:
+            self._notify_expansion(self._node_paths.get(node_id), False)
 
     def _load_children(self, node_id: str) -> None:
         """Replace the lazy-loading placeholder of a folder node with its contents."""
@@ -392,16 +435,72 @@ class FileTree(ttk.Frame):
                     self.tree.item(node_id, open=True)
 
     def refresh(self) -> None:
-        """Refresh the file tree."""
+        """Re-list every loaded folder, keeping expanded folders, selection and scroll."""
+        if self._root_path:
+            self._reload_node("")
+
+    def refresh_if_changed(self) -> bool:
+        """Re-list only the visible folders whose modification time changed.
+
+        One ``stat`` per open folder, so it is cheap enough to run whenever
+        the window regains focus. Returns True when something was re-listed.
+        """
         if not self._root_path:
-            return
-        open_paths = {self._node_paths[n] for n in self._node_paths
-                      if self.tree.item(n, "open")}
-        selected = self.get_selected_path()
-        self.set_root(str(self._root_path))
-        self._restore_open(self.tree.get_children(), open_paths)
-        if selected:
-            self.select_file(selected)
+            return False
+        stale: List[str] = []
+        self._collect_stale("", str(self._root_path), stale)
+        for node in stale:
+            self._reload_node(node)
+        return bool(stale)
+
+    def _collect_stale(self, node: str, path: str, stale: List[str]) -> None:
+        if self._stamp(path) != self._dir_stamps.get(path):
+            stale.append(node)
+            return  # reloading it re-lists its open subfolders as well
+        for child in self.tree.get_children(node):
+            child_path = self._node_paths.get(child)
+            if (child_path and self._node_kind.get(child) == "folder"
+                    and self.tree.item(child, "open") and child_path in self._dir_stamps):
+                self._collect_stale(child, child_path, stale)
+
+    def _reload_if_stale(self, node: str) -> None:
+        path = self._node_paths.get(node)
+        if path in self._dir_stamps and self._stamp(path) != self._dir_stamps[path]:
+            self._reload_node(node)
+
+    def _reload_node(self, node: str) -> None:
+        """Re-list ``node`` ("" for the root), keeping open folders, selection and scroll."""
+        path = self._node_paths[node] if node else str(self._root_path)
+        was_open = self._open_dirs_under(node)
+        selected, top = self.selected_path(), self._top_path()
+        self._hover = None
+        children = self.tree.get_children(node)
+        for child in children:
+            self._forget_subtree(child)
+        if children:
+            self.tree.delete(*children)
+        self._populate_node(node, Path(path))
+        self._restore_open(self.tree.get_children(node), was_open)
+        now_open = self._open_dirs_under(node)
+        for gone in sorted(was_open - now_open):
+            self._notify_expansion(gone, False)
+        self._restore_view(selected, top)
+
+    def _forget_subtree(self, node: str) -> None:
+        for child in self.tree.get_children(node):
+            self._forget_subtree(child)
+        path = self._node_paths.pop(node, None)
+        self._node_kind.pop(node, None)
+        if path:
+            self._dir_stamps.pop(path, None)
+
+    def _open_dirs_under(self, node: str) -> set:
+        found = set()
+        for child in self.tree.get_children(node):
+            if child in self._node_paths and self.tree.item(child, "open"):
+                found.add(self._node_paths[child])
+                found |= self._open_dirs_under(child)
+        return found
 
     def _restore_open(self, nodes, open_paths) -> None:
         """Re-expand previously open folders (loading lazily) after a refresh."""
@@ -410,6 +509,144 @@ class FileTree(ttk.Frame):
                 self._load_children(node)
                 self.tree.item(node, open=True)
                 self._restore_open(self.tree.get_children(node), open_paths)
+
+    def _visible_nodes(self, parent: str = "") -> List[str]:
+        rows: List[str] = []
+        for child in self.tree.get_children(parent):
+            rows.append(child)
+            if self.tree.item(child, "open"):
+                rows.extend(self._visible_nodes(child))
+        return rows
+
+    def _top_path(self) -> Optional[str]:
+        """Path of the first row in view (the row at the top of the scrolled tree)."""
+        rows = self._visible_nodes()
+        if not rows:
+            return None
+        index = min(len(rows) - 1, round(self.tree.yview()[0] * len(rows)))
+        return self._node_paths.get(rows[index])
+
+    def _restore_view(self, selected: Optional[str], top: Optional[str]) -> None:
+        """Put selection and scroll position back after the rows were rebuilt."""
+        by_path = {p: n for n, p in self._node_paths.items()}
+        if selected in by_path:
+            self.tree.selection_set(by_path[selected])
+            self.tree.focus(by_path[selected])
+        rows = self._visible_nodes()
+        if top in by_path and by_path[top] in rows:
+            self.tree.update_idletasks()
+            self.tree.yview_moveto(rows.index(by_path[top]) / len(rows))
+
+    # --- context menu and file operations -----------------------------------
+
+    def set_operations(self, ops) -> None:
+        """Attach the object that creates, renames and trashes entries.
+
+        It needs ``new_file(dir)``, ``new_folder(dir)``, ``rename(path)`` and
+        ``trash(path)``. Without it those menu entries are disabled.
+        """
+        self._ops = ops
+
+    def selected_path(self) -> Optional[str]:
+        selection = self.tree.selection()
+        return self._node_paths.get(selection[0]) if selection else None
+
+    def target_dir(self) -> Optional[str]:
+        """Folder a new entry goes into: the selected folder, a file's folder, or the root."""
+        path = self.selected_path()
+        if path is None:
+            return str(self._root_path) if self._root_path else None
+        return path if os.path.isdir(path) else os.path.dirname(path)
+
+    def copy_path(self, path: str) -> None:
+        self.tree.clipboard_clear()
+        self.tree.clipboard_append(path)
+
+    def copy_relative_path(self, path: str) -> None:
+        self.copy_path(os.path.relpath(path, str(self._root_path)))
+
+    def reveal(self, path: str) -> bool:
+        """Expand the folders above ``path`` and select it. False if it is not shown."""
+        if not self._root_path:
+            return False
+        root = str(self._root_path)
+        parts = os.path.relpath(os.path.dirname(path), root).split(os.sep)
+        current = root
+        for part in ([] if parts == ["."] else parts):
+            current = os.path.join(current, part)
+            node = next((n for n, p in self._node_paths.items() if p == current), None)
+            if node is None:
+                return False
+            self._load_children(node)
+            if not self.tree.item(node, "open"):
+                self.tree.item(node, open=True)
+                self._notify_expansion(current, True)
+        return self.select_file(path)
+
+    def _on_right_click(self, event) -> str:
+        node = self.tree.identify_row(event.y)
+        if node:
+            self.tree.selection_set(node)
+            self.tree.focus(node)
+        else:
+            self.tree.selection_set(())
+        self.tree.focus_set()
+        self.show_context_menu(event.x_root, event.y_root)
+        return "break"
+
+    def _on_menu_key(self, event) -> str:
+        selection = self.tree.selection()
+        box = self.tree.bbox(selection[0]) if selection else None
+        x, y = (box[0] + 20, box[1] + box[3]) if box else (10, 10)
+        self.show_context_menu(self.tree.winfo_rootx() + x, self.tree.winfo_rooty() + y)
+        return "break"
+
+    def _on_f2(self, event) -> str:
+        path = self.selected_path()
+        if path and self._ops:
+            self._ops.rename(path)
+        return "break"
+
+    def _on_delete(self, event) -> str:
+        path = self.selected_path()
+        if path and self._ops:
+            self._ops.trash(path)
+        return "break"
+
+    def show_context_menu(self, x_root: int, y_root: int) -> None:
+        """Build the menu for the current selection and post it."""
+        if self._context_menu is not None:
+            self._context_menu.destroy()
+        path, folder = self.selected_path(), self.target_dir()
+        ops = self._ops
+        can_create = "normal" if ops and folder else "disabled"
+        can_modify = "normal" if ops and path else "disabled"
+        can_copy = "normal" if path else "disabled"
+        menu = tk.Menu(self.tree, tearoff=0)
+        menu.add_command(label="New file", state=can_create,
+                         command=lambda: ops.new_file(folder))
+        menu.add_command(label="New folder", state=can_create,
+                         command=lambda: ops.new_folder(folder))
+        menu.add_separator()
+        menu.add_command(label="Rename", accelerator="F2", state=can_modify,
+                         command=lambda: ops.rename(path))
+        menu.add_command(label="Move to trash", accelerator="Del", state=can_modify,
+                         command=lambda: ops.trash(path))
+        menu.add_separator()
+        menu.add_command(label="Copy path", state=can_copy,
+                         command=lambda: self.copy_path(path))
+        menu.add_command(label="Copy relative path", state=can_copy,
+                         command=lambda: self.copy_relative_path(path))
+        menu.add_separator()
+        menu.add_command(label="Refresh", command=self.refresh)
+        self._context_menu = menu
+        self._post_menu(menu, x_root, y_root)
+
+    def _post_menu(self, menu: tk.Menu, x_root: int, y_root: int) -> None:
+        try:
+            menu.tk_popup(x_root, y_root)
+        finally:
+            menu.grab_release()
 
     def get_selected_path(self) -> Optional[str]:
         """Get the currently selected path."""
