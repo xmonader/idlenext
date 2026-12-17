@@ -570,8 +570,9 @@ class PythonShell(ttk.Frame):
         # Without one the shell uses IdleNext's own interpreter.
         self.interpreter_provider: Optional[Callable[[], ip.Interpreter]] = None
         self.on_choose_interpreter: Optional[Callable[[], None]] = None
-        self.on_worker_ready: Optional[Callable[[str, str], None]] = None
+        self.on_worker_ready: Optional[Callable[[str, tuple], None]] = None
         self._shown_version: tuple = ()
+        self._worker_path = ""
 
         self._create_widgets()
         self._apply_theme()
@@ -909,6 +910,7 @@ class PythonShell(ttk.Frame):
             self._worker = None
             return None
         self._shown_version = interp.version or ()
+        self._worker_path = interp.path
         try:
             self._worker = _Proc([interp.path, "-u", "-c", _WORKER_SRC],
                                  cwd=None, framed=True, command_channel=True,
@@ -988,7 +990,7 @@ class PythonShell(ttk.Frame):
             self._write_output(f"Python {version} \u00b7 {path}\n", "system")
         self._shown_version = actual
         if self.on_worker_ready is not None:
-            self.on_worker_ready(path, version)
+            self.on_worker_ready(self._worker_path, actual)
 
     def _on_proc_exit(self, proc: _Proc, rc) -> None:
         if proc is self._script:

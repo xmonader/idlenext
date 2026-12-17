@@ -5,7 +5,8 @@ project open, or a project that has not chosen yet, the global default in the
 settings applies. Both start as ``"auto"``.
 """
 
-from typing import Callable, List, Optional
+import dataclasses
+from typing import Callable, Dict, List, Optional
 
 from idlenext.core import interpreters as ip
 
@@ -15,6 +16,7 @@ class InterpreterSelection:
         self._settings = settings
         self._get_project = get_project
         self._listeners: List[Callable[[], None]] = []
+        self._known_versions: Dict[str, tuple] = {}
 
     @property
     def project_root(self) -> Optional[str]:
@@ -40,7 +42,16 @@ class InterpreterSelection:
 
     def resolve(self) -> ip.Interpreter:
         """The interpreter to run user code with. May raise InterpreterMissing."""
-        return ip.resolve(self.choice, self.project_root)
+        interp = ip.resolve(self.choice, self.project_root)
+        known = self._known_versions.get(interp.path)
+        shown = interp.version or ()
+        if known and known[:len(shown)] == shown and len(known) > len(shown):
+            interp = dataclasses.replace(interp, version=known)
+        return interp
+
+    def remember_version(self, path: str, version: tuple) -> None:
+        """Record a version learned by running ``path`` (picker check or worker)."""
+        self._known_versions[path] = tuple(version)
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         self._listeners.append(callback)

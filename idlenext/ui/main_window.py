@@ -29,6 +29,8 @@ from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.welcome import WelcomeScreen
 from idlenext.ui.status_bar import StatusBar
+from idlenext.ui.interpreter_controller import InterpreterController
+from idlenext.core import interpreters as ip
 from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
 from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
@@ -75,6 +77,7 @@ class MainWindow(ttk.Frame):
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
         self.debugger = IdleNextDebugger(self.breakpoint_manager)
         self.debugger.set_event_callback(self._on_debug_event)
+        self.interpreter = InterpreterController(self)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
         self._guard = ExternalChangeGuard(self)
@@ -89,6 +92,7 @@ class MainWindow(ttk.Frame):
         self._create_menu()
         self._create_layout()
         self._create_bindings()
+        self.interpreter.attach()
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
@@ -264,6 +268,9 @@ class MainWindow(ttk.Frame):
         run_menu.add_command(label="Stop execution", command=self._stop_run)
         run_menu.add_command(label="Clear shell", command=self._clear_shell)
         run_menu.add_command(label="Reset shell", command=self._reset_shell)
+        run_menu.add_separator()
+        run_menu.add_command(label="Select interpreter\u2026",
+                             command=lambda: self.interpreter.show_picker())
 
         # Debug menu
         debug_menu = tk.Menu(self.menubar, tearoff=0)
@@ -639,6 +646,7 @@ class MainWindow(ttk.Frame):
         # Update all editor completers with the project path
         for editor in self._editors.values():
             editor._completer.set_project_path(folder)
+        self.interpreter.refresh()
         self._session.restore()
 
     def _remember_project(self, folder: str) -> None:
@@ -1367,6 +1375,10 @@ class MainWindow(ttk.Frame):
         self.shell.set_stdin_target(self.debugger.send_input, self.debugger.close_input)
         try:
             self.debugger.start_file(editor.filepath, stop_on_entry=stop_on_entry)
+        except ip.InterpreterMissing as e:
+            self._clear_debug_display()
+            self.debug_panel.on_debug_event(DebugEvent(type='stopped'))
+            self.interpreter.offer_choice_after_missing(e)
         except Exception as e:
             logging.getLogger(__name__).exception("Could not start debugger")
             messagebox.showerror("Debug", f"Could not start debugging:\n{e}")
@@ -1768,6 +1780,8 @@ class MainWindow(ttk.Frame):
             Command("Stop execution", "Kill the running program", "", self._stop_run, "Run"),
             Command("Clear shell", "Clear the shell output", "", self._clear_shell, "Run"),
             Command("Reset shell", "Reset the Python shell", "", self._reset_shell, "Run"),
+            Command("Select interpreter\u2026", "Choose which Python runs your code", "",
+                    lambda: self.interpreter.show_picker(), "Run"),
 
             # Debug commands
             Command("Start debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
