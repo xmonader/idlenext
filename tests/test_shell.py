@@ -286,7 +286,7 @@ def paste_and_return(root, shell, text):
 def focus_text(root, shell):
     root.deiconify()
     shell.text.focus_force()
-    root.update()
+    assert wait_until(root, lambda: root.focus_get() is shell.text, timeout=3)
 
 
 def test_paste_statements_run_in_order_with_expression_echo(root, shell):
@@ -557,3 +557,42 @@ def test_internal_clear_and_trim_still_work(root, shell):
     shell.clear()
     assert "Python 3" not in content(shell)
     assert content(shell) == ">>> "
+
+
+# Shell font preferences
+
+def actual_font(widget):
+    import tkinter.font as tkfont
+    return tkfont.Font(root=widget, font=widget.cget("font")).actual()
+
+
+def test_shell_uses_font_preferences_and_applies_them_live(root, tmp_path):
+    from idlenext.core.settings import Settings
+    settings = Settings(tmp_path / "settings.json")
+    settings.set("shell_font_family", "DejaVu Sans Mono", save=False)
+    settings.set("shell_font_size", 17, save=False)
+    s = PythonShell(root, settings=settings)
+    s.pack()
+    try:
+        font = actual_font(s.text)
+        assert font["family"] == "DejaVu Sans Mono" and font["size"] == 17
+        settings.set("shell_font_family", "Noto Sans Mono", save=False)
+        settings.set("shell_font_size", 9, save=False)
+        s.set_theme()
+        font = actual_font(s.text)
+        assert font["family"] == "Noto Sans Mono" and font["size"] == 9
+    finally:
+        s.shutdown()
+
+
+def test_shell_font_is_independent_of_editor_font(root, tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui import design
+    settings = Settings(tmp_path / "settings.json")
+    settings.set("shell_font_size", 19, save=False)
+    s = PythonShell(root, settings=settings)
+    try:
+        assert actual_font(s.text)["size"] == 19
+        assert design.font(s, "code").actual()["size"] != 19
+    finally:
+        s.shutdown()
