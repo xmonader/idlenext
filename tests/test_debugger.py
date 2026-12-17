@@ -1,6 +1,7 @@
 """Tests for the out-of-process debugger (real child processes)."""
 
 import os
+import sys
 import subprocess
 import textwrap
 import threading
@@ -436,3 +437,514 @@ def test_send_input_reaches_debuggee_and_eof(tmp_path):
     dbg.close_input()
     assert rec.finished.wait(10)
     assert "got hello" in rec.output()
+
+
+# -- helpers for the live-control tests ------------------------------------
+
+def wait_until(cond, timeout=15.0, interval=0.01):
+    """Poll cond() until it is truthy or the timeout expires; returns the last value."""
+    end = time.monotonic() + timeout
+    while True:
+        value = cond()
+        if value or time.monotonic() >= end:
+            return value
+        time.sleep(interval)
+
+
+def main_thread_sleeping(dbg):
+    """True while the debuggee's main thread is blocked in the kernel (Linux /proc)."""
+    try:
+        with open(f"/proc/{child_pid(dbg)}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "S"
+    except OSError:
+        return False
+
+
+def stop_and_wait(dbg, rec):
+    dbg.stop()
+    assert rec.finished.wait(15)
+
+
+# -- breakpoints and pause while the program runs ---------------------------
+
+LOOP = """\
+    import time
+    print("ready", flush=True)
+    n = 0
+    while True:
+        n += 1
+        time.sleep(0.2)
+"""
+
+
+def test_breakpoint_added_while_running_is_hit(tmp_path):
+    path = write(tmp_path, LOOP)
+    mgr = BreakpointManager()
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        mgr.add(path, 5)
+        assert rec.paused.wait(10), "breakpoint added at runtime never triggered"
+        assert rec.lines()[0] == 5
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_breakpoint_removed_while_running_stops_triggering(tmp_path):
+    path = write(tmp_path, LOOP.replace('"ready"', '"tick"').replace(
+        "time.sleep(0.2)", 'print("tick", flush=True)\n        time.sleep(0.1)'))
+    mgr = BreakpointManager()
+    mgr.add(path, 5)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.continue_execution()
+        mgr.remove(path, 5)
+        ticks = lambda: rec.output().count("tick")
+        base = ticks()
+        assert wait_until(lambda: ticks() >= base + 4), "program stalled at a removed breakpoint"
+        assert rec.lines() == [5], "removed breakpoint still triggered"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_breakpoint_disabled_while_running_stops_triggering(tmp_path):
+    path = write(tmp_path, LOOP.replace('"ready"', '"tick"').replace(
+        "time.sleep(0.2)", 'print("tick", flush=True)\n        time.sleep(0.1)'))
+    mgr = BreakpointManager()
+    mgr.add(path, 5)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.continue_execution()
+        mgr.enable(path, 5, False)
+        base = rec.output().count("tick")
+        assert wait_until(lambda: rec.output().count("tick") >= base + 4), \
+            "program stalled at a disabled breakpoint"
+        assert rec.lines() == [5]
+        mgr.enable(path, 5, True)  # and enabling it again works while running
+        assert wait_until(lambda: len(rec.lines()) == 2), "re-enabled breakpoint never triggered"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_pause_stops_busy_loop_in_function(tmp_path):
+    path = write(tmp_path, """\
+        def spin():
+            print("ready", flush=True)
+            while True:
+                pass
+        spin()
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.pause()
+        assert dbg.pause_pending
+        assert rec.paused.wait(10), "pause never stopped the busy loop"
+        ev = [e for e in rec.events if e.type == "line"][0]
+        assert ev.function == "spin" and ev.lineno in (3, 4)
+        assert not dbg.pause_pending
+        assert [f.function for f in ev.stack] == ["<module>", "spin"]
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_pause_stops_a_busy_thread_while_main_waits_in_join(tmp_path):
+    path = write(tmp_path, """\
+        import threading, time
+        def spin():
+            time.sleep(0.3)  # main is blocked in join() by the time "ready" shows
+            print("ready", flush=True)
+            while True:
+                pass
+        t = threading.Thread(target=spin, daemon=True)
+        t.start()
+        t.join()
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.pause()
+        assert rec.paused.wait(10), "pause did not reach the busy thread"
+        ev = [e for e in rec.events if e.type == "line"][0]
+        assert ev.function == "spin" and ev.stack[-1].function == "spin"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
+    path = write(tmp_path, """\
+        import time
+        print("ready", flush=True)
+        time.sleep(1.5)
+        x = 1
+        y = 2
+        time.sleep(30)
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        assert wait_until(lambda: main_thread_sleeping(dbg)), "debuggee never blocked in sleep"
+        t0 = time.monotonic()
+        dbg.pause()
+        assert dbg.pause_pending and not rec.paused.is_set()
+        assert rec.paused.wait(10)
+        assert time.monotonic() - t0 > 0.5, "paused before the sleep returned"
+        assert rec.lines()[0] in (4, 5)
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+# -- threads -----------------------------------------------------------------
+
+THREAD_PROG = """\
+    import threading
+
+    def work(name):
+        x = name * 2
+        print(name, "after", flush=True)
+
+    ts = [threading.Thread(target=work, args=(n,)) for n in ("a", "b")]
+    for t in ts:
+        t.start()
+"""
+
+
+def test_breakpoint_in_thread_target_triggers(tmp_path):
+    path = write(tmp_path, THREAD_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 4)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert [e.lineno for e in stops] == [4, 4], "thread breakpoints never triggered"
+    assert stops[0].function == "work" and stops[0].stack[-1].function == "work"
+    assert sorted(rec.output().split()) == ["a", "after", "after", "b"], \
+        "main must wait for the non-daemon threads like Python does"
+
+
+def test_only_one_thread_is_paused_at_a_time(tmp_path):
+    path = write(tmp_path, THREAD_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 4)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        # Negative check: the second thread must stay blocked while the first is paused.
+        time.sleep(0.5)
+        assert rec.lines() == [4] and rec.output() == ""
+        dbg.continue_execution()
+        assert wait_until(lambda: len(rec.lines()) == 2), "second thread never got its turn"
+        dbg.continue_execution()
+        assert rec.finished.wait(15)
+        assert rec.output().count("after") == 2
+    finally:
+        stop_and_wait(dbg, rec) if not rec.finished.is_set() else None
+
+
+def test_thread_exception_pauses_and_program_goes_on(tmp_path):
+    path = write(tmp_path, """\
+        import threading
+        def work():
+            data = {"k": 1}
+            raise RuntimeError("thread boom")
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+        print("main goes on", flush=True)
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    ev = [e for e in rec.events if e.type == "exception"]
+    assert len(ev) == 1 and ev[0].stack[-1].function == "work" and ev[0].lineno == 4
+    assert "thread boom" in ev[0].exception and "data" in ev[0].stack[-1].locals
+    assert "main goes on" in rec.output()
+    assert "RuntimeError: thread boom" in rec.output("stderr")
+
+
+# -- uncaught exceptions and exit --------------------------------------------
+
+def test_uncaught_exception_pauses_at_raising_frame(tmp_path):
+    path = write(tmp_path, """\
+        x = 1
+        def f(a):
+            b = a * 2
+            raise KeyError(b)
+        f(3)
+        print("unreachable")
+    """)
+    mgr = BreakpointManager()
+    mgr.add(path, 1)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    ev = [e for e in rec.events if e.type == "exception" and e.stack]
+    assert len(ev) == 1, "no pause on the uncaught exception"
+    e = ev[0]
+    assert e.post_mortem and e.lineno == 4 and e.function == "f"
+    assert [f.function for f in e.stack] == ["<module>", "f"]
+    assert e.stack[-1].locals["b"][0] == "6" and "KeyError" in e.exception
+    assert rec.output() == ""
+    err = rec.output("stderr")
+    assert "KeyError: 6" in err
+    assert "_child.py" not in err and "bdb.py" not in err
+    assert err.count("prog.py") == 2  # <module> and f only
+    assert [e for e in rec.events if e.type == "finished"][0].exit_code == 1
+
+
+def test_handled_exception_does_not_pause_even_when_stepping(tmp_path):
+    path = write(tmp_path, """\
+        try:
+            raise ValueError("handled")
+        except ValueError:
+            pass
+        def g():
+            try:
+                {}["k"]
+            except KeyError:
+                return 1
+        g()
+        print("end")
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step())
+    dbg.start_file(path, stop_on_entry=True)
+    assert rec.finished.wait(15)
+    assert not [e for e in rec.events if e.type == "exception"]
+    assert rec.output() == "end\n"
+    assert 8 in rec.lines()
+
+
+def test_exit_codes_and_sys_exit_message(tmp_path):
+    for body, code, err in (("import sys\nsys.exit(3)\n", 3, ""),
+                            ("import sys\nsys.exit('bye now')\n", 1, "bye now\n"),
+                            ("raise SystemExit\n", 0, ""),
+                            ("print('ok')\n", 0, "")):
+        path = write(tmp_path, body)
+        dbg = IdleNextDebugger(BreakpointManager())
+        rec = Recorder(dbg)
+        dbg.start_file(path)
+        assert rec.finished.wait(15)
+        assert not [e for e in rec.events if e.type == "exception"], body
+        assert rec.output("stderr") == err, body
+        assert [e for e in rec.events if e.type == "finished"][0].exit_code == code, body
+
+
+def test_stopped_session_reports_no_exit_code(tmp_path):
+    path = write(tmp_path, "import time\ntime.sleep(60)\n")
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    time.sleep(0.3)
+    stop_and_wait(dbg, rec)
+    assert [e for e in rec.events if e.type == "finished"][0].exit_code is None
+
+
+# -- stepping only through user code ----------------------------------------
+
+LIB_PROG = """\
+    import json
+    def cb(o):
+        return str(o)
+    x = json.dumps({"a": 1})
+    y = json.dumps(object(), default=cb)
+    print(x, y)
+"""
+
+
+def test_step_into_skips_stdlib_but_reaches_user_callbacks(tmp_path):
+    path = write(tmp_path, LIB_PROG)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step())
+    dbg.start_file(path, stop_on_entry=True)
+    assert rec.finished.wait(20)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert all(name == "prog.py" for name, _ in stops), stops
+    assert [ln for _, ln in stops] == [1, 2, 4, 5, 3, 6], stops
+
+
+def test_step_out_of_callback_returns_to_next_user_line(tmp_path):
+    path = write(tmp_path, LIB_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step_out())
+    dbg.start_file(path)
+    assert rec.finished.wait(20)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [("prog.py", 3), ("prog.py", 6)], stops
+
+
+def test_breakpoint_in_library_file_still_triggers(tmp_path):
+    path = write(tmp_path, "import json\njson.dumps({})\nprint('end')\n")
+    lib = subprocess.run([sys.executable, "-c", "import json;print(json.__file__)"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    with open(lib, encoding="utf-8") as f:
+        target = next(i for i, l in enumerate(f, 1)
+                      if l.strip().startswith("return _default_encoder.encode(obj)"))
+    mgr = BreakpointManager()
+    mgr.add(lib, target)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(20)
+    stops = [(e.filename, e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [(lib, target)], stops
+
+
+# -- conditions that fail and evaluation in a chosen frame -------------------
+
+def test_condition_that_raises_stops_and_says_why(tmp_path):
+    path = write(tmp_path, "a = 1\nb = a + 1\nprint(b)\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 2, condition="undefined_name > 1")
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert [e.lineno for e in stops] == [2] and stops[0].breakpoint
+    assert "NameError" in stops[0].condition_error and "undefined_name" in stops[0].condition_error
+
+
+def test_false_and_true_conditions_carry_no_error(tmp_path):
+    path = write(tmp_path, "for i in range(3):\n    pass\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 2, condition="i == 2")
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert len(stops) == 1 and stops[0].condition_error is None
+
+
+NESTED = """\
+    def inner(n):
+        local_in = n * 10
+        return local_in
+
+    def outer():
+        local_out = 7
+        return inner(local_out)
+
+    outer()
+"""
+
+
+def test_evaluate_in_selected_frame(tmp_path):
+    path = write(tmp_path, NESTED)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        stack = rec.events[-1].stack
+        assert [f.function for f in stack] == ["<module>", "outer", "inner"]
+        assert dbg.evaluate("local_in") == "70"                 # default: innermost
+        assert dbg.evaluate("local_in", frame=2) == "70"
+        assert dbg.evaluate("local_out", frame=1) == "7"
+        assert dbg.evaluate("callable(outer)", frame=0) == "True"
+        try:
+            dbg.evaluate("local_out", frame=2)                  # not visible in inner
+            raise AssertionError("expected NameError")
+        except RuntimeError as e:
+            assert "NameError" in str(e)
+        dbg.continue_execution()
+        assert rec.finished.wait(15)
+    finally:
+        if not rec.finished.is_set():
+            stop_and_wait(dbg, rec)
+
+
+def test_evaluate_async_reports_through_events(tmp_path):
+    path = write(tmp_path, NESTED)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.evaluate_async("local_in + 1", frame=2)
+        dbg.evaluate_async("nope", frame=2)
+        assert wait_until(lambda: len([e for e in rec.events if e.type == "evaluated"]) == 2)
+        by_expr = {e.expression: e for e in rec.events if e.type == "evaluated"}
+        assert by_expr["local_in + 1"].text == "71" and by_expr["local_in + 1"].exception is None
+        assert "NameError" in by_expr["nope"].exception
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_evaluate_async_when_running_reports_an_error(tmp_path):
+    path = write(tmp_path, "import time\nprint('ready', flush=True)\ntime.sleep(30)\n")
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.evaluate_async("1 + 1")
+        assert wait_until(lambda: any(e.type == "evaluated" for e in rec.events))
+        ev = [e for e in rec.events if e.type == "evaluated"][0]
+        assert "not paused" in ev.exception
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_step_out_reaches_caller_in_another_file_that_had_no_breakpoint(tmp_path):
+    write(tmp_path, "def f():\n    a = 1\n    return a\n", name="helper.py")
+    main = write(tmp_path, "import helper\nvalue = helper.f()\nprint(value)\n", name="main.py")
+    mgr = BreakpointManager()
+    mgr.add(str(tmp_path / "helper.py"), 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step_out())
+    dbg.start_file(main)
+    assert rec.finished.wait(15)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [("helper.py", 3), ("main.py", 3)], stops
+
+
+def test_untraced_program_runs_close_to_full_speed(tmp_path):
+    """No breakpoints, no stepping: the debuggee must not pay for a line trace."""
+    body = """\
+        import time
+        def f(x):
+            return x + 1
+        t = time.perf_counter()
+        n = 0
+        for i in range(200000):
+            n = f(n)
+        print(time.perf_counter() - t)
+    """
+    path = write(tmp_path, body)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    assert rec.finished.wait(60)
+    traced = float(rec.output())
+    plain = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                           check=True).stdout
+    # Per-line tracing costs 10x or more; per-call dispatch only is within a few times.
+    assert traced < max(float(plain) * 6, 0.25), (traced, float(plain))

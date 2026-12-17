@@ -5,6 +5,10 @@ os._exit(), crashes, blocking C calls or runaway loops cannot take the IDE
 down. Control and events travel as JSON lines over two dedicated pipes; the
 debuggee's own stdout/stderr come back as 'output' events.
 
+Breakpoint changes and pause requests reach a running program, scripts may use
+threads, and only one thread at a time is paused toward the IDE; the rules are
+in the docstring of ``_child.py``.
+
 Event callbacks are invoked from background reader threads (never the Tk main
 thread); consumers must marshal to the UI thread themselves. Calls to the
 callback are serialized.
@@ -57,12 +61,19 @@ class DebugEvent:
     """Event sent from debugger to UI.
 
     type is one of:
-      'line'      paused at filename:lineno (stack populated, breakpoint=bool)
-      'exception' paused on an exception (stack populated), or, with an empty
-                  stack, an uncaught error that ended the run
+      'line'      paused at filename:lineno (stack populated, breakpoint=bool;
+                  condition_error is set when the breakpoint's condition raised)
+      'exception' paused on an uncaught exception that is about to end the
+                  program or a thread (stack populated, post_mortem=True: only
+                  Continue and inspection make sense), or, with an empty
+                  stack, an error that ended the run before any user code
+      'evaluated' result of evaluate_async: ``expression``, ``text`` (the value)
+                  or ``exception`` (why it failed)
       'output'    debuggee output: ``stream`` ('stdout'|'stderr') and ``text``
+      'resumed'   Continue or a step command was sent; the program runs again
       'stopped'   the user stopped the session
-      'finished'  the debuggee process is gone (always the last event)
+      'finished'  the debuggee process is gone (always the last event);
+                  ``exit_code`` is its exit status, None if the user stopped it
     """
     type: str
     filename: str = ""
@@ -74,6 +85,10 @@ class DebugEvent:
     stream: str = ""
     text: str = ""
     breakpoint: bool = False
+    condition_error: Optional[str] = None
+    post_mortem: bool = False
+    exit_code: Optional[int] = None
+    expression: str = ""
 
     def __post_init__(self):
         if self.stack is None:
@@ -99,6 +114,8 @@ class _Session:
         self.stdin_dead = False
         self.stdin_writer: Optional[threading.Thread] = None
         self.paused = False
+        self.pause_pending = False
+        self.initialized = False  # init command written; live updates may follow
         self.stop_requested = False
         self.finished_sent = False
         self.threads: List[threading.Thread] = []
@@ -111,6 +128,8 @@ class IdleNextDebugger:
 
     def __init__(self, breakpoint_manager=None):
         self.breakpoint_manager = breakpoint_manager
+        if breakpoint_manager is not None:
+            breakpoint_manager.add_listener(self._sync_breakpoints)
         self._event_queue = queue.Queue()
         self._on_event: Optional[Callable[[DebugEvent], None]] = None
         self._emit_lock = threading.Lock()
@@ -153,6 +172,13 @@ class IdleNextDebugger:
                 if items:
                     snap[path] = items
         return snap
+
+    def _sync_breakpoints(self) -> None:
+        """Push the current breakpoints to the child, running or paused."""
+        s = self._session
+        if s is not None and s.initialized and not s.finished_sent:
+            self._write(s, {"cmd": "breakpoints",
+                            "breakpoints": self._breakpoint_snapshot()})
 
     # -- process plumbing -------------------------------------------------
 
@@ -218,10 +244,13 @@ class IdleNextDebugger:
         if stack:
             s.last_stack = stack
             s.paused = True
+            s.pause_pending = False
         ev = DebugEvent(
             type=kind, filename=msg.get("filename", ""), lineno=msg.get("lineno", 0),
             function=msg.get("function", ""), stack=stack,
             exception=msg.get("exception"), breakpoint=bool(msg.get("breakpoint")),
+            condition_error=msg.get("condition_error"),
+            post_mortem=bool(msg.get("post_mortem")),
         )
         if kind == "line" and ev.breakpoint and self.breakpoint_manager:
             self.breakpoint_manager.increment_hit_count(ev.filename, ev.lineno)
@@ -254,11 +283,13 @@ class IdleNextDebugger:
             return
         s.finished_sent = True
         s.paused = False
+        s.pause_pending = False
         if self._session is s:
             self._running = False
         if s.stop_requested:
             self._emit(DebugEvent(type="stopped"))
-        self._emit(DebugEvent(type="finished"))
+        code = None if s.stop_requested else s.proc.returncode
+        self._emit(DebugEvent(type="finished", exit_code=code))
 
     @staticmethod
     def _close_stdin(s: _Session) -> None:
@@ -359,6 +390,7 @@ class IdleNextDebugger:
         s.stdin_writer = threading.Thread(target=self._stdin_writer, args=(s,), daemon=True)
         s.stdin_writer.start()
         self._write(s, init)
+        s.initialized = True
         t = threading.Thread(target=self._read_events, args=(s,), daemon=True)
         s.threads.append(t)
         t.start()
@@ -409,8 +441,27 @@ class IdleNextDebugger:
         if s is None or not s.paused:
             return  # nothing is waiting for a command
         s.paused = False
-        self._write(s, {"cmd": "breakpoints", "breakpoints": self._breakpoint_snapshot()})
+        self._emit(DebugEvent(type="resumed"))  # before the command: orders ahead of the next stop
         self._write(s, {"cmd": cmd})
+
+    def pause(self) -> None:
+        """Ask a running program to stop at its next Python line.
+
+        A program blocked in C code (a long sleep, a blocking read) stops when
+        that call returns; until then ``pause_pending`` is True.
+        """
+        s = self._session
+        if s is None or s.paused or s.pause_pending:
+            return
+        s.pause_pending = True
+        if not self._write(s, {"cmd": "pause"}):
+            s.pause_pending = False
+
+    @property
+    def pause_pending(self) -> bool:
+        """True between pause() and the stop it asked for."""
+        s = self._session
+        return bool(s and s.pause_pending)
 
     def step(self) -> None:
         """Step to next line (into functions)."""
@@ -447,15 +498,17 @@ class IdleNextDebugger:
             return {k: v[0] for k, v in s.last_stack[-1].globals.items()}
         return {}
 
-    def _request(self, cmd: str, expr: str, timeout: float = 5.0) -> str:
+    def _request(self, cmd: str, expr: str, frame: Optional[int] = None,
+                 timeout: float = 5.0) -> str:
         s = self._session
         if s is None or not s.paused:
-            raise RuntimeError("No active frame")
+            raise RuntimeError("The program is not paused")
         rid = next(self._ids)
         q: "queue.Queue" = queue.Queue()
         s.pending[rid] = q
         try:
-            if not self._write(s, {"cmd": cmd, "id": rid, "expr": expr}):
+            if not self._write(s, {"cmd": cmd, "id": rid, "expr": expr,
+                                    "frame": frame}):
                 raise RuntimeError("debugger process ended")
             try:
                 ok, value = q.get(timeout=timeout)
@@ -467,13 +520,28 @@ class IdleNextDebugger:
             raise RuntimeError(value)
         return value
 
-    def evaluate(self, expression: str) -> str:
-        """Evaluate an expression in the paused frame; returns its repr.
+    def evaluate(self, expression: str, frame: Optional[int] = None) -> str:
+        """Evaluate an expression in a frame of the paused program; returns its repr.
 
-        Raises RuntimeError if not paused or the expression fails.
+        ``frame`` indexes the stack of the last pause event (outermost first);
+        None means the innermost frame. Blocks up to 5 seconds: never call it
+        on a UI thread (see evaluate_async). Raises RuntimeError if the program
+        is not paused or the expression fails, TimeoutError if it does not answer.
         """
-        return self._request("eval", expression)
+        return self._request("eval", expression, frame)
 
-    def execute(self, statement: str) -> None:
-        """Execute a statement in the paused frame."""
-        self._request("exec", statement)
+    def evaluate_async(self, expression: str, frame: Optional[int] = None) -> None:
+        """Evaluate on a worker thread; the answer arrives as an 'evaluated' event."""
+        def work() -> None:
+            try:
+                text, error = self.evaluate(expression, frame), None
+            except (RuntimeError, TimeoutError) as e:
+                text, error = "", str(e)
+            self._emit(DebugEvent(type="evaluated", expression=expression,
+                                  text=text, exception=error))
+
+        threading.Thread(target=work, daemon=True, name="debug-evaluate").start()
+
+    def execute(self, statement: str, frame: Optional[int] = None) -> None:
+        """Execute a statement in a frame of the paused program."""
+        self._request("exec", statement, frame)

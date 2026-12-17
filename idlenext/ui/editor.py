@@ -40,6 +40,8 @@ class LineNumbers(tk.Canvas):
         self._error_color = "#cc0000"
         self._debug_color = "#aa7700"
         self._breakpoints: Set[int] = set()
+        self._conditional: Set[int] = set()
+        self._disabled: Set[int] = set()
         self._current_line: Optional[int] = None
         self._cursor_line: Optional[int] = None
         self._hover_line: Optional[int] = None
@@ -48,10 +50,16 @@ class LineNumbers(tk.Canvas):
         self.configure(width=50, bg=self._bg_color)
 
         self.bind("<Button-1>", self._on_click)
+        self.bind("<Button-3>", self._on_context)
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
 
         self._on_breakpoint_toggle: Optional[Callable[[int], None]] = None
+        self._on_breakpoint_menu: Optional[Callable[[int, int, int], None]] = None
+
+    def set_breakpoint_menu_callback(self, callback: Callable[[int, int, int], None]) -> None:
+        """Set callback(line, x_root, y_root) for a right-click on the gutter."""
+        self._on_breakpoint_menu = callback
 
     def set_breakpoint_callback(self, callback: Callable[[int], None]) -> None:
         """Set callback for breakpoint toggle."""
@@ -73,9 +81,15 @@ class LineNumbers(tk.Canvas):
         self._font = font
         self.redraw()
 
-    def set_breakpoints(self, lines: Set[int]) -> None:
-        """Set which lines have breakpoints."""
+    def set_breakpoints(self, lines: Set[int], conditional: Set[int] = frozenset(),
+                        disabled: Set[int] = frozenset()) -> None:
+        """Set which lines have breakpoints.
+
+        ``conditional`` (diamond) and ``disabled`` (hollow) are subsets of ``lines``.
+        """
         self._breakpoints = lines
+        self._conditional = set(conditional)
+        self._disabled = set(disabled)
         self.redraw()
 
     def set_current_line(self, line: Optional[int]) -> None:
@@ -131,12 +145,7 @@ class LineNumbers(tk.Canvas):
                     tags="current",
                 )
             if line_num in self._breakpoints:
-                r = 3 if line_num == self._current_line else 5
-                self.create_oval(
-                    SP_2 - r + 2, cy - r, SP_2 + r + 2, cy + r,
-                    fill=self._error_color, outline=self._error_color,
-                    tags="breakpoint",
-                )
+                self._draw_breakpoint(line_num, cy)
             elif line_num == self._hover_line:
                 faint = _mix(self._error_color, self._bg_color, 0.30)
                 self.create_oval(
@@ -152,6 +161,26 @@ class LineNumbers(tk.Canvas):
                 fill=self._text_color if line_num == self._cursor_line else self._fg_color,
                 tags="line_number",
             )
+
+    def _draw_breakpoint(self, line_num: int, cy: float) -> None:
+        """Circle = plain, diamond = conditional, outline only = disabled."""
+        r = 3 if line_num == self._current_line else 5
+        cx = SP_2 + 2
+        disabled = line_num in self._disabled
+        conditional = line_num in self._conditional
+        tags = ["breakpoint"]
+        if conditional:
+            tags.append("breakpoint_conditional")
+        if disabled:
+            tags.append("breakpoint_disabled")
+        style = dict(fill="" if disabled else self._error_color,
+                     outline=self._error_color, width=2 if disabled else 1,
+                     tags=tuple(tags))
+        if conditional:
+            r += 1
+            self.create_polygon(cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy, **style)
+        else:
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, **style)
 
     def _line_at(self, y: int) -> int:
         return int(self.text_widget.index(f"@0,{y}").split('.')[0])
@@ -174,6 +203,11 @@ class LineNumbers(tk.Canvas):
         line = self._line_at(event.y)
         if self._on_breakpoint_toggle:
             self._on_breakpoint_toggle(line)
+
+    def _on_context(self, event) -> None:
+        """Right-click: let the owner show the breakpoint menu for this line."""
+        if self._on_breakpoint_menu:
+            self._on_breakpoint_menu(self._line_at(event.y), event.x_root, event.y_root)
 
 
 # Bindtag that carries the app-wide shortcuts. It sits ahead of the Text class
@@ -470,6 +504,7 @@ class CodeEditor(ttk.Frame):
         tokens = design.current(self)
         self.text.tag_configure("find_match", background=tokens["find_match_bg"])
         self.text.tag_configure("find_current", background=tokens["find_current_bg"])
+        self.text.tag_configure("debug_line", background=tokens["debug_line_bg"])
         self.text.tag_raise("find_match")
         self.text.tag_raise("find_current", "find_match")
         self.text.tag_raise("sel")
@@ -1297,13 +1332,22 @@ class CodeEditor(ttk.Frame):
         """Set callback for breakpoint toggles."""
         self.line_numbers.set_breakpoint_callback(callback)
 
-    def set_breakpoints(self, lines: Set[int]) -> None:
-        """Set which lines have breakpoints."""
-        self.line_numbers.set_breakpoints(lines)
+    def set_breakpoint_menu_callback(self, callback: Callable[[int, int, int], None]) -> None:
+        """Set callback(line, x_root, y_root) for right-clicks on the gutter."""
+        self.line_numbers.set_breakpoint_menu_callback(callback)
+
+    def set_breakpoints(self, lines: Set[int], conditional: Set[int] = frozenset(),
+                        disabled: Set[int] = frozenset()) -> None:
+        """Set which lines have breakpoints (see LineNumbers.set_breakpoints)."""
+        self.line_numbers.set_breakpoints(lines, conditional, disabled)
 
     def set_current_debug_line(self, line: Optional[int]) -> None:
-        """Set the current debug execution line."""
+        """Mark the paused line: gutter arrow plus a tinted whole-line background."""
         self.line_numbers.set_current_line(line)
+        self.text.tag_remove("debug_line", "1.0", "end")
+        if line is not None:
+            self.text.tag_add("debug_line", f"{line}.0", f"{line + 1}.0")
+            self.text.tag_lower("debug_line")  # selection and find tags stay on top
 
     def goto_line(self, line: int) -> None:
         """Go to a specific line."""

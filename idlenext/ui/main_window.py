@@ -30,6 +30,8 @@ from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.welcome import WelcomeScreen
 from idlenext.ui.status_bar import StatusBar
 from idlenext.ui.debug_panel import DebugPanel
+from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
+from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -273,6 +275,7 @@ class MainWindow(ttk.Frame):
         debug_menu.add_command(label="Step over", command=self._debug_step_over, accelerator="F10")
         debug_menu.add_command(label="Step out", command=self._debug_step_out, accelerator="Shift+F11")
         debug_menu.add_command(label="Continue", command=self._debug_continue, accelerator="F5")
+        debug_menu.add_command(label="Pause", command=self._debug_pause, accelerator="F6")
         debug_menu.add_separator()
         debug_menu.add_command(label="Toggle breakpoint", command=self._toggle_breakpoint, accelerator="F9")
         debug_menu.add_command(label="Clear all breakpoints", command=self._clear_breakpoints)
@@ -318,6 +321,10 @@ class MainWindow(ttk.Frame):
             on_step_out=self._debug_step_out,
             on_continue=self._debug_continue,
             on_stop=self._stop_debug,
+            on_stack_select=self._debug_stack_select,
+            on_pause=self._debug_pause,
+            on_evaluate=self._debug_evaluate,
+            on_breakpoint_menu=self._popup_breakpoint_menu,
         )
 
         # Center area - vertical paned window (editor | shell)
@@ -434,6 +441,7 @@ class MainWindow(ttk.Frame):
         self.parent.bind("<Shift-F5>", lambda e: self._stop_debug())
         self.parent.bind("<F9>", lambda e: self._toggle_breakpoint())
         self.parent.bind("<F10>", lambda e: self._debug_step_over())
+        self.parent.bind("<F6>", lambda e: self._debug_pause())
         self.parent.bind("<Shift-F11>", lambda e: self._debug_step_out())
 
     def _apply_theme(self) -> None:
@@ -538,6 +546,8 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_breakpoint_menu_callback(
+            lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
@@ -594,12 +604,13 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_breakpoint_menu_callback(
+            lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
         # Update breakpoints display
-        bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
-        editor.set_breakpoints(bp_lines)
+        self._sync_editor_breakpoints(editor)
 
         # Add to recent files (an automatic restore must not reorder them)
         if not quiet:
@@ -1389,6 +1400,14 @@ class MainWindow(ttk.Frame):
         if self.debugger.is_running:
             self.debugger.continue_execution()
 
+    def _debug_pause(self) -> None:
+        """Ask the running program to stop at its next Python line."""
+        if self.debugger.is_running:
+            self.debugger.pause()
+            if self.debugger.pause_pending:
+                self.debug_panel.set_pause_pending()
+                self.status_bar.set_debug_state("Debugging \u2014 pause requested")
+
     def _toggle_breakpoint(self) -> None:
         """Toggle breakpoint at current line."""
         editor = self._get_current_editor()
@@ -1430,15 +1449,56 @@ class MainWindow(ttk.Frame):
         """Update UI when breakpoints change."""
         # Update all editors
         for editor in self._editors.values():
-            if editor.filepath:
-                bp_lines = self.breakpoint_manager.get_lines_for_file(editor.filepath)
-                editor.set_breakpoints(bp_lines)
+            self._sync_editor_breakpoints(editor)
 
         # Update debug panel
         bp_dict = {}
+        details = {}
         for filepath, bps in self.breakpoint_manager.get_all().items():
             bp_dict[filepath] = list(bps.keys())
-        self.debug_panel.update_breakpoints(bp_dict)
+            for line, bp in bps.items():
+                details[(filepath, line)] = (bp.condition, bp.enabled)
+        self.debug_panel.update_breakpoints(bp_dict, details)
+
+    def _sync_editor_breakpoints(self, editor: CodeEditor) -> None:
+        """Show one file's breakpoints in its gutter (plain, conditional, disabled)."""
+        if not editor.filepath:
+            return
+        bps = self.breakpoint_manager.get_for_file(editor.filepath)
+        editor.set_breakpoints(set(bps),
+                               {n for n, bp in bps.items() if bp.condition},
+                               {n for n, bp in bps.items() if not bp.enabled})
+
+    def _breakpoint_menu(self, filepath: str, line: int) -> tk.Menu:
+        """The breakpoint context menu, filled for filepath:line."""
+        if getattr(self, "_bp_menu", None) is None:
+            self._bp_menu = tk.Menu(self.parent, tearoff=0)
+        populate_breakpoint_menu(self._bp_menu, self.breakpoint_manager, filepath, line,
+                                 self._ask_breakpoint_condition)
+        return self._bp_menu
+
+    def _ask_breakpoint_condition(self, filepath: str, line: int, current, on_ok) -> None:
+        self._condition_dialog = BreakpointConditionDialog(
+            self.parent, location(filepath, line), current, on_ok)
+
+    def _popup_breakpoint_menu(self, filepath: str, line: int, x: int, y: int) -> None:
+        menu = self._breakpoint_menu(filepath, line)
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _on_breakpoint_menu(self, tab_id: str, line: int, x: int, y: int) -> None:
+        """Right-click in an editor gutter."""
+        editor = self._editors.get(tab_id)
+        if editor and editor.filepath:
+            self._popup_breakpoint_menu(editor.filepath, line, x, y)
+        elif editor:
+            self._warn_unsaved_breakpoint()
+
+    def _debug_evaluate(self, expression: str, frame: Optional[int]) -> None:
+        """Evaluate in the selected frame; evaluate_async keeps the 5 s wait off the Tk thread."""
+        self.debugger.evaluate_async(expression, frame)
 
     def _on_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event from debugger."""
@@ -1454,21 +1514,26 @@ class MainWindow(ttk.Frame):
 
         elif event.type == 'line':
             # Open file and show line (skip pseudo-files like "<string>")
-            if event.filename and os.path.isfile(event.filename):
-                self._open_file(event.filename)
-            editor = self._get_current_editor()
-            if editor:
-                editor.goto_line(event.lineno)
-                editor.set_current_debug_line(event.lineno)
+            self._show_debug_position(event.filename, event.lineno)
+            if event.condition_error:
+                bp = self.breakpoint_manager.get(event.filename, event.lineno)
+                self.shell.write_system(
+                    f"Breakpoint condition {bp.condition if bp else ''!r} at "
+                    f"{location(event.filename, event.lineno)} failed: {event.condition_error}\n")
             self.status_bar.set_debug_state(
                 f"Debugging \u2014 paused at line {event.lineno}")
 
+        elif event.type == 'resumed':
+            self.status_bar.set_debug_state("Debugging \u2014 running")
+
         elif event.type == 'exception' and event.stack:
+            self._show_debug_position(event.filename, event.lineno)
             self.status_bar.set_debug_state("Debugging \u2014 paused on exception")
 
         elif event.type == 'finished':
             self._clear_debug_display()
-            self.shell.write_output("\n[Debug session finished]\n")
+            code = "" if event.exit_code is None else f" (exit code {event.exit_code})"
+            self.shell.write_output(f"\n[Debug session finished]{code}\n")
             self.shell.show_prompt()
 
         elif event.type == 'stopped':
@@ -1478,6 +1543,25 @@ class MainWindow(ttk.Frame):
         """Clear debug indicators from editors and release the shell's stdin."""
         self.shell.set_stdin_target()
         self.status_bar.set_debug_state(None)
+        self._clear_debug_marks()
+
+    def _show_debug_position(self, filename: str, lineno: int) -> None:
+        """Open filename, scroll to lineno and put the one execution arrow there."""
+        self._clear_debug_marks()  # a single arrow, wherever the program is now
+        if filename and os.path.isfile(filename):
+            self._open_file(filename)
+        editor = self._get_current_editor()
+        if editor:
+            editor.goto_line(lineno)
+            editor.set_current_debug_line(lineno)
+
+    def _debug_stack_select(self, _row: int) -> None:
+        """A call stack row was clicked: show that frame's file, line and variables."""
+        frame = self.debug_panel.selected_frame()
+        if frame is not None:
+            self._show_debug_position(frame.filename, frame.lineno)
+
+    def _clear_debug_marks(self) -> None:
         for editor in self._editors.values():
             editor.set_current_debug_line(None)
 
@@ -1688,6 +1772,7 @@ class MainWindow(ttk.Frame):
             # Debug commands
             Command("Start debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
             Command("Stop debugging", "Stop debugging", "Shift+F5", self._stop_debug, "Debug"),
+            Command("Pause debugging", "Stop the running program at its next line", "F6", self._debug_pause, "Debug"),
             Command("Step into", "Step into function", "F11", self._debug_step, "Debug"),
             Command("Step over", "Step over current line", "F10", self._debug_step_over, "Debug"),
             Command("Step out", "Step out of function", "Shift+F11", self._debug_step_out, "Debug"),
