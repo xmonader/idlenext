@@ -85,6 +85,9 @@ def test_paused_line_is_highlighted_in_theme_colour(env, tmp_path):
     ed = win._get_current_editor()
     assert [str(i) for i in ed.text.tag_ranges("debug_line")] == ["2.0", "3.0"]
     assert ed.text.tag_cget("debug_line", "background") == design.current(ed)["debug_line_bg"]
+    # The cursor is on the paused line too: its tint must not cover this one
+    shown = [t for t in ed.text.tag_names("2.0") if ed.text.tag_cget(t, "background")]
+    assert "current_line" in shown and shown[-1] == "debug_line", shown
     win._debug_step()
     pump(root, lambda: current(win) == ("helper.py", 2), what="step")
     main_ed = [e for e in win._editors.values() if e.filepath and e.filepath.endswith("main.py")][0]

@@ -1347,7 +1347,8 @@ class CodeEditor(ttk.Frame):
         self.text.tag_remove("debug_line", "1.0", "end")
         if line is not None:
             self.text.tag_add("debug_line", f"{line}.0", f"{line + 1}.0")
-            self.text.tag_lower("debug_line")  # selection and find tags stay on top
+            # Above the cursor-line tint, below selection and find tags
+            self.text.tag_raise("debug_line", "current_line")
 
     def goto_line(self, line: int) -> None:
         """Go to a specific line."""
