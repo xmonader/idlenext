@@ -624,3 +624,82 @@ def test_thread_exception_pauses_and_program_goes_on(tmp_path):
     assert "RuntimeError: thread boom" in rec.output("stderr")
 
 
+# -- uncaught exceptions and exit --------------------------------------------
+
+def test_uncaught_exception_pauses_at_raising_frame(tmp_path):
+    path = write(tmp_path, """\
+        x = 1
+        def f(a):
+            b = a * 2
+            raise KeyError(b)
+        f(3)
+        print("unreachable")
+    """)
+    mgr = BreakpointManager()
+    mgr.add(path, 1)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    ev = [e for e in rec.events if e.type == "exception" and e.stack]
+    assert len(ev) == 1, "no pause on the uncaught exception"
+    e = ev[0]
+    assert e.post_mortem and e.lineno == 4 and e.function == "f"
+    assert [f.function for f in e.stack] == ["<module>", "f"]
+    assert e.stack[-1].locals["b"][0] == "6" and "KeyError" in e.exception
+    assert rec.output() == ""
+    err = rec.output("stderr")
+    assert "KeyError: 6" in err
+    assert "_child.py" not in err and "bdb.py" not in err
+    assert err.count("prog.py") == 2  # <module> and f only
+    assert [e for e in rec.events if e.type == "finished"][0].exit_code == 1
+
+
+def test_handled_exception_does_not_pause_even_when_stepping(tmp_path):
+    path = write(tmp_path, """\
+        try:
+            raise ValueError("handled")
+        except ValueError:
+            pass
+        def g():
+            try:
+                {}["k"]
+            except KeyError:
+                return 1
+        g()
+        print("end")
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step())
+    dbg.start_file(path, stop_on_entry=True)
+    assert rec.finished.wait(15)
+    assert not [e for e in rec.events if e.type == "exception"]
+    assert rec.output() == "end\n"
+    assert 8 in rec.lines()
+
+
+def test_exit_codes_and_sys_exit_message(tmp_path):
+    for body, code, err in (("import sys\nsys.exit(3)\n", 3, ""),
+                            ("import sys\nsys.exit('bye now')\n", 1, "bye now\n"),
+                            ("raise SystemExit\n", 0, ""),
+                            ("print('ok')\n", 0, "")):
+        path = write(tmp_path, body)
+        dbg = IdleNextDebugger(BreakpointManager())
+        rec = Recorder(dbg)
+        dbg.start_file(path)
+        assert rec.finished.wait(15)
+        assert not [e for e in rec.events if e.type == "exception"], body
+        assert rec.output("stderr") == err, body
+        assert [e for e in rec.events if e.type == "finished"][0].exit_code == code, body
+
+
+def test_stopped_session_reports_no_exit_code(tmp_path):
+    path = write(tmp_path, "import time\ntime.sleep(60)\n")
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    time.sleep(0.3)
+    stop_and_wait(dbg, rec)
+    assert [e for e in rec.events if e.type == "finished"][0].exit_code is None
+
+

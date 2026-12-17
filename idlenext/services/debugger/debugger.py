@@ -57,12 +57,18 @@ class DebugEvent:
     """Event sent from debugger to UI.
 
     type is one of:
-      'line'      paused at filename:lineno (stack populated, breakpoint=bool)
-      'exception' paused on an exception (stack populated), or, with an empty
-                  stack, an uncaught error that ended the run
+      'line'      paused at filename:lineno (stack populated, breakpoint=bool;
+                  condition_error is set when the breakpoint's condition raised)
+      'exception' paused on an uncaught exception that is about to end the
+                  program or a thread (stack populated, post_mortem=True: only
+                  Continue and inspection make sense), or, with an empty
+                  stack, an error that ended the run before any user code
+      'evaluated' result of evaluate_async: ``expression``, ``text`` (the value)
+                  or ``exception`` (why it failed)
       'output'    debuggee output: ``stream`` ('stdout'|'stderr') and ``text``
       'stopped'   the user stopped the session
-      'finished'  the debuggee process is gone (always the last event)
+      'finished'  the debuggee process is gone (always the last event);
+                  ``exit_code`` is its exit status, None if the user stopped it
     """
     type: str
     filename: str = ""
@@ -74,6 +80,10 @@ class DebugEvent:
     stream: str = ""
     text: str = ""
     breakpoint: bool = False
+    condition_error: Optional[str] = None
+    post_mortem: bool = False
+    exit_code: Optional[int] = None
+    expression: str = ""
 
     def __post_init__(self):
         if self.stack is None:
@@ -234,6 +244,8 @@ class IdleNextDebugger:
             type=kind, filename=msg.get("filename", ""), lineno=msg.get("lineno", 0),
             function=msg.get("function", ""), stack=stack,
             exception=msg.get("exception"), breakpoint=bool(msg.get("breakpoint")),
+            condition_error=msg.get("condition_error"),
+            post_mortem=bool(msg.get("post_mortem")),
         )
         if kind == "line" and ev.breakpoint and self.breakpoint_manager:
             self.breakpoint_manager.increment_hit_count(ev.filename, ev.lineno)
@@ -271,7 +283,8 @@ class IdleNextDebugger:
             self._running = False
         if s.stop_requested:
             self._emit(DebugEvent(type="stopped"))
-        self._emit(DebugEvent(type="finished"))
+        code = None if s.stop_requested else s.proc.returncode
+        self._emit(DebugEvent(type="finished", exit_code=code))
 
     @staticmethod
     def _close_stdin(s: _Session) -> None:
