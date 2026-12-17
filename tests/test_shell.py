@@ -272,3 +272,369 @@ def test_write_system_uses_muted_system_tag(shell):
     assert idx
     assert "system" in shell.text.tag_names(idx)
     assert "stdout" not in shell.text.tag_names(idx)
+
+
+# Multi-statement paste
+
+def paste_and_return(root, shell, text):
+    """Put text in the input area like a paste, then press the real Return key."""
+    shell.text.insert("end-1c", text)
+    focus_text(root, shell)
+    shell.text.event_generate("<Return>")
+
+
+def focus_text(root, shell):
+    root.deiconify()
+    shell.text.focus_force()
+    assert wait_until(root, lambda: root.focus_get() is shell.text, timeout=3)
+
+
+def test_paste_statements_run_in_order_with_expression_echo(root, shell):
+    paste_and_return(root, shell, "x = 1\nx + 1\nprint('a')\nx + 2")
+    assert wait_until(root, lambda: "2\na\n3\n" in content(shell))
+    assert "SyntaxError" not in content(shell)
+
+
+def test_paste_compound_blocks_without_blank_lines(root, shell):
+    src = ("def f(a):\n    return a * 2\nfor i in range(2):\n    print(f(i))\n"
+           "if True:\n    print('yes')\nelse:\n    print('no')\nf(21)")
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "0\n2\nyes\n42\n" in content(shell))
+    assert "Error" not in content(shell)
+
+
+def test_paste_compound_blocks_with_blank_lines(root, shell):
+    src = ("def f(a):\n    return a * 2\n\nfor i in range(2):\n    print(f(i))\n\n"
+           "f(21)\n")
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "0\n2\n42\n" in content(shell))
+    assert "Error" not in content(shell)
+
+
+def test_paste_keeps_multiline_strings_and_brackets_together(root, shell):
+    src = 'x = """a\nb"""\ny = [1,\n2]\nprint(x, y)'
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "a\nb [1, 2]\n" in content(shell))
+
+
+def test_paste_incomplete_last_block_continues_at_prompt(root, shell):
+    paste_and_return(root, shell, "a = 5\ndef g():")
+    assert wait_until(root, lambda: content(shell).endswith("... "))
+    idle(root, shell)
+    type_line(shell, "    return a")
+    idle(root, shell)
+    type_line(shell, "")
+    idle(root, shell)
+    type_line(shell, "g()")
+    assert wait_until(root, lambda: content(shell).rstrip().endswith("5\n>>>"))
+
+
+def test_paste_stops_at_first_runtime_error(root, shell):
+    paste_and_return(root, shell, "print(10 + 1)\n1/0\nprint(10 + 12)")
+    assert wait_until(root, lambda: "ZeroDivisionError" in content(shell))
+    idle(root, shell)
+    assert "\n11\n" in content(shell) and "22" not in content(shell)
+
+
+def test_paste_stops_at_first_syntax_error(root, shell):
+    paste_and_return(root, shell, "print(10 + 1)\nx = = 2\nprint(10 + 12)")
+    assert wait_until(root, lambda: "SyntaxError" in content(shell))
+    idle(root, shell)
+    assert "\n11\n" in content(shell) and "22" not in content(shell)
+    assert "multiple statements" not in content(shell)
+
+
+# Run Selection on indented code
+
+def run_selection_output(root, shell, source):
+    before = len(content(shell))
+    shell.run_selection(source)
+    assert wait_until(root, lambda: not shell.is_running())
+    return content(shell)[before:]
+
+
+def test_run_selection_indented_block(root, shell):
+    out = run_selection_output(root, shell, "    x = 20\n    if x:\n        print(x + 1)\n")
+    assert "IndentationError" not in out and "\n21\n" in out
+
+
+def test_run_selection_keeps_multiline_string_contents(root, shell):
+    src = "    s = '''a\n  b\n        c'''\n    print(repr(s))\n"
+    out = run_selection_output(root, shell, src)
+    assert "'a\\n  b\\n        c'" in out
+
+
+def test_run_selection_first_line_starts_at_the_code(root, shell):
+    # Selection began at "x", so only the later lines carry the indentation.
+    src = "x = 20\n        y = x + 1\n        print(y)"
+    out = run_selection_output(root, shell, src)
+    assert "IndentationError" not in out and "\n21\n" in out
+
+
+def test_run_selection_first_line_starts_part_way_through_indent(root, shell):
+    src = "    x = 20\n        if x:\n            print(x + 1)\n        print(x + 2)"
+    out = run_selection_output(root, shell, src)
+    assert "Error" not in out and "\n21\n22\n" in out
+
+
+def test_run_selection_unindented_code_is_untouched(root, shell):
+    src = "def f():\n    return 5\nprint(f())"
+    out = run_selection_output(root, shell, src)
+    assert "Error" not in out and "\n5\n" in out
+
+
+def test_run_selection_real_syntax_error_is_still_reported(root, shell):
+    out = run_selection_output(root, shell, "    x = = 1\n    y = 2")
+    assert "SyntaxError" in out and "IndentationError" not in out
+
+
+# Command channel is separate from user stdin
+
+def test_command_while_input_waits_is_refused_and_never_reaches_user_code(root, shell):
+    shell.run_selection("n = input('name? ')")
+    assert wait_until(root, lambda: "name?" in content(shell))
+    shell.run_selection("print('sneaky')")
+    assert "busy" in content(shell)
+    type_line(shell, "bob")
+    assert wait_until(root, lambda: not shell.is_running())
+    out = run_selection_output(root, shell, "print(repr(n))")
+    assert "'bob'" in out and "cmd" not in out
+    assert "sneaky" not in content(shell).replace("print('sneaky')", "")
+
+
+def test_raw_stdin_reads_get_only_typed_text(root, shell):
+    shell.run_selection("import os\nraw = os.read(0, 100)")
+    root.update()
+    shell.run_selection("print('queued')")
+    assert "busy" in content(shell)
+    type_line(shell, "hello")
+    assert wait_until(root, lambda: not shell.is_running())
+    out = run_selection_output(root, shell, "print(raw)")
+    assert "b'hello\\n'" in out
+
+
+def test_ctrl_c_at_continuation_prompt_resets_pending_block(root, shell):
+    type_line(shell, "if 1:")
+    idle(root, shell)
+    assert wait_until(root, lambda: content(shell).endswith("... "))
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    assert content(shell).endswith(">>> ")
+    paste_and_return(root, shell, "print(10 + 1)")
+    assert wait_until(root, lambda: "\n11\n" in content(shell))
+    assert "SyntaxError" not in content(shell)
+
+
+# Ctrl+C copies when text is selected
+
+def select_text(shell, needle):
+    idx = shell.text.search(needle, "1.0")
+    assert idx
+    shell.text.tag_add("sel", idx, f"{idx}+{len(needle)}c")
+
+
+def test_ctrl_c_with_selection_copies_and_does_not_interrupt(root, shell):
+    shell.run_selection("import time\nprint('started')\ntime.sleep(30)")
+    assert wait_until(root, lambda: "started" in content(shell))
+    select_text(shell, "started")
+    root.clipboard_clear()
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    root.update()
+    assert root.clipboard_get() == "started"
+    assert shell.is_running()
+    assert "KeyboardInterrupt" not in content(shell)
+
+
+def test_ctrl_c_without_selection_still_interrupts(root, shell):
+    shell.run_selection("import time\nprint('started')\ntime.sleep(30)")
+    assert wait_until(root, lambda: "started" in content(shell))
+    shell.text.tag_remove("sel", "1.0", "end")
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    assert wait_until(root, lambda: "KeyboardInterrupt" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
+
+
+# History above the prompt is read-only by every route
+
+def history(shell):
+    return shell.text.get("1.0", "prompt_end")
+
+
+def arm(root, shell, typed="abc"):
+    """Focus the shell, add typed input after the prompt, return the history."""
+    shell.text.insert("end-1c", typed)
+    focus_text(root, shell)
+    return history(shell)
+
+
+def select_across_prompt(shell):
+    """Select from inside the banner through the typed input."""
+    shell.text.tag_add("sel", "1.3", "end-1c")
+    shell.text.mark_set("insert", "end-1c")
+
+
+@pytest.mark.parametrize("event", ["<BackSpace>", "<Delete>", "<<Cut>>", "<Control-x>",
+                                   "<<Clear>>"])
+def test_deleting_a_selection_over_the_prompt_only_removes_typed_text(root, shell, event):
+    before = arm(root, shell)
+    select_across_prompt(shell)
+    shell.text.event_generate(event)
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == ""
+
+
+def test_typing_over_a_selection_over_the_prompt_replaces_only_typed_text(root, shell):
+    before = arm(root, shell)
+    select_across_prompt(shell)
+    shell.text.event_generate("<KeyPress-Z>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == "Z"
+
+
+def test_keyboard_paste_over_a_selection_over_the_prompt(root, shell):
+    before = arm(root, shell)
+    root.clipboard_clear()
+    root.clipboard_append("PASTED")
+    select_across_prompt(shell)
+    shell.text.mark_set("insert", "1.5")
+    shell.text.event_generate("<<Paste>>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == "PASTED"
+
+
+def test_keyboard_paste_with_cursor_in_history_goes_to_the_input(root, shell):
+    before = arm(root, shell)
+    root.clipboard_clear()
+    root.clipboard_append("PASTED")
+    shell.text.mark_set("insert", "1.5")
+    shell.text.event_generate("<<Paste>>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command().endswith("PASTED")
+
+
+def test_middle_click_paste_over_history_goes_to_the_input(root, shell):
+    before = arm(root, shell)
+    shell.text.tag_add("sel", "1.0", "1.6")
+    root.update()
+    x, y, _, _ = shell.text.bbox("1.8")
+    shell.text.event_generate("<ButtonPress-2>", x=x, y=y)
+    shell.text.event_generate("<ButtonRelease-2>", x=x, y=y)
+    root.update()
+    assert history(shell) == before
+    assert "Python" in shell._get_current_command()
+
+
+@pytest.mark.parametrize("event", ["<Control-h>", "<Control-k>", "<Control-d>",
+                                   "<Control-t>", "<Control-o>", "<BackSpace>",
+                                   "<Delete>"])
+@pytest.mark.parametrize("where", ["1.4", "prompt_end"])
+def test_tk_class_shortcuts_cannot_change_history(root, shell, event, where):
+    before = arm(root, shell, typed="")
+    shell.text.mark_set("insert", where)
+    shell.text.event_generate(event)
+    root.update()
+    assert history(shell) == before
+
+
+def test_guard_covers_direct_widget_commands(root, shell):
+    before = arm(root, shell)
+    shell.text.delete("1.0", "end-1c")
+    shell.text.delete("1.2")
+    shell.text.insert("1.2", "XX")
+    shell.text.replace("1.0", "1.4", "YY")
+    assert history(shell) == before
+    assert shell._get_current_command() == ""
+
+
+def test_internal_clear_and_trim_still_work(root, shell):
+    shell.text.insert("end-1c", "abc")
+    shell.clear()
+    assert "Python 3" not in content(shell)
+    assert content(shell) == ">>> "
+
+
+# Shell font preferences
+
+def actual_font(widget):
+    import tkinter.font as tkfont
+    return tkfont.Font(root=widget, font=widget.cget("font")).actual()
+
+
+def test_shell_uses_font_preferences_and_applies_them_live(root, tmp_path):
+    from idlenext.core.settings import Settings
+    settings = Settings(tmp_path / "settings.json")
+    settings.set("shell_font_family", "DejaVu Sans Mono", save=False)
+    settings.set("shell_font_size", 17, save=False)
+    s = PythonShell(root, settings=settings)
+    s.pack()
+    try:
+        font = actual_font(s.text)
+        assert font["family"] == "DejaVu Sans Mono" and font["size"] == 17
+        settings.set("shell_font_family", "Noto Sans Mono", save=False)
+        settings.set("shell_font_size", 9, save=False)
+        s.set_theme()
+        font = actual_font(s.text)
+        assert font["family"] == "Noto Sans Mono" and font["size"] == 9
+    finally:
+        s.shutdown()
+
+
+def test_shell_font_is_independent_of_editor_font(root, tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui import design
+    settings = Settings(tmp_path / "settings.json")
+    settings.set("shell_font_size", 19, save=False)
+    s = PythonShell(root, settings=settings)
+    try:
+        assert actual_font(s.text)["size"] == 19
+        assert design.font(s, "code").actual()["size"] != 19
+    finally:
+        s.shutdown()
+
+
+# The guard must never end Tk's main loop
+
+@pytest.mark.parametrize("where", ["1.4", "prompt_end"])
+@pytest.mark.parametrize("event", ["<<Cut>>", "<<Copy>>", "<<Paste>>", "<Control-x>",
+                                   "<Control-c>", "<Control-t>", "<Delete>"])
+def test_mainloop_survives_edit_events_without_selection(root, shell, event, where):
+    arm(root, shell, typed="")
+    shell.text.tag_remove("sel", "1.0", "end")
+    shell.text.mark_set("insert", where)
+    alive = []
+    root.after(50, lambda: shell.text.event_generate(event))
+    root.after(300, lambda: (alive.append(1), root.quit()))
+    root.mainloop()
+    assert alive
+
+
+def test_invalid_index_from_python_still_raises_tclerror(root, shell):
+    with pytest.raises(tk.TclError):
+        shell.text.get("nosuchmark")
+    with pytest.raises(tk.TclError):
+        shell.text.delete("nosuchmark")
+    with pytest.raises(tk.TclError):
+        shell.text.insert("nosuchmark", "x")
+
+
+def test_abbreviated_subcommands_are_guarded(root, shell):
+    before = arm(root, shell)
+    shell.text.tk.call(shell.text._w, "del", "1.0", "end-1c")
+    shell.text.tk.call(shell.text._w, "ins", "1.0", "ZZ")
+    shell.text.tk.call(shell.text._w, "rep", "1.0", "1.2", "ZZ")
+    assert history(shell) == before
+
+
+def test_guard_commands_removed_on_destroy(root):
+    s = PythonShell(root)
+    name = s.text._w
+    s.shutdown()
+    s.destroy()
+    assert not root.tk.call("info", "commands", name)
+    assert not root.tk.call("info", "commands", name + "_idlenext_guard")

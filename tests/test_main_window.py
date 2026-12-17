@@ -646,3 +646,55 @@ def test_small_window_at_startup_keeps_editor_visible(make_window):
     # The minimum is measured between the sash handles, so allow for the two handles
     assert win.editor_frame.winfo_width() >= 200 - 2 * SIZE_TOLERANCE
     assert win.editor_frame.winfo_height() >= 150 - SIZE_TOLERANCE
+
+
+def _shown(root, widget):
+    root.deiconify()
+    widget.focus_force()
+    root.update()
+
+
+def test_edit_menu_acts_on_the_shell_when_it_has_focus(env):
+    root, win = env
+    editor = win._get_current_editor()
+    editor.set_text("editor text")
+    win.shell.text.insert("end-1c", "typed")
+    win.shell.text.tag_add("sel", "end-6c", "end-1c")
+    _shown(root, win.shell.text)
+    root.clipboard_clear()
+    win._copy()
+    root.update()
+    assert root.clipboard_get() == "typed"
+    win.shell.text.tag_remove("sel", "1.0", "end")
+    win._select_all()
+    assert win.shell.text.tag_ranges("sel")
+    assert not editor.text.tag_ranges("sel")
+
+
+def test_edit_menu_still_targets_the_shell_after_the_menu_took_focus(env):
+    root, win = env
+    win._get_current_editor().set_text("editor text")
+    win.shell.text.insert("end-1c", "typed")
+    win.shell.text.tag_add("sel", "end-6c", "end-1c")
+    _shown(root, win.shell.text)
+    menu = tk.Menu(root, tearoff=0)
+    menu.focus_force()
+    root.update()
+    root.clipboard_clear()
+    win._copy()
+    root.update()
+    assert root.clipboard_get() == "typed"
+
+
+def test_edit_menu_acts_on_the_editor_when_it_has_focus(env):
+    root, win = env
+    editor = win._get_current_editor()
+    editor.set_text("editor text")
+    _shown(root, editor.text)
+    win._select_all()
+    assert editor.text.tag_ranges("sel")
+    assert not win.shell.text.tag_ranges("sel")
+    root.clipboard_clear()
+    win._copy()
+    root.update()
+    assert root.clipboard_get().startswith("editor text")

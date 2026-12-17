@@ -1,15 +1,22 @@
 """Python REPL shell widget."""
 
 import codecs
+import contextlib
+import io
 import json
+import logging
 import os
 import queue
+import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
+import tokenize
 from tkinter import ttk
 from typing import Optional, Callable, List
 
@@ -42,6 +49,79 @@ class OutputRedirector:
 
 
 
+def _string_continuation_rows(lines: List[str]) -> set:
+    """1-based rows that begin inside a multi-line token (a triple-quoted string).
+
+    Tokenizing stops quietly at the first tokenizer error, so rows after it
+    are treated as ordinary code.
+    """
+    rows = set()
+    try:
+        readline = io.StringIO("\n".join(lines) + "\n").readline
+        for tok in tokenize.generate_tokens(readline):
+            if tok.end[0] > tok.start[0]:
+                rows.update(range(tok.start[0] + 1, tok.end[0] + 1))
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    return rows
+
+
+def _leading_ws(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _strip_margin(lines: List[str], rows: set, margin: str, first: int) -> str:
+    """Remove ``margin`` from lines[first:], leaving string contents alone."""
+    out = list(lines)
+    for i in range(first, len(lines)):
+        if (i + 1) in rows:
+            continue
+        line = lines[i]
+        out[i] = "" if not line.strip() else (
+            line[len(margin):] if line.startswith(margin) else line.lstrip(" \t"))
+    return "\n".join(out)
+
+
+def _common_margin(lines: List[str], rows: set, first: int) -> str:
+    margins = [_leading_ws(lines[i]) for i in range(first, len(lines))
+               if (i + 1) not in rows and lines[i].strip()]
+    return os.path.commonprefix(margins) if margins else ""
+
+
+def dedent_selection(source: str) -> str:
+    """Make a selection from indented code runnable.
+
+    Code that already compiles is returned unchanged. Otherwise the common
+    indentation is removed, never touching lines inside multi-line strings.
+    If the selection began part-way through its first line, that line is
+    stripped and the margin comes from the remaining lines.
+    """
+    source = source.replace("\r\n", "\n")
+    if _compiles(source):
+        return source
+    lines = source.split("\n")
+    rows = _string_continuation_rows(lines)
+    whole = _strip_margin(lines, rows, _common_margin(lines, rows, 0), 0)
+    if _compiles(whole):
+        return whole
+    if len(lines) > 1:
+        margin = _common_margin(lines, rows, 1)
+        head = lines[0].lstrip(" \t")
+        shifted = head + "\n" + _strip_margin(lines, rows, margin, 1).split(
+            "\n", 1)[1]
+        if _compiles(shifted):
+            return shifted
+    return whole
+
+
+def _compiles(source: str) -> bool:
+    try:
+        compile(source, "<selection>", "exec")
+        return True
+    except (SyntaxError, ValueError, OverflowError, RecursionError, MemoryError):
+        return False
+
+
 # Marker that prefixes every protocol line the REPL worker writes to stdout.
 _FRAME = "\x1eIDLENEXT\x1e"
 
@@ -53,10 +133,15 @@ MAX_LINES = 20000
 _PUMP_BUDGET = 0.02
 
 # REPL worker: runs in a separate interpreter so user code can never hang or
-# crash the IDE. Commands arrive on stdin as one JSON object per line; output
-# leaves on stdout as framed JSON lines so stdout/stderr stay distinguishable.
+# crash the IDE. Commands arrive as one JSON object per line on a private
+# loopback connection to the IDE (portable, and independent of stdin, which
+# belongs to user code). Output leaves on stdout as framed JSON lines so
+# stdout/stderr stay distinguishable.
+_ENV_PORT = "IDLENEXT_CMD_PORT"
+_ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
+
 _WORKER_SRC = r"""
-import code, io, json, sys, threading
+import ast, code, io, json, os, socket, sys, threading
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
@@ -87,14 +172,89 @@ class _Stream:
 
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
+
+def _connect():
+    port = int(os.environ.pop("IDLENEXT_CMD_PORT"))
+    token = os.environ.pop("IDLENEXT_CMD_TOKEN")
+    conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+    conn.settimeout(None)
+    conn.sendall((token + "\n").encode("ascii"))
+    return conn.makefile("r", encoding="utf-8", newline="\n")
+
+_commands = _connect()
 sys.argv = [""]
-console = code.InteractiveConsole({"__name__": "__main__", "__doc__": None},
-                                  filename="<shell>")
+
+class _Console(code.InteractiveConsole):
+    failed = False
+    def showtraceback(self):
+        self.failed = True
+        super().showtraceback()
+    def showsyntaxerror(self, *args, **kwargs):
+        self.failed = True
+        super().showsyntaxerror(*args, **kwargs)
+
+console = _Console({"__name__": "__main__", "__doc__": None},
+                   filename="<shell>")
+
+_CONTINUATION = ("else", "elif", "except", "finally")
+
+def _starts_statement(line):
+    # A new top-level statement starts at column 0 on a code line that is
+    # not a clause continuing the block above it.
+    if not line or line[0] in " \t#)]}\\":
+        return False
+    word = line.split(None, 1)[0].rstrip(":(")
+    return word not in _CONTINUATION
+
+def _parses(src):
+    try:
+        return ast.parse(src)
+    except (SyntaxError, ValueError, OverflowError):
+        return None
+
+def _split_chunks(lines):
+    # Greedy split into runnable top-level chunks. Returns (chunks, rest):
+    # rest holds the lines from the first chunk that does not parse.
+    starts = [i for i, l in enumerate(lines) if _starts_statement(l)]
+    if not starts or starts[0] != 0:
+        starts.insert(0, 0)
+    chunks, begin = [], 0
+    for nxt in starts[1:] + [len(lines)]:
+        tree = _parses("\n".join(lines[begin:nxt]) + "\n")
+        if tree is not None:
+            chunks.append(tree)
+            begin = nxt
+    return chunks, lines[begin:]
+
+def _run_paste(text):
+    # Run several statements in order like a REPL, stopping at the first
+    # error. An unfinished last block is left in the console buffer.
+    lines = text.split("\n")
+    chunks, rest = _split_chunks(lines)
+    console.failed = False
+    for tree in chunks:
+        for stmt in tree.body:
+            obj = compile(ast.Interactive(body=[stmt]), "<shell>", "single")
+            console.runcode(obj)
+            if console.failed:
+                return False
+    more = False
+    for line in rest:
+        more = console.push(line)
+        if console.failed:
+            console.resetbuffer()
+            return False
+    return more
 
 def _run(cmd):
     kind = cmd.get("cmd")
     if kind == "push":
-        return console.push(cmd["line"])
+        line = cmd["line"]
+        if "\n" not in line:
+            return console.push(line)
+        pending = list(console.buffer)
+        console.resetbuffer()
+        return _run_paste("\n".join(pending + [line]))
     if kind == "exec":
         name = cmd.get("filename", "<selection>")
         try:
@@ -111,7 +271,7 @@ def _run(cmd):
 
 while True:
     try:
-        line = sys.stdin.readline()
+        line = _commands.readline()
         if not line:
             break
         cmd = json.loads(line)
@@ -134,10 +294,11 @@ while True:
 """
 
 
-def _child_env() -> dict:
+def _child_env(extra: Optional[dict] = None) -> dict:
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env.update(extra or {})
     return env
 
 
@@ -148,16 +309,38 @@ class _Proc:
     Reader threads never touch Tk; the owner drains ``q`` from the Tk thread.
     """
 
-    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool):
+    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool,
+                 command_channel: bool = False):
         self.framed = framed
         self.q: "queue.Queue" = queue.Queue(maxsize=2000)
         self.dead = threading.Event()
-        self.popen = subprocess.Popen(
-            argv, cwd=cwd, env=_child_env(),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=(os.name == "posix"),
-        )
+        self._cmd_lock = threading.Lock()
+        self._cmd_sock: Optional[socket.socket] = None
+        self._cmd_pending: List[bytes] = []
+        self._cmd_failed = False
+        listener = None
+        extra = None
+        if command_channel:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            token = secrets.token_hex(16)
+            extra = {_ENV_PORT: str(listener.getsockname()[1]),
+                     _ENV_TOKEN: token}
+        try:
+            self.popen = subprocess.Popen(
+                argv, cwd=cwd, env=_child_env(extra),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError:
+            if listener is not None:
+                listener.close()
+            raise
+        if listener is not None:
+            threading.Thread(target=self._accept_commands,
+                             args=(listener, token), daemon=True).start()
         self._readers = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_raw,
@@ -167,6 +350,78 @@ class _Proc:
             t.start()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
+
+    def _accept_commands(self, listener: socket.socket, token: str) -> None:
+        """Wait for the worker to connect and prove it knows the token.
+
+        Commands sent before that are held and flushed once connected.
+        """
+        conn = None
+        try:
+            listener.settimeout(0.1)
+            deadline = time.monotonic() + 15
+            while conn is None and not self.dead.is_set():
+                if self.popen.poll() is not None or time.monotonic() > deadline:
+                    return
+                try:
+                    cand, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                cand.settimeout(5)
+                try:
+                    proof = cand.makefile("rb").readline(128)
+                except (OSError, ValueError):
+                    proof = b""
+                if secrets.compare_digest(proof.strip(), token.encode("ascii")):
+                    cand.settimeout(None)
+                    conn = cand
+                else:
+                    cand.close()
+        except OSError:
+            return
+        finally:
+            listener.close()
+        if conn is None:
+            return
+        with self._cmd_lock:
+            if self.dead.is_set():
+                conn.close()
+                return
+            self._cmd_sock = conn
+            try:
+                for data in self._cmd_pending:
+                    conn.sendall(data)
+            except OSError:
+                self._cmd_failed = True
+            self._cmd_pending.clear()
+
+    def send_command(self, text: str) -> bool:
+        """Send a protocol line on the private command channel.
+
+        False if the channel is gone. Never touches the child's stdin.
+        """
+        data = text.encode("utf-8")
+        with self._cmd_lock:
+            if self._cmd_failed:
+                return False
+            if self._cmd_sock is None:
+                self._cmd_pending.append(data)
+                return True
+            try:
+                self._cmd_sock.sendall(data)
+                return True
+            except OSError:
+                self._cmd_failed = True
+                return False
+
+    def _close_commands(self) -> None:
+        with self._cmd_lock:
+            sock, self._cmd_sock = self._cmd_sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def _put(self, item) -> None:
         # Bounded queue gives back-pressure; bail out once the proc is killed.
@@ -226,6 +481,7 @@ class _Proc:
                 stream.close()
             except (OSError, ValueError):
                 pass
+        self._close_commands()
         if not self.dead.is_set():
             self._put(("exit", rc))
 
@@ -256,6 +512,7 @@ class _Proc:
     def kill(self) -> None:
         """Kill the child (and its process group) and release its threads."""
         self.dead.set()
+        self._close_commands()
         try:
             if os.name == "posix":
                 os.killpg(self.popen.pid, signal.SIGKILL)
@@ -296,6 +553,7 @@ class PythonShell(ttk.Frame):
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
         self._closed = False
+        self._unlocked_depth = 0
 
         self._run_label = ""
         self._last_state = (False, "")
@@ -397,11 +655,120 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Control-d>", self._on_eof)
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
-        self.text.bind("<Delete>", self._on_delete)
+        self.text.bind("<<Paste>>", self._on_paste)
+        self.text.bind("<ButtonRelease-2>", self._on_middle_click)
 
         # Mark where the prompt starts (can't edit before this)
         self.text.mark_set("prompt_end", "1.0")
         self.text.mark_gravity("prompt_end", "left")
+        self._install_history_guard()
+
+    # History protection: one choke point for every edit route
+
+    def _install_history_guard(self) -> None:
+        """Route every Tk-level edit of the text widget through one guard.
+
+        Tk's own class bindings (Ctrl+H, Ctrl+K, Ctrl+T, <<Cut>>, ...) and
+        any Python caller end up in the widget's insert, delete and replace
+        commands, so guarding those commands protects the history regardless
+        of how the edit was started.
+        """
+        widget = self.text
+        name = widget._w
+        self._orig_cmd = name + "_idlenext_orig"
+        self._guard_cmd = name + "_idlenext_guard"
+        widget.tk.createcommand(self._guard_cmd, self._guard_args)
+        widget.tk.call("rename", name, self._orig_cmd)
+        # A Tcl proc, not a Python command: every subcommand and every Tcl
+        # error reaches the widget natively (a Python callback that raises
+        # would end the main loop even when Tcl catches the error). Python is
+        # only asked how to rewrite insert, delete and replace.
+        widget.tk.eval(
+            "proc %(n)s {args} {\n"
+            "  set cmd [lindex $args 0]\n"
+            "  if {[string length $cmd] >= 3 && ([string first $cmd insert] == 0"
+            " || [string first $cmd delete] == 0"
+            " || [string first $cmd replace] == 0)} {\n"
+            "    set args [%(g)s {*}$args]\n"
+            "    if {[llength $args] == 0} {return {}}\n"
+            "  }\n"
+            "  return [uplevel 1 [linsert $args 0 %(o)s]]\n"
+            "}" % {"n": name, "o": self._orig_cmd, "g": self._guard_cmd})
+        widget.bind("<Destroy>", self._drop_history_guard, add="+")
+
+    def _drop_history_guard(self, event) -> None:
+        if event.widget is not self.text:
+            return
+        for step in (lambda: self.text.tk.call("rename", self.text._w, ""),
+                     lambda: self.text.tk.deletecommand(self._guard_cmd)):
+            try:
+                step()
+            except tk.TclError:
+                pass
+
+    @contextlib.contextmanager
+    def _unlocked(self):
+        """Let the shell itself edit the read-only history (trim, clear)."""
+        self._unlocked_depth += 1
+        try:
+            yield
+        finally:
+            self._unlocked_depth -= 1
+
+    def _tk(self, *args):
+        return self.text.tk.call(self._orig_cmd, *args)
+
+    def _before_prompt(self, index) -> bool:
+        return self.text.tk.getboolean(
+            self._tk("compare", index, "<", "prompt_end"))
+
+    @staticmethod
+    def _canonical(sub) -> str:
+        """Tk accepts unique prefixes of subcommand names; expand the ones we guard."""
+        sub = str(sub)
+        for name, shortest in (("insert", 3), ("delete", 3), ("replace", 3)):
+            if len(sub) >= shortest and name.startswith(sub):
+                return name
+        return sub
+
+    def _guard_args(self, *args):
+        """Return the arguments to run, or () to refuse the edit.
+
+        Never raises. A Tcl error here (an invalid index) hands the original
+        arguments back so the widget reports the error to the caller itself.
+        Any other failure is logged and the edit is refused.
+        """
+        try:
+            if self._unlocked_depth or not args:
+                return args
+            sub = self._canonical(args[0])
+            if sub == "insert" and len(args) >= 3:
+                return () if self._before_prompt(args[1]) else args
+            if sub == "replace" and len(args) >= 4:
+                return () if self._before_prompt(args[1]) else args
+            if sub == "delete" and len(args) >= 2:
+                return self._guarded_delete(args[1:])
+            return args
+        except tk.TclError:
+            return args
+        except Exception:
+            logging.getLogger(__name__).exception("shell history guard failed")
+            return ()
+
+    def _guarded_delete(self, indexes) -> tuple:
+        """Delete arguments limited to the parts after the prompt."""
+        ranges = []
+        for i in range(0, len(indexes), 2):
+            first = str(self._tk("index", indexes[i]))
+            if i + 1 < len(indexes):
+                last = str(self._tk("index", indexes[i + 1]))
+            else:
+                last = str(self._tk("index", f"{indexes[i]}+1c"))
+            if self._before_prompt(first):
+                first = str(self._tk("index", "prompt_end"))
+            if self.text.tk.getboolean(self._tk("compare", first, "<", last)):
+                ranges += [first, last]
+        return ("delete", *ranges) if ranges else ()
 
     def _on_appearance(self, _event=None) -> None:
         try:
@@ -409,6 +776,27 @@ class PythonShell(ttk.Frame):
                 self._apply_theme()
         except tk.TclError:
             pass
+
+    def _shell_font(self) -> tkfont.Font:
+        """The shell's own font, from the shell_font_family/size preferences.
+
+        Without settings the editor's code font is used.
+        """
+        if self.settings is None:
+            return design.font(self, "code")
+        family = design.resolve_mono_family(
+            self._root(), self.settings.get("shell_font_family"))
+        try:
+            size = max(int(self.settings.get("shell_font_size")), 1)
+        except (TypeError, ValueError):
+            size = int(design.font(self, "code").cget("size"))
+        font = getattr(self, "_font", None)
+        if font is None:
+            font = self._font = tkfont.Font(root=self._root(), family=family,
+                                            size=size)
+        else:
+            font.configure(family=family, size=size)
+        return font
 
     def _apply_theme(self) -> None:
         """Colour the text area and its tags from the design tokens."""
@@ -420,7 +808,7 @@ class PythonShell(ttk.Frame):
             selectbackground=t["selection_bg"],
             selectforeground=t["selection_fg"],
             inactiveselectbackground=t["selection_bg"],
-            font=design.font(self, "code"),
+            font=self._shell_font(),
         )
         self.text.tag_configure("prompt", foreground=t["accent_text"])
         self.text.tag_configure("stdout", foreground=t["text"])
@@ -473,7 +861,7 @@ class PythonShell(ttk.Frame):
             return self._worker
         try:
             self._worker = _Proc([sys.executable, "-u", "-c", _WORKER_SRC],
-                                 cwd=None, framed=True)
+                                 cwd=None, framed=True, command_channel=True)
         except OSError as e:
             self._worker = None
             self._write(f"Could not start Python interpreter: {e}\n", "stderr")
@@ -553,7 +941,8 @@ class PythonShell(ttk.Frame):
         """Cap the widget at MAX_LINES lines."""
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > MAX_LINES:
-            self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
+            with self._unlocked():
+                self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
 
     def _show_welcome(self) -> None:
         """Display a one-line, muted banner."""
@@ -624,13 +1013,22 @@ class PythonShell(ttk.Frame):
         return "break"
 
     def _send_command(self, cmd: dict) -> bool:
-        """Send a command to the REPL worker; shows a prompt on failure."""
+        """Send a command to the REPL worker; shows a prompt on failure.
+
+        Refused while code runs: the running program owns the keyboard, and a
+        command must never queue up behind it.
+        """
+        if self._worker_busy:
+            self._write("[The shell is busy running code. Stop it or wait for "
+                        "it to finish, then try again.]\n", "system")
+            self._lock_input()
+            return False
         worker = self._ensure_worker()
         if worker is None:
             self._show_prompt()
             return False
         self._worker_busy = True
-        if not worker.send(json.dumps(cmd) + "\n"):
+        if not worker.send_command(json.dumps(cmd) + "\n"):
             self._worker_busy = False
             self._write("Interpreter is not responding.\n", "stderr")
             self._show_prompt()
@@ -641,28 +1039,51 @@ class PythonShell(ttk.Frame):
 
     def _on_key(self, event) -> Optional[str]:
         """Handle key press."""
-        # Don't allow editing before prompt
-        if self.text.compare("insert", "<", "prompt_end"):
-            if event.keysym not in ('Left', 'Right', 'Up', 'Down', 'Home', 'End',
-                                     'Control_L', 'Control_R', 'Shift_L', 'Shift_R'):
-                self.text.mark_set("insert", "end")
-                return None
-
+        # Typing with the cursor in the history continues at the input line.
+        if event.char and (event.char.isprintable() or event.char == "\t"):
+            self._enter_input_area()
         return None
+
+    def _enter_input_area(self) -> None:
+        """Move the cursor into the editable input before text is inserted.
+
+        A selection that runs from the history into the input is replaced
+        only from the prompt on; the history part is left alone.
+        """
+        if self.text.compare("insert", ">=", "prompt_end"):
+            return
+        ranges = self.text.tag_ranges("sel")
+        if ranges and self.text.compare(str(ranges[-1]), ">", "prompt_end"):
+            self.text.delete("prompt_end", str(ranges[-1]))
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.mark_set("insert", "prompt_end")
+        else:
+            self.text.mark_set("insert", "end-1c")
+
+    def _on_paste(self, event) -> None:
+        self._enter_input_area()
+
+    def _on_middle_click(self, event) -> str:
+        """Middle-click pastes the primary selection at the input line."""
+        try:
+            moved = self.text.tk.getboolean(self.text.tk.eval(
+                "expr {[info exists ::tk::Priv(mouseMoved)] && $::tk::Priv(mouseMoved)}"))
+            data = self.text.selection_get(selection="PRIMARY")
+        except tk.TclError:
+            return "break"
+        if not moved:
+            self.text.mark_set("insert", "end-1c")
+            self.text.insert("insert", data)
+            self.text.see("insert")
+        return "break"
 
     def _on_backspace(self, event) -> Optional[str]:
-        """Handle backspace - don't delete past prompt."""
+        """Backspace stops at the prompt; a selection is deleted by Tk, and
+        the guard keeps the part above the prompt."""
+        if self.text.tag_ranges("sel"):
+            return None
         if self.text.compare("insert", "<=", "prompt_end"):
             return "break"
-        return None
-
-    def _on_delete(self, event) -> Optional[str]:
-        """Handle delete - don't delete selection past prompt."""
-        try:
-            if self.text.compare("sel.first", "<", "prompt_end"):
-                return "break"
-        except tk.TclError:
-            pass
         return None
 
     def _on_up(self, event) -> str:
@@ -696,14 +1117,17 @@ class PythonShell(ttk.Frame):
         self.text.mark_set("insert", "end-1c")
 
     def _on_interrupt(self, event) -> str:
-        """Handle Ctrl+C: interrupt running code, or cancel the input line."""
-        if self._script is not None:
+        """Handle Ctrl+C: copy a selection, else interrupt running code or
+        cancel the input line."""
+        if self.text.tag_ranges("sel"):
+            self.copy()
+        elif self._script is not None:
             self._script.interrupt()
         elif self._worker_busy and self._worker is not None:
             self._worker.interrupt()
         else:
             if self._worker is not None:
-                self._worker.send(json.dumps({"cmd": "resetbuffer"}) + "\n")
+                self._worker.send_command(json.dumps({"cmd": "resetbuffer"}) + "\n")
             self._write("\nKeyboardInterrupt\n", "stderr")
             self._show_prompt()
         return "break"
@@ -730,9 +1154,26 @@ class PythonShell(ttk.Frame):
         syntax theme argument is accepted for compatibility but not used."""
         self._apply_theme()
 
+    def copy(self) -> None:
+        """Copy the selection to the clipboard."""
+        self.text.event_generate("<<Copy>>")
+
+    def cut(self) -> None:
+        """Cut the selection; only text after the prompt is removed."""
+        self.text.event_generate("<<Cut>>")
+
+    def paste(self) -> None:
+        """Paste the clipboard at the input position."""
+        self.text.event_generate("<<Paste>>")
+
+    def select_all(self) -> None:
+        """Select the whole shell contents."""
+        self.text.tag_add("sel", "1.0", "end-1c")
+
     def clear(self) -> None:
         """Clear the shell."""
-        self.text.delete("1.0", "end")
+        with self._unlocked():
+            self.text.delete("1.0", "end")
         if self._running_code:
             self._lock_input()
         else:
@@ -792,6 +1233,7 @@ class PythonShell(ttk.Frame):
         if not source.strip():
             return
 
+        source = dedent_selection(source)
         lines = source.strip().split('\n')
         self._write(f"# Running {len(lines)} line(s)\n", "system")
         self._lock_input()
