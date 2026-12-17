@@ -503,6 +503,28 @@ def test_breakpoint_removed_while_running_stops_triggering(tmp_path):
         stop_and_wait(dbg, rec)
 
 
+def test_breakpoint_disabled_while_running_stops_triggering(tmp_path):
+    path = write(tmp_path, LOOP.replace('"ready"', '"tick"').replace(
+        "time.sleep(0.2)", 'print("tick", flush=True)\n        time.sleep(0.1)'))
+    mgr = BreakpointManager()
+    mgr.add(path, 5)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.continue_execution()
+        mgr.enable(path, 5, False)
+        base = rec.output().count("tick")
+        assert wait_until(lambda: rec.output().count("tick") >= base + 4), \
+            "program stalled at a disabled breakpoint"
+        assert rec.lines() == [5]
+        mgr.enable(path, 5, True)  # and enabling it again works while running
+        assert wait_until(lambda: len(rec.lines()) == 2), "re-enabled breakpoint never triggered"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
 def test_pause_stops_busy_loop_in_function(tmp_path):
     path = write(tmp_path, """\
         def spin():

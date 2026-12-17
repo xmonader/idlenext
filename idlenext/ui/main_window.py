@@ -24,6 +24,8 @@ from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.welcome import WelcomeScreen
 from idlenext.ui.status_bar import StatusBar
 from idlenext.ui.debug_panel import DebugPanel
+from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
+from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -261,6 +263,8 @@ class MainWindow(ttk.Frame):
             on_stop=self._stop_debug,
             on_stack_select=self._debug_stack_select,
             on_pause=self._debug_pause,
+            on_evaluate=self._debug_evaluate,
+            on_breakpoint_menu=self._popup_breakpoint_menu,
         )
 
         # Center area - vertical paned window (editor | shell)
@@ -449,6 +453,8 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_breakpoint_menu_callback(
+            lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
@@ -502,12 +508,13 @@ class MainWindow(ttk.Frame):
         editor.set_modified_callback(lambda mod: self._on_editor_modified(tab_id, mod))
         editor.set_cursor_callback(self._on_cursor_move)
         editor.set_breakpoint_callback(lambda line: self._on_breakpoint_toggle(tab_id, line))
+        editor.set_breakpoint_menu_callback(
+            lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
 
         # Update breakpoints display
-        bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
-        editor.set_breakpoints(bp_lines)
+        self._sync_editor_breakpoints(editor)
 
         # Add to recent files
         self._record_recent(filepath)
@@ -1299,15 +1306,56 @@ class MainWindow(ttk.Frame):
         """Update UI when breakpoints change."""
         # Update all editors
         for editor in self._editors.values():
-            if editor.filepath:
-                bp_lines = self.breakpoint_manager.get_lines_for_file(editor.filepath)
-                editor.set_breakpoints(bp_lines)
+            self._sync_editor_breakpoints(editor)
 
         # Update debug panel
         bp_dict = {}
+        details = {}
         for filepath, bps in self.breakpoint_manager.get_all().items():
             bp_dict[filepath] = list(bps.keys())
-        self.debug_panel.update_breakpoints(bp_dict)
+            for line, bp in bps.items():
+                details[(filepath, line)] = (bp.condition, bp.enabled)
+        self.debug_panel.update_breakpoints(bp_dict, details)
+
+    def _sync_editor_breakpoints(self, editor: CodeEditor) -> None:
+        """Show one file's breakpoints in its gutter (plain, conditional, disabled)."""
+        if not editor.filepath:
+            return
+        bps = self.breakpoint_manager.get_for_file(editor.filepath)
+        editor.set_breakpoints(set(bps),
+                               {n for n, bp in bps.items() if bp.condition},
+                               {n for n, bp in bps.items() if not bp.enabled})
+
+    def _breakpoint_menu(self, filepath: str, line: int) -> tk.Menu:
+        """The breakpoint context menu, filled for filepath:line."""
+        if getattr(self, "_bp_menu", None) is None:
+            self._bp_menu = tk.Menu(self.parent, tearoff=0)
+        populate_breakpoint_menu(self._bp_menu, self.breakpoint_manager, filepath, line,
+                                 self._ask_breakpoint_condition)
+        return self._bp_menu
+
+    def _ask_breakpoint_condition(self, filepath: str, line: int, current, on_ok) -> None:
+        self._condition_dialog = BreakpointConditionDialog(
+            self.parent, location(filepath, line), current, on_ok)
+
+    def _popup_breakpoint_menu(self, filepath: str, line: int, x: int, y: int) -> None:
+        menu = self._breakpoint_menu(filepath, line)
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _on_breakpoint_menu(self, tab_id: str, line: int, x: int, y: int) -> None:
+        """Right-click in an editor gutter."""
+        editor = self._editors.get(tab_id)
+        if editor and editor.filepath:
+            self._popup_breakpoint_menu(editor.filepath, line, x, y)
+        elif editor:
+            self._warn_unsaved_breakpoint()
+
+    def _debug_evaluate(self, expression: str, frame: Optional[int]) -> None:
+        """Evaluate in the selected frame; evaluate_async keeps the 5 s wait off the Tk thread."""
+        self.debugger.evaluate_async(expression, frame)
 
     def _on_debug_event(self, event: DebugEvent) -> None:
         """Handle debug event from debugger."""
@@ -1324,6 +1372,11 @@ class MainWindow(ttk.Frame):
         elif event.type == 'line':
             # Open file and show line (skip pseudo-files like "<string>")
             self._show_debug_position(event.filename, event.lineno)
+            if event.condition_error:
+                bp = self.breakpoint_manager.get(event.filename, event.lineno)
+                self.shell.write_system(
+                    f"Breakpoint condition {bp.condition if bp else ''!r} at "
+                    f"{location(event.filename, event.lineno)} failed: {event.condition_error}\n")
             self.status_bar.set_debug_state(
                 f"Debugging \u2014 paused at line {event.lineno}")
 

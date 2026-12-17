@@ -24,6 +24,10 @@ class DebugPanel(ttk.Frame):
         self._on_continue: Optional[Callable[[], None]] = None
         self._on_stop: Optional[Callable[[], None]] = None
         self._on_pause: Optional[Callable[[], None]] = None
+        self._on_evaluate: Optional[Callable[[str, Optional[int]], None]] = None
+        self._on_breakpoint_menu: Optional[Callable[[str, int, int, int], None]] = None
+        self._bp_rows: List[tuple] = []  # (filepath, line) per breakpoint list row
+        self._bp_disabled_rows: set = set()
         self._pause_pending = False
         self._on_stack_select: Optional[Callable[[int], None]] = None
         self._stack: List[StackFrame] = []
@@ -99,7 +103,7 @@ class DebugPanel(ttk.Frame):
         tree_box = ttk.Frame(body, style="Sidebar.TFrame")
         tree_box.pack(fill="both", expand=True)
         self.variables_tree = ttk.Treeview(
-            tree_box, columns=("value", "type"), show="tree headings")
+            tree_box, columns=("value", "type"), show="tree headings", height=6)
         self.variables_tree.heading("#0", text="Name", anchor="w")
         self.variables_tree.heading("value", text="Value", anchor="w")
         self.variables_tree.heading("type", text="Type", anchor="w")
@@ -114,9 +118,23 @@ class DebugPanel(ttk.Frame):
         self._vars_empty = self._empty_label(tree_box, "Not debugging")
         self._vars_empty.lift()
 
+        # Evaluate
+        body = self._section("Evaluate", expand=False)
+        self.eval_var = tk.StringVar(master=self)
+        self.eval_entry = ttk.Entry(body, textvariable=self.eval_var,
+                                    font=design.font(self, "code_small"))
+        self.eval_entry.pack(fill="x", padx=(0, design.SP_2))
+        self.eval_entry.bind("<Return>", self._on_evaluate_submit)
+        self.eval_result = ttk.Label(body, text="", style="Muted.TLabel", anchor="w",
+                                     justify="left")
+        self.eval_result.pack(fill="x", padx=(design.SP_1, design.SP_2), pady=(design.SP_1, 0))
+        self.eval_result.bind(
+            "<Configure>", lambda e: self.eval_result.configure(wraplength=max(60, e.width)))
+
         # Breakpoints
         body = self._section("Breakpoints", expand=False)
         self.breakpoints_list = self._listbox(body, height=4)
+        self.breakpoints_list.bind("<Button-3>", self._on_breakpoint_context)
         self._bp_empty = self._empty_label(body, "No breakpoints")
         ttk.Frame(self, height=design.SP_2, style="Sidebar.TFrame").pack()
 
@@ -137,6 +155,7 @@ class DebugPanel(ttk.Frame):
         self.variables_tree.tag_configure("var", font=design.font(self, "code_small"))
         self.variables_tree.tag_configure("group", font=design.font(self, "ui_medium"),
                                           foreground=t["text_muted"])
+        self._color_breakpoint_rows()
 
     def _refresh_empty(self) -> None:
         """Show each section's muted empty-state message while it has no rows."""
@@ -163,6 +182,7 @@ class DebugPanel(ttk.Frame):
             state: 'stopped', 'running', 'paused'
         """
         self._state = state
+        self.eval_entry.configure(state="normal" if state == "paused" else "disabled")
         if state != "running":
             self._pause_pending = False
         self.btn_pause.configure(
@@ -223,6 +243,25 @@ class DebugPanel(ttk.Frame):
         if selection and self._on_stack_select:
             self._on_stack_select(selection[0])
 
+    def _on_evaluate_submit(self, _event=None) -> None:
+        expr = self.eval_var.get().strip()
+        if not expr or self._state != "paused" or not self._on_evaluate:
+            return
+        self.eval_result.configure(text=f"Evaluating {expr}\u2026", style="Muted.TLabel")
+        self._on_evaluate(expr, self.selected_frame_index())
+
+    def _on_breakpoint_context(self, event) -> None:
+        """Right-click on a breakpoint row: select it and ask the owner for a menu."""
+        row = self.breakpoints_list.nearest(event.y)
+        bbox = self.breakpoints_list.bbox(row) if row >= 0 else None
+        if bbox is None or not 0 <= row < len(self._bp_rows) or event.y > bbox[1] + bbox[3]:
+            return
+        self.breakpoints_list.selection_clear(0, tk.END)
+        self.breakpoints_list.selection_set(row)
+        if self._on_breakpoint_menu:
+            filepath, line = self._bp_rows[row]
+            self._on_breakpoint_menu(filepath, line, event.x_root, event.y_root)
+
     # Public API
 
     def selected_frame_index(self) -> Optional[int]:
@@ -240,9 +279,17 @@ class DebugPanel(ttk.Frame):
     def set_callbacks(self, on_step: Callable = None, on_step_over: Callable = None,
                       on_step_out: Callable = None, on_continue: Callable = None,
                       on_stop: Callable = None, on_stack_select: Callable = None,
-                      on_pause: Callable = None) -> None:
-        """Set debug action callbacks."""
+                      on_pause: Callable = None, on_evaluate: Callable = None,
+                      on_breakpoint_menu: Callable = None) -> None:
+        """Set debug action callbacks.
+
+        on_evaluate(expression, frame_index) must not block; the answer comes
+        back through on_debug_event as an 'evaluated' event. on_breakpoint_menu(
+        filepath, line, x_root, y_root) shows the breakpoint context menu.
+        """
         self._on_pause = on_pause
+        self._on_evaluate = on_evaluate
+        self._on_breakpoint_menu = on_breakpoint_menu
         self._on_step = on_step
         self._on_step_over = on_step_over
         self._on_step_out = on_step_out
@@ -258,9 +305,10 @@ class DebugPanel(ttk.Frame):
         """
         if event.type == 'line':
             self._set_state("paused")
-            self.status_label.configure(
-                text=f"Paused at {os.path.basename(event.filename or '') or '?'}:{event.lineno}"
-            )
+            text = f"Paused at {os.path.basename(event.filename or '') or '?'}:{event.lineno}"
+            if event.condition_error:
+                text += f". Breakpoint condition failed: {event.condition_error}"
+            self.status_label.configure(text=text)
             self._update_stack(event.stack)
             if event.stack:
                 self._update_variables(event.stack[-1])
@@ -287,6 +335,14 @@ class DebugPanel(ttk.Frame):
 
         elif event.type == 'resumed':
             self._set_state("running")
+
+        elif event.type == 'evaluated':
+            if event.exception:
+                self.eval_result.configure(text=f"{event.expression}: {event.exception}",
+                                           style="Error.TLabel")
+            else:
+                self.eval_result.configure(text=f"{event.expression} = {event.text}",
+                                           style="Muted.TLabel")
 
         elif event.type == 'finished':
             self._set_state("stopped")
@@ -362,16 +418,37 @@ class DebugPanel(ttk.Frame):
         self._stack = []
         self._refresh_empty()
 
-    def update_breakpoints(self, breakpoints: Dict[str, List[int]]) -> None:
+    def update_breakpoints(self, breakpoints: Dict[str, List[int]],
+                           details: Optional[Dict[tuple, tuple]] = None) -> None:
         """Update breakpoints list.
 
         Args:
             breakpoints: Dict of filepath -> list of line numbers
+            details: Optional (filepath, line) -> (condition, enabled); adds the
+                condition to the row and marks disabled breakpoints.
         """
         self.breakpoints_list.delete(0, tk.END)
+        self._bp_rows = []
+        self._bp_disabled_rows = set()
 
         for filepath, lines in sorted(breakpoints.items()):
             filename = os.path.basename(filepath) or filepath
             for line in sorted(lines):
-                self.breakpoints_list.insert(tk.END, f"{filename}:{line}")
+                condition, enabled = (details or {}).get((filepath, line), (None, True))
+                text = f"{filename}:{line}"
+                if condition:
+                    text += f"  if {condition}"
+                if not enabled:
+                    text += "  (disabled)"
+                    self._bp_disabled_rows.add(len(self._bp_rows))
+                self.breakpoints_list.insert(tk.END, text)
+                self._bp_rows.append((filepath, line))
+        self._color_breakpoint_rows()
         self._refresh_empty()
+
+    def _color_breakpoint_rows(self) -> None:
+        t = design.current(self)
+        for row in range(self.breakpoints_list.size()):
+            muted = row in self._bp_disabled_rows
+            self.breakpoints_list.itemconfigure(
+                row, foreground=t["text_muted"] if muted else t["text"])
