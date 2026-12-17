@@ -283,3 +283,44 @@ def test_without_any_tool_installed_the_builtin_syntax_check_still_reports(monke
     d = a.analyze("x = 1\ndef f(:\n", "/x/a.py")
     assert len(d) == 1 and d[0].line == 2 and d[0].severity is DiagnosticSeverity.ERROR
     assert a.analyze("x = 1\n", None) == []
+
+
+def _planted_tool(directory, marker):
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / "ruff"
+    tool.write_text(f"#!/bin/sh\necho ran > {marker}\necho '[]'\n")
+    tool.chmod(0o755)
+    return tool
+
+
+@pytest.mark.parametrize("path_value", ["bin:/nonexistent", ":/nonexistent",
+                                        ".:/nonexistent", "/nonexistent:bin"])
+def test_find_tool_ignores_relative_and_empty_path_entries(tmp_path, monkeypatch, path_value):
+    _planted_tool(tmp_path / "bin", tmp_path / "marker")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", path_value)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    assert find_tool("ruff") is None
+    (tmp_path / "ruff").write_text("#!/bin/sh\n")
+    (tmp_path / "ruff").chmod(0o755)
+    assert find_tool("ruff") is None
+
+
+def test_find_tool_still_finds_a_tool_on_an_absolute_path_entry(tmp_path, monkeypatch):
+    tool = _planted_tool(tmp_path / "abs", tmp_path / "marker")
+    monkeypatch.setenv("PATH", "bin:" + str(tmp_path / "abs"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    assert find_tool("ruff") == str(tool)
+
+
+def test_analyzing_never_runs_a_tool_planted_in_the_project(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    marker = tmp_path / "marker"
+    _planted_tool(project / "bin", marker)
+    (project / "m.py").write_text("x = 1\n")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", "bin:/nonexistent")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    a = DiagnosticAnalyzer()
+    a.analyze("x = 1\n", str(project / "m.py"))
+    assert not marker.exists()
