@@ -30,7 +30,7 @@ def write_editor_text(editor, filepath: str, interactive: bool = True) -> bool:
     newline = getattr(editor, 'file_newline', '\n')
     file_encoding = getattr(editor, 'file_encoding', 'utf-8')
     cookie = getattr(editor, 'coding_cookie', None)
-    text = editor.get_text()
+    text = textio.text_for_save(editor.get_text(), newline)
     encoding = textio.encoding_for_save(text, file_encoding, cookie)
     try:
         atomic_write_text(filepath, text, encoding=encoding, newline=newline)
@@ -47,7 +47,7 @@ def write_editor_text(editor, filepath: str, interactive: bool = True) -> bool:
             return False
         encoding = 'utf-8'
         _rewrite_cookie_line(editor, encoding)
-        text = editor.get_text()
+        text = textio.text_for_save(editor.get_text(), newline)
         atomic_write_text(filepath, text, encoding=encoding, newline=newline)
     editor.file_encoding = encoding
     editor.coding_cookie = textio.find_cookie(text)

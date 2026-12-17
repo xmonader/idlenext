@@ -605,6 +605,8 @@ class MainWindow(ttk.Frame):
         elif loaded.warning:
             logging.getLogger(__name__).warning("%s", loaded.warning.replace("\n", " "))
             self.status_bar.set_message(loaded.warning.split("\n")[0], 6000)
+        if loaded.mixed_newlines:
+            self._announce_mixed_newlines(filepath, loaded.newline)
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
@@ -644,6 +646,12 @@ class MainWindow(ttk.Frame):
         self._update_symbol_browser()
 
         editor.focus()
+
+    def _announce_mixed_newlines(self, filepath: str, newline: str) -> None:
+        style = "CRLF" if newline == "\r\n" else "LF"
+        self.status_bar.set_message(
+            f"{os.path.basename(filepath)} has mixed line endings; saving will make them all {style}",
+            8000)
 
     def _open_folder(self) -> None:
         """Open a folder as project."""

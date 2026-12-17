@@ -22,6 +22,38 @@ class LoadedText:
     stamp: FileStamp
     warning: Optional[str] = None
     cookie: Optional[str] = None  # coding cookie found in the file, as written
+    mixed_newlines: bool = False  # the file used both CRLF and LF endings
+
+
+_CRLF_RE = re.compile(r'\r+\n')
+
+
+def split_newlines(raw_text: str):
+    """(buffer text, newline style, mixed) for text as read from a file.
+
+    A line ending is ``\\r\\n``, ``\\n``, or ``\\r`` when the whole file has
+    no other ending. Any other ``\\r`` is content and stays in the buffer so a
+    save writes it back. Extra ``\\r`` characters in front of ``\\r\\n`` are
+    folded into the ending: the buffer cannot hold ``\\r\\n`` without it
+    being read as an ending again.
+    """
+    crlf = len(_CRLF_RE.findall(raw_text))
+    lf = raw_text.count('\n') - crlf
+    if crlf == 0 and lf == 0 and '\r' in raw_text:
+        return raw_text.replace('\r', '\n'), '\r', False
+    newline = '\r\n' if crlf > lf else '\n'
+    return _CRLF_RE.sub('\n', raw_text), newline, crlf > 0 and lf > 0
+
+
+def text_for_save(text: str, newline: str) -> str:
+    """The buffer text with any ``\\r\\n`` removed, ready for newline translation.
+
+    The editor never lets ``\\r\\n`` into the buffer, but a stray one would be
+    written as ``\\r\\r\\n`` in a CRLF file. In a CR file every ``\\r`` left is an
+    ending.
+    """
+    text = _CRLF_RE.sub('\n', text)
+    return text.replace('\r', '\n') if newline == '\r' else text
 
 
 def _cookie_line_index(first_lines: list) -> Optional[int]:
@@ -134,11 +166,5 @@ def read_text_file(filepath: str) -> LoadedText:
             text, encoding = raw.decode('latin-1'), 'latin-1'
             warning = (f"{display} is not valid UTF-8.\n"
                        "It was opened as Latin-1 and will be saved back as Latin-1.")
-    if '\r\n' in text:
-        newline = '\r\n'
-    elif '\n' not in text and '\r' in text:
-        newline = '\r'
-    else:
-        newline = '\n'
-    text = text.replace('\r\n', '\n').replace('\r', '\n')
-    return LoadedText(text, encoding, newline, stamp_for(st, raw), warning, find_cookie(text))
+    text, newline, mixed = split_newlines(text)
+    return LoadedText(text, encoding, newline, stamp_for(st, raw), warning, find_cookie(text), mixed)

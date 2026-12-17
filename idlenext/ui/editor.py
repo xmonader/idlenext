@@ -632,6 +632,13 @@ class CodeEditor(ttk.Frame):
             "  if {$cmd ne \"insert\" && $cmd ne \"delete\"} {\n"
             "    return [uplevel 1 [linsert $args 0 %(o)s]]\n"
             "  }\n"
+            "  if {$cmd eq \"insert\"} {\n"
+            "    set map [list \"\\r\\n\" \"\\n\"]\n"
+            "    if {[info exists ::%(n)s_paste]} {lappend map \"\\r\" \"\\n\"}\n"
+            "    for {set i 2} {$i < [llength $args]} {incr i 2} {\n"
+            "      lset args $i [string map $map [lindex $args $i]]\n"
+            "    }\n"
+            "  }\n"
             "  set change [%(n)s_pre {*}$args]\n"
             "  set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
             "  if {$rc == 0 && $change ne \"\"} {%(n)s_post {*}$change}\n"
@@ -639,6 +646,22 @@ class CodeEditor(ttk.Frame):
             "  return -options $opts $result\n"
             "}" % {"n": name, "o": orig})
         del pre, post, mark
+        # Whatever is inserted by a paste (clipboard or middle-click selection)
+        # is plain text: its line endings, even a bare CR, become newlines.
+        for event in ("<<Paste>>", "<<PasteSelection>>"):
+            self.text.bind(event, self._mark_paste, add="+")
+
+    def _mark_paste(self, _event=None) -> None:
+        """Tell the insert proxy that the next insert is pasted text (Tk's own binding runs next)."""
+        flag = f"::{self.text}_paste"
+        self.text.tk.call("set", flag, "1")
+        self.text.after_idle(lambda: self._clear_paste_mark(flag))
+
+    def _clear_paste_mark(self, flag: str) -> None:
+        try:
+            self.text.tk.call("unset", "-nocomplain", flag)
+        except tk.TclError:
+            pass
 
     def _insert_mark_moved(self) -> None:
         """Coalesce every insert-mark move into one idle cursor refresh.
