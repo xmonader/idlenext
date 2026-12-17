@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import tokenize
 from tkinter import ttk
 from typing import Optional, Callable, List
@@ -747,6 +748,27 @@ class PythonShell(ttk.Frame):
         except tk.TclError:
             pass
 
+    def _shell_font(self) -> tkfont.Font:
+        """The shell's own font, from the shell_font_family/size preferences.
+
+        Without settings the editor's code font is used.
+        """
+        if self.settings is None:
+            return design.font(self, "code")
+        family = design.resolve_mono_family(
+            self._root(), self.settings.get("shell_font_family"))
+        try:
+            size = max(int(self.settings.get("shell_font_size")), 1)
+        except (TypeError, ValueError):
+            size = int(design.font(self, "code").cget("size"))
+        font = getattr(self, "_font", None)
+        if font is None:
+            font = self._font = tkfont.Font(root=self._root(), family=family,
+                                            size=size)
+        else:
+            font.configure(family=family, size=size)
+        return font
+
     def _apply_theme(self) -> None:
         """Colour the text area and its tags from the design tokens."""
         t = design.current(self)
@@ -757,7 +779,7 @@ class PythonShell(ttk.Frame):
             selectbackground=t["selection_bg"],
             selectforeground=t["selection_fg"],
             inactiveselectbackground=t["selection_bg"],
-            font=design.font(self, "code"),
+            font=self._shell_font(),
         )
         self.text.tag_configure("prompt", foreground=t["accent_text"])
         self.text.tag_configure("stdout", foreground=t["text"])
