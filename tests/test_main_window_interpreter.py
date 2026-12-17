@@ -172,3 +172,37 @@ def test_debug_with_missing_interpreter_offers_a_choice(env, tmp_path, monkeypat
     win._start_debug()
     assert asked and "no longer exists" in asked[0][1]
     assert not win.debugger.is_running
+
+
+def test_a_picker_left_open_never_applies_its_choice_to_another_project(env, tmp_path):
+    root, win = env
+    first, second = tmp_path / "first", tmp_path / "second"
+    for p in (first, second):
+        p.mkdir()
+    win._set_project(str(first))
+    win.interpreter.show_picker()
+    picker = win.interpreter._picker
+    other_python = "/usr/bin/some-python"
+    win._set_project(str(second))
+    root.update()
+    if picker.winfo_exists():
+        # Whatever the dialog still offers, choosing must not touch the second project.
+        picker._finish(other_python, (3, 12, 0))
+    root.update()
+    assert win.project.python_interpreter != other_python
+    assert not picker.winfo_exists(), "the picker for the old project is still open"
+    assert win.interpreter._picker is None or not win.interpreter._picker.winfo_exists()
+
+
+def test_a_late_answer_from_a_picker_of_another_project_is_ignored(env, tmp_path, monkeypatch):
+    root, win = env
+    first, second = tmp_path / "first2", tmp_path / "second2"
+    for p in (first, second):
+        p.mkdir()
+    win._set_project(str(first))
+    monkeypatch.setattr(win.interpreter, "_close_picker_of_other_project", lambda: None)
+    win.interpreter.show_picker()
+    picker = win.interpreter._picker
+    win._set_project(str(second))
+    picker._finish("/usr/bin/some-python", (3, 12, 0))
+    assert win.project.python_interpreter != "/usr/bin/some-python"
