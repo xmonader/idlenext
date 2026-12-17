@@ -1331,11 +1331,13 @@ class MainWindow(ttk.Frame):
             self.status_bar.set_debug_state("Debugging \u2014 running")
 
         elif event.type == 'exception' and event.stack:
+            self._show_debug_position(event.filename, event.lineno)
             self.status_bar.set_debug_state("Debugging \u2014 paused on exception")
 
         elif event.type == 'finished':
             self._clear_debug_display()
-            self.shell.write_output("\n[Debug session finished]\n")
+            code = "" if event.exit_code is None else f" (exit code {event.exit_code})"
+            self.shell.write_output(f"\n[Debug session finished]{code}\n")
             self.shell.show_prompt()
 
         elif event.type == 'stopped':

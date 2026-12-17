@@ -274,6 +274,10 @@ class DebugPanel(ttk.Frame):
             self.status_label.configure(
                 text=f"Exception: {event.exception}"
             )
+            if event.post_mortem:
+                # The frames are gone: only Continue (let the program end) and Stop apply.
+                for btn in (self.btn_step, self.btn_step_over, self.btn_step_out):
+                    btn.configure(state="disabled")
             self._update_stack(event.stack)
             if event.stack:
                 self._update_variables(event.stack[-1])

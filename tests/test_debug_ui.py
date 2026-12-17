@@ -172,3 +172,34 @@ def test_pause_button_stops_a_busy_program(env, tmp_path):
     win._debug_continue()
     pump(root, lambda: panel._state == "running", what="running again")
     assert str(panel.btn_pause.cget("state")) == "normal"
+
+
+def test_uncaught_exception_pauses_with_stack_and_continue_ends_session(env, tmp_path):
+    root, win = env
+    path = make(tmp_path, "boom.py",
+                "def f():\n    z = 5\n    raise ValueError('bad')\nf()\n")
+    win._open_file(path)
+    win._start_debug()
+    panel = win.debug_panel
+    pump(root, lambda: current(win) == ("boom.py", 3), what="pause at the raising line")
+    assert panel._state == "paused" and "ValueError: bad" in panel.status_label.cget("text")
+    assert local_names(win) == ["z"]
+    states = {n: str(getattr(panel, n).cget("state"))
+              for n in ("btn_continue", "btn_step", "btn_step_over", "btn_step_out", "btn_stop")}
+    assert states == {"btn_continue": "normal", "btn_step": "disabled",
+                      "btn_step_over": "disabled", "btn_step_out": "disabled",
+                      "btn_stop": "normal"}
+    win._debug_continue()
+    pump(root, lambda: "[Debug session finished] (exit code 1)" in shell_text(win),
+         what="end line with exit code")
+    err = shell_text(win)
+    assert "ValueError: bad" in err and "_child.py" not in err and "bdb.py" not in err
+
+
+def test_session_end_line_shows_exit_code_of_sys_exit(env, tmp_path):
+    root, win = env
+    win._open_file(make(tmp_path, "quit.py", "import sys\nsys.exit('went wrong')\n"))
+    win._start_debug()
+    pump(root, lambda: "[Debug session finished] (exit code 1)" in shell_text(win),
+         what="end line with exit code")
+    assert "went wrong" in shell_text(win)
