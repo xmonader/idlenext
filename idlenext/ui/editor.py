@@ -441,6 +441,7 @@ class CodeEditor(ttk.Frame):
         tokens = design.current(self)
         self.text.tag_configure("find_match", background=tokens["find_match_bg"])
         self.text.tag_configure("find_current", background=tokens["find_current_bg"])
+        self.text.tag_configure("debug_line", background=tokens["debug_line_bg"])
         self.text.tag_raise("find_match")
         self.text.tag_raise("find_current", "find_match")
         self.text.tag_raise("sel")
@@ -1202,8 +1203,12 @@ class CodeEditor(ttk.Frame):
         self.line_numbers.set_breakpoints(lines)
 
     def set_current_debug_line(self, line: Optional[int]) -> None:
-        """Set the current debug execution line."""
+        """Mark the paused line: gutter arrow plus a tinted whole-line background."""
         self.line_numbers.set_current_line(line)
+        self.text.tag_remove("debug_line", "1.0", "end")
+        if line is not None:
+            self.text.tag_add("debug_line", f"{line}.0", f"{line + 1}.0")
+            self.text.tag_lower("debug_line")  # selection and find tags stay on top
 
     def goto_line(self, line: int) -> None:
         """Go to a specific line."""

@@ -1,0 +1,93 @@
+"""Debugger UI driven through the real MainWindow and a real debuggee process."""
+
+import os
+import time
+import tkinter as tk
+
+import pytest
+
+from idlenext.core.settings import Settings
+from idlenext.ui import design
+from idlenext.ui.main_window import MainWindow
+
+
+@pytest.fixture
+def env(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    win = MainWindow(root, Settings(tmp_path / "settings.json"))
+    yield root, win
+    try:
+        win.debugger.stop()
+        win.shell.shutdown()
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def pump(root, cond, timeout=20.0, what="condition"):
+    """Run the Tk event loop until cond() is truthy (events arrive via after())."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        root.update()
+        value = cond()
+        if value:
+            return value
+        time.sleep(0.01)
+    raise AssertionError("timed out waiting for " + what)
+
+
+def make(tmp_path, name, body):
+    p = tmp_path / name
+    p.write_text(body, encoding="utf-8")
+    return str(p)
+
+
+def arrows(win):
+    return sorted(os.path.basename(e.filepath) for e in win._editors.values()
+                  if e.line_numbers._current_line is not None)
+
+
+def current(win):
+    ed = win._get_current_editor()
+    return (os.path.basename(ed.filepath), ed.line_numbers._current_line) if ed else None
+
+
+TWO_FILES = {
+    "helper.py": "def f():\n    a = 1\n    return a\n",
+    "main.py": "import helper\nvalue = helper.f()\nprint(value)\n",
+}
+
+
+def start_in_main(env, tmp_path, bp_line=2):
+    """Open main.py with a breakpoint on bp_line and run until it pauses there."""
+    root, win = env
+    paths = {n: make(tmp_path, n, b) for n, b in TWO_FILES.items()}
+    win._open_file(paths["main.py"])
+    win.breakpoint_manager.add(paths["main.py"], bp_line)
+    win._start_debug()
+    pump(root, lambda: current(win) == ("main.py", bp_line), what="pause in main.py")
+    return root, win, paths
+
+
+def test_only_one_arrow_after_stepping_into_another_file(env, tmp_path):
+    root, win, _ = start_in_main(env, tmp_path)
+    win._debug_step()
+    pump(root, lambda: current(win) == ("helper.py", 2), what="step into helper.py")
+    assert arrows(win) == ["helper.py"]
+
+
+def test_paused_line_is_highlighted_in_theme_colour(env, tmp_path):
+    root, win, _ = start_in_main(env, tmp_path)
+    ed = win._get_current_editor()
+    assert [str(i) for i in ed.text.tag_ranges("debug_line")] == ["2.0", "3.0"]
+    assert ed.text.tag_cget("debug_line", "background") == design.current(ed)["debug_line_bg"]
+    win._debug_step()
+    pump(root, lambda: current(win) == ("helper.py", 2), what="step")
+    main_ed = [e for e in win._editors.values() if e.filepath and e.filepath.endswith("main.py")][0]
+    assert not main_ed.text.tag_ranges("debug_line")
+    win._stop_debug()
+    assert not win._get_current_editor().text.tag_ranges("debug_line")

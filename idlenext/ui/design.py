@@ -58,6 +58,7 @@ LIGHT: Dict[str, str] = {
     # editor find highlights
     "find_match_bg": "#FBEBB5",
     "find_current_bg": "#F5C84C",
+    "debug_line_bg": "#FFF4CC",
     # outline symbol kinds
     "symbol_class": "#B35C00",
     "symbol_function": "#7B3FC4",
@@ -97,6 +98,7 @@ DARK: Dict[str, str] = {
     "gutter_fg": "#7A7A80",
     "find_match_bg": "#45402A",
     "find_current_bg": "#7A6A24",
+    "debug_line_bg": "#3B3620",
     "symbol_class": "#E3A04A",
     "symbol_function": "#B58CF0",
     "symbol_method": "#6CB0FF",

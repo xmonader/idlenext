@@ -1311,6 +1311,7 @@ class MainWindow(ttk.Frame):
 
         elif event.type == 'line':
             # Open file and show line (skip pseudo-files like "<string>")
+            self._clear_debug_marks()  # a single arrow, wherever the program is now
             if event.filename and os.path.isfile(event.filename):
                 self._open_file(event.filename)
             editor = self._get_current_editor()
@@ -1335,6 +1336,9 @@ class MainWindow(ttk.Frame):
         """Clear debug indicators from editors and release the shell's stdin."""
         self.shell.set_stdin_target()
         self.status_bar.set_debug_state(None)
+        self._clear_debug_marks()
+
+    def _clear_debug_marks(self) -> None:
         for editor in self._editors.values():
             editor.set_current_debug_line(None)
 
