@@ -467,7 +467,8 @@ class Completer:
             with self._jedi_lock:
                 project = self._get_project_for_file(filepath)
                 script = jedi.Script(source, path=filepath, project=project)
-                definitions = script.goto(line, column)
+                # follow_imports: F12 on an imported name goes to its def, not the import line
+                definitions = script.goto(line, column, follow_imports=True)
                 if definitions:
                     d = definitions[0]
                     if d.module_path and d.line is not None:

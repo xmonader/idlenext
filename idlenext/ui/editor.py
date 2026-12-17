@@ -1306,6 +1306,11 @@ class CodeEditor(ttk.Frame):
         self.line_numbers.redraw()
         self.diagnostics.reset()
 
+    @property
+    def edit_version(self) -> int:
+        """Counter that changes whenever the text is edited or replaced."""
+        return self.diagnostics.version
+
     def get_cursor_position(self) -> tuple:
         """Get cursor position as (line, column)."""
         pos = self.text.index("insert")

@@ -19,6 +19,7 @@ from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.ui.editor_help import EditorHelp
+from idlenext.ui.code_navigation import CodeNavigation
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.encoding_save import write_editor_text
@@ -93,6 +94,7 @@ class MainWindow(ttk.Frame):
         self._create_layout()
         self._create_bindings()
         self.editor_help = EditorHelp(self)
+        self.navigation = CodeNavigation(self)
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
@@ -487,6 +489,7 @@ class MainWindow(ttk.Frame):
     def _stop_polling(self) -> None:
         """Cancel every pending after() callback owned by the main window."""
         self.editor_help.shutdown()
+        self.navigation.shutdown()
         split_id = getattr(self, "_split_after_id", None)
         if split_id is not None:
             try:
@@ -1167,49 +1170,12 @@ class MainWindow(ttk.Frame):
         SymbolSearchDialog(self.parent, symbols, on_select=on_select)
 
     def _goto_definition(self) -> None:
-        """Go to definition of symbol under cursor."""
-        editor = self._get_current_editor()
-        if not editor:
-            return
-
-        source = editor.get_text()
-        line, col = editor.get_cursor_position()
-
-        # Use completer to find definition
-        definition = editor._completer.get_definition(source, line, col - 1, editor.filepath)
-
-        if definition:
-            filepath, def_line, def_col = definition
-            if filepath == editor.filepath or (editor.filepath and
-                                                os.path.abspath(filepath) == os.path.abspath(editor.filepath)):
-                # Same file
-                editor.goto_line(def_line)
-            else:
-                # Different file
-                self._open_file(filepath)
-                new_editor = self._get_current_editor()
-                if new_editor:
-                    new_editor.goto_line(def_line)
-        else:
-            self.status_bar.set_message("Definition not found", 3000)
+        """Go to definition of symbol under cursor (runs in the background)."""
+        self.navigation.go_to_definition()
 
     def _find_references(self) -> None:
-        """Find all references to symbol under cursor."""
-        editor = self._get_current_editor()
-        if not editor:
-            return
-
-        source = editor.get_text()
-        line, col = editor.get_cursor_position()
-
-        references = editor._completer.get_references(source, line, col - 1, editor.filepath)
-
-        if references:
-            # Show in a simple dialog for now
-            ref_list = "\n".join(f"{os.path.basename(f)}:{l}" for f, l, c in references)
-            messagebox.showinfo("References", f"Found {len(references)} reference(s):\n\n{ref_list}")
-        else:
-            self.status_bar.set_message("No references found", 3000)
+        """List all references to the symbol under the cursor (runs in the background)."""
+        self.navigation.find_references()
 
     # Tools
 
