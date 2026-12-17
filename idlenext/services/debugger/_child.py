@@ -384,6 +384,9 @@ class _Debuggee(bdb.Bdb):
                            post_mortem=True)
 
     def thread_excepthook(self, args):
+        # The thread is over: without this, an expression evaluated here could
+        # hit a breakpoint and wait for the pause lock this thread holds.
+        sys.settrace(None)
         if args.exc_type is not SystemExit and args.exc_traceback is not None:
             try:
                 self.pause_uncaught(args.exc_type, args.exc_value, args.exc_traceback)

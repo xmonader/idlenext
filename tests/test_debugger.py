@@ -948,3 +948,29 @@ def test_untraced_program_runs_close_to_full_speed(tmp_path):
                            check=True).stdout
     # Per-line tracing costs 10x or more; per-call dispatch only is within a few times.
     assert traced < max(float(plain) * 6, 0.25), (traced, float(plain))
+
+
+def test_evaluate_after_a_thread_exception_does_not_stop_at_breakpoints(tmp_path):
+    path = write(tmp_path, """\
+        import threading
+        def helper():
+            return 42
+        def work():
+            return 1 / 0
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+    """)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(15)
+        assert rec.events[-1].type == "exception", rec.types()
+        assert dbg.evaluate("helper()") == "42"
+        dbg.continue_execution()
+        assert rec.finished.wait(15)
+    finally:
+        dbg.stop()
