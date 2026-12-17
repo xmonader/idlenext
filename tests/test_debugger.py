@@ -611,11 +611,11 @@ def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
 # -- threads -----------------------------------------------------------------
 
 THREAD_PROG = """\
-    import threading
+    import sys, threading
 
     def work(name):
         x = name * 2
-        print(name, "after", flush=True)
+        sys.stdout.write(name + " after\\n")  # one write: print() would let threads mix lines
 
     ts = [threading.Thread(target=work, args=(n,)) for n in ("a", "b")]
     for t in ts:
