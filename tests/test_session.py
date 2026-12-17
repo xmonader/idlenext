@@ -270,3 +270,51 @@ def test_restore_is_quiet_about_encoding_and_keeps_recent_order(make_window, pro
     w2.tab_manager.remove_tab(w2._find_tab_for_path(l1))
     w2._open_file(l1)
     assert len(warned) == 1 and "not valid UTF-8" in warned[0]
+
+
+def _saved_session(proj):
+    p = Project(str(proj))
+    return p.get_open_files(), p.get_breakpoints()
+
+
+def test_failed_startup_restore_never_overwrites_saved_session(make_window, proj, monkeypatch, caplog):
+    root, make = make_window
+    a, b = str(proj / "a.py"), str(proj / "b.py")
+    pr = Project(str(proj))
+    pr.set_open_files([a, b])
+    pr.add_breakpoint(a, 1)
+    pr.save_metadata()
+    before = _saved_session(proj)
+
+    def broken_save(self):
+        raise OSError(30, "Read-only file system")
+
+    with monkeypatch.context() as m:
+        m.setattr(Settings, "save", broken_save)
+        with caplog.at_level("ERROR"):
+            w = make(proj)
+    assert any("Could not open project" in r.getMessage() for r in caplog.records)
+    assert "Could not open project" in w.status_bar.message_var.get()
+    assert not w._session.ready
+    w._recovery.tick()
+    w._session.save()
+    assert _saved_session(proj) == before
+
+
+def test_failed_project_switch_does_not_write_old_tabs_into_new_project(make_window, proj, tmp_path, monkeypatch):
+    root, make = make_window
+    other = tmp_path / "other"
+    other.mkdir()
+    a = str(proj / "a.py")
+    w = make(proj)
+    w._open_file(a)
+    w.breakpoint_manager.add(a, 1)
+
+    def broken(self, *a, **k):
+        raise RuntimeError("explorer failed")
+
+    monkeypatch.setattr(type(w.filetree), "set_root", broken)
+    w._set_project(str(other))
+    assert "Could not open project" in w.status_bar.message_var.get()
+    w._session.save()
+    assert _saved_session(other) == ([], {})

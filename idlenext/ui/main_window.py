@@ -652,8 +652,22 @@ class MainWindow(ttk.Frame):
             self._set_project(folder)
 
     def _set_project(self, folder: str) -> None:
+        """Switch project. A failure is logged and shown; the session then stays unsaved.
+
+        Until the new project's session is restored, the open tabs belong to
+        no saved session, so nothing may write them into the new project.
+        """
+        try:
+            self._switch_project(folder)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not open project %s", folder)
+            self.status_bar.set_message(
+                f"Could not open project {folder}; its session was not restored", 8000, "error")
+
+    def _switch_project(self, folder: str) -> None:
         # Leave the current project's tabs and breakpoints behind, saved
         self._session.save()
+        self._session.ready = False
         self._session.close_clean_file_tabs()
         self.project = Project(folder)
         self.filetree.set_root(folder, expanded=self.explorer_ops.saved_expanded())
@@ -698,12 +712,7 @@ class MainWindow(ttk.Frame):
             self._offer_recent_projects()
             self._session.restore()
             return
-        try:
-            self._set_project(folder)
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "Could not restore last project %s", folder)
-        self._session.ready = True
+        self._set_project(folder)  # marks the session ready only once it was restored
 
     def _save_file(self) -> bool:
         """Save the current file. Returns True if saved."""
