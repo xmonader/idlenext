@@ -58,6 +58,7 @@ class EditorDiagnostics:
         self._submitted: Optional[int] = None  # version sent and not yet answered
         self._hover_diag: Optional[Diagnostic] = None
         self._gutter_pending = False
+        self._gutter_id: Optional[str] = None
         self._tip = Tooltip(self.text, "", delay=350)
         self.text.bind("<Motion>", self._on_motion, add="+")
         self.text.bind("<KeyPress>", self._on_key, add="+")
@@ -85,7 +86,7 @@ class EditorDiagnostics:
         self.text.tag_raise("sel")
 
     def destroy(self) -> None:
-        for name in ("_tick_id", "_poll_id", "_hold_id"):
+        for name in ("_tick_id", "_poll_id", "_hold_id", "_gutter_id"):
             after_id = getattr(self, name)
             if after_id is not None:
                 try:
@@ -108,7 +109,7 @@ class EditorDiagnostics:
         if self._visible and not self._gutter_pending:
             # Tags move with the text; re-read their lines once the edit is done
             self._gutter_pending = True
-            self.text.after_idle(self._refresh_gutter)
+            self._gutter_id = self.text.after_idle(self._refresh_gutter)
 
     def reset(self) -> None:
         """The whole buffer was replaced or the file changed: start over."""
@@ -178,15 +179,16 @@ class EditorDiagnostics:
         if self._worker is None:
             return
         result = self._worker.poll(self._key)
-        if result is None:
-            if self._submitted is not None:
-                self._poll_id = self.text.after(POLL_MS, self._poll)
+        if result is not None and result.token == self._submitted:
+            self._submitted = None  # the newest request has been answered
+            if result.token == self.version and self.enabled:
+                self._raw = result.diagnostics
+                self._apply_filter()
             return
-        self._submitted = None
-        if result.token != self.version or not self.enabled:
-            return  # the buffer changed while the analysis ran: drop it
-        self._raw = result.diagnostics
-        self._apply_filter()
+        # No answer yet, or the answer belongs to an older request than the one
+        # in flight (dropped): keep waiting for the newest one.
+        if self._submitted is not None:
+            self._poll_id = self.text.after(POLL_MS, self._poll)
 
     # -- presentation ---------------------------------------------------------
 
@@ -260,6 +262,7 @@ class EditorDiagnostics:
 
     def _refresh_gutter(self) -> None:
         self._gutter_pending = False
+        self._gutter_id = None
         if self._visible:
             self._push_gutter()
 
