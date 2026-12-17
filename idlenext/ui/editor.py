@@ -9,6 +9,7 @@ from tkinter import ttk
 from contextlib import contextmanager
 from typing import Optional, Callable, Set, List, Dict, Tuple
 
+from idlenext.core.utils import next_line_indent
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -744,27 +745,19 @@ class CodeEditor(ttk.Frame):
         return "break"
 
     def _insert_newline_with_indent(self) -> None:
-        # Get current line
-        line_idx = self.text.index("insert linestart")
-        current_line = self.text.get(line_idx, "insert")
+        line_start = self.text.index("insert linestart")
+        current_line = self.text.get(line_start, "insert")
 
-        # Calculate indent
-        indent = ""
-        for char in current_line:
-            if char in ' \t':
-                indent += char
-            else:
-                break
-
-        # Increase indent after colon
-        if current_line.rstrip().endswith(':'):
+        auto_indent = self.settings.get("auto_indent", True) if self.settings else True
+        if not auto_indent:
+            indent = ""
+        elif "string" in self.text.tag_names(line_start):
+            # Inside a multi-line string: keep the indent, no block logic
+            indent = current_line[:len(current_line) - len(current_line.lstrip(' \t'))]
+        else:
             use_tabs = self.settings.get("use_tabs", False) if self.settings else False
-            if use_tabs:
-                indent += '\t'
-            else:
-                indent += ' ' * self._tab_width()
+            indent = next_line_indent(current_line, use_tabs, self._tab_width())
 
-        # Insert newline with indent
         self.text.insert("insert", "\n" + indent)
         self.text.see("insert")
 

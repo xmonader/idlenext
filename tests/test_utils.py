@@ -213,3 +213,31 @@ class TestFileHelpers:
         f = tmp_path / "n.py"
         atomic_write_text(f, "héllo ✓\n")
         assert f.read_text(encoding="utf-8") == "héllo ✓\n"
+
+
+class TestIndentHeuristics:
+    def test_hash_inside_string_is_not_a_comment(self):
+        assert should_increase_indent('if s == "#":')
+        assert not should_increase_indent('x = "if y:"')
+
+    def test_colon_in_string_or_comment_or_bracket_is_not_an_opener(self):
+        assert not should_increase_indent('x = "a:"  # b:')
+        assert not should_increase_indent("x = 5  # if y:")
+        assert not should_increase_indent("d = {1:")
+        assert not should_increase_indent("s = x[1:")
+
+    def test_decrease_keyword_must_be_a_whole_word(self):
+        assert should_decrease_indent("    return  # done")
+        assert not should_decrease_indent("return_value = 1")
+        assert not should_decrease_indent("pass_on()")
+        assert not should_decrease_indent("return (")
+
+    def test_next_line_indent(self):
+        from idlenext.core.utils import next_line_indent
+        assert next_line_indent("if x:  # note") == "    "
+        assert next_line_indent("    return x") == ""
+        assert next_line_indent("      pass") == "    "
+        assert next_line_indent("\t\tbreak", use_tabs=True) == "\t"
+        assert next_line_indent("  raise", tab_width=4) == ""
+        assert next_line_indent("    x = 1") == "    "
+        assert next_line_indent("def f():", use_tabs=True) == "\t"

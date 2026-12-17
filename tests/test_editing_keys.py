@@ -95,3 +95,28 @@ def test_ctrl_slash_does_not_select_all(root, ed):
     ed.set_text("a\nb\n")
     press(root, ed, "<Control-slash>")
     assert not ed.text.tag_ranges("sel")
+
+
+# --- newline indentation --------------------------------------------------
+
+def newline_after(root, ed, text):
+    ed.set_text(text)
+    ed.text.mark_set("insert", "end-1c")
+    press(root, ed, "<Return>")
+    return ed.get_text()
+
+
+def test_newline_indents_after_colon_with_trailing_comment(root, ed):
+    assert newline_after(root, ed, "if x:  # note") == "if x:  # note\n    "
+
+
+@pytest.mark.parametrize("kw", ["return", "return 1", "break", "continue", "pass", "raise ValueError()"])
+def test_newline_dedents_one_level_after_block_enders(root, ed, kw):
+    assert newline_after(root, ed, f"def f():\n    if x:\n        {kw}") == \
+        f"def f():\n    if x:\n        {kw}\n    "
+
+
+def test_newline_ignores_colon_in_string_or_comment(root, ed):
+    assert newline_after(root, ed, '    x = "a:"') == '    x = "a:"\n    '
+    assert newline_after(root, ed, "    x = 1  # then:") == "    x = 1  # then:\n    "
+    assert newline_after(root, ed, '    s = "#"; t = {1:') == '    s = "#"; t = {1:\n    '
