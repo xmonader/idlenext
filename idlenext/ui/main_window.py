@@ -22,6 +22,7 @@ from idlenext.ui.editor import CodeEditor
 from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.recovery_manager import RecoveryManager
+from idlenext.ui.session_manager import SessionManager
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
@@ -66,6 +67,7 @@ class MainWindow(ttk.Frame):
         self.snippet_manager = SnippetManager()
         self._guard = ExternalChangeGuard(self)
         self._recovery = RecoveryManager(self)
+        self._session = SessionManager(self)
 
         # Surface exceptions raised in Tk callbacks instead of losing them
         self._in_callback_error = False
@@ -528,6 +530,9 @@ class MainWindow(ttk.Frame):
             self._set_project(folder)
 
     def _set_project(self, folder: str) -> None:
+        # Leave the current project's tabs and breakpoints behind, saved
+        self._session.save()
+        self._session.close_clean_file_tabs()
         self.project = Project(folder)
         self.filetree.set_root(folder)
         self.settings.set("last_project", folder)
@@ -536,6 +541,7 @@ class MainWindow(ttk.Frame):
         # Update all editor completers with the project path
         for editor in self._editors.values():
             editor._completer.set_project_path(folder)
+        self._session.restore()
 
     def _remember_project(self, folder: str) -> None:
         """Record ``folder`` as most recent and offer the others in the empty state."""
@@ -567,12 +573,14 @@ class MainWindow(ttk.Frame):
         folder = self.settings.get("last_project")
         if not folder or not os.path.isdir(folder):
             self._offer_recent_projects()
+            self._session.restore()
             return
         try:
             self._set_project(folder)
         except Exception:
             logging.getLogger(__name__).exception(
                 "Could not restore last project %s", folder)
+        self._session.ready = True
 
     def _save_file(self) -> bool:
         """Save the current file. Returns True if saved."""
@@ -767,6 +775,7 @@ class MainWindow(ttk.Frame):
 
     def _exit(self) -> None:
         """Exit the application."""
+        active_tab = self.tab_manager.get_current_tab_id()
         # Check for unsaved changes; any Cancel/failed save aborts the quit
         for tab_id in self.tab_manager.get_modified_tabs():
             filepath = self.tab_manager.get_tab_filepath(tab_id)
@@ -775,6 +784,7 @@ class MainWindow(ttk.Frame):
                 return  # User cancelled
 
         # Save project state
+        self._session.save(active_tab)
         if self.project:
             try:
                 self.project.save_metadata()

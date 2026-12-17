@@ -258,3 +258,28 @@ class TestProjectPersistence:
         (tmp_path / "pkg.egg-info" / "x.py").write_text("", encoding="utf-8")
         (tmp_path / "ok.py").write_text("", encoding="utf-8")
         assert [f.name for f in Project(tmp_path).get_files()] == ["ok.py"]
+
+
+class TestSessionState:
+    def test_breakpoint_state_round_trip_keeps_condition_and_enabled(self, tmp_path):
+        meta = tmp_path / "meta.json"
+        p = Project(tmp_path, metadata_file=meta)
+        p.set_breakpoint_state({"/f.py": [
+            {"line": 3, "enabled": False, "condition": "x > 1"},
+            {"line": 1, "enabled": True, "condition": None}]})
+        p.set_open_files(["/f.py", "/g.py", "/f.py"])
+        p.active_file = "/g.py"
+        p.save_metadata()
+
+        q = Project(tmp_path, metadata_file=meta)
+        assert q.get_open_files() == ["/f.py", "/g.py"]
+        assert q.active_file == "/g.py"
+        assert q.get_breakpoint_state() == {"/f.py": [
+            {"line": 1, "enabled": True, "condition": None},
+            {"line": 3, "enabled": False, "condition": "x > 1"}]}
+        assert q.has_breakpoint("/f.py", 3)
+
+    def test_malformed_breakpoint_entries_are_dropped(self, tmp_path):
+        p = Project(tmp_path, metadata_file=tmp_path / "m.json")
+        p.set_breakpoint_state({"/f.py": [{"line": 0}, {"line": "x"}, True, {"line": 4}]})
+        assert p.get_breakpoints() == {"/f.py": {4}}

@@ -77,6 +77,7 @@ class RecoveryManager:
     def tick(self) -> None:
         self.write_copies()
         self._auto_save_if_due()
+        self._w._session.save_if_changed()
 
     def write_copies(self) -> None:
         for tab_id, editor in list(self._w._editors.items()):

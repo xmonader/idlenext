@@ -4,7 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from idlenext.core.utils import atomic_write_text, get_config_dir, is_python_file
 
@@ -18,18 +18,24 @@ class Project:
     Project metadata is stored in ~/.idlenext/projects/{project_hash}.json
     """
 
-    def __init__(self, root_path: Optional[Path] = None):
+    def __init__(self, root_path: Optional[Path] = None,
+                 metadata_file: Optional[Path] = None):
         """Initialize a project.
 
         Args:
             root_path: Root directory of the project, or None for no project
+            metadata_file: Store metadata here instead of under the project
+                hash. Used for the "last session" when no folder is open.
         """
         self.root_path = Path(root_path) if root_path else None
+        self._metadata_file = Path(metadata_file) if metadata_file else None
         self._open_files: List[str] = []
-        self._breakpoints: Dict[str, Set[int]] = {}  # filepath -> set of line numbers
+        self.active_file: Optional[str] = None
+        # filepath -> line -> {"enabled": bool, "condition": Optional[str]}
+        self._breakpoints: Dict[str, Dict[int, Dict[str, Any]]] = {}
         self._expanded_dirs: Set[str] = set()
 
-        if self.root_path:
+        if self.root_path or self._metadata_file:
             self._load_metadata()
 
     @property
@@ -42,6 +48,8 @@ class Project:
     @property
     def metadata_path(self) -> Optional[Path]:
         """Get the path to the project metadata file."""
+        if self._metadata_file:
+            return self._metadata_file
         if not self.root_path:
             return None
         # Use a hash of the path to create a unique filename
@@ -50,7 +58,11 @@ class Project:
         return get_config_dir() / "projects" / f"{path_hash}.json"
 
     def _load_metadata(self) -> None:
-        """Load project metadata from disk."""
+        """Load project metadata from disk.
+
+        Reads files written by older versions too: breakpoints may be a plain
+        list of line numbers or a list of {line, enabled, condition} objects.
+        """
         if not self.metadata_path or not self.metadata_path.exists():
             return
 
@@ -59,19 +71,36 @@ class Project:
                 data = json.load(f)
             open_files = [str(f) for f in data.get("open_files", [])]
             expanded = {str(d) for d in data.get("expanded_dirs", [])}
-            bp_data = data.get("breakpoints", {})
-            breakpoints = {}
-            for k, v in bp_data.items():
-                lines = {n for n in v if isinstance(n, int) and not isinstance(n, bool)}
-                if lines:
-                    breakpoints[k] = lines
+            active = data.get("active_file")
+            active = str(active) if isinstance(active, str) else None
+            breakpoints = self._parse_breakpoints(data.get("breakpoints", {}))
         except (ValueError, TypeError, AttributeError, OSError) as e:
             # Corrupt or malformed metadata: start with a clean project
             logger.warning("Ignoring unreadable project metadata %s: %s", self.metadata_path, e)
             return
         self._open_files = open_files
         self._expanded_dirs = expanded
+        self.active_file = active
         self._breakpoints = breakpoints
+
+    @staticmethod
+    def _parse_breakpoints(raw: Dict[str, Any]) -> Dict[str, Dict[int, Dict[str, Any]]]:
+        result: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        for filepath, entries in raw.items():
+            lines: Dict[int, Dict[str, Any]] = {}
+            for entry in entries:
+                if isinstance(entry, dict):
+                    line = entry.get("line")
+                    enabled = entry.get("enabled", True) is not False
+                    condition = entry.get("condition")
+                    condition = condition if isinstance(condition, str) and condition else None
+                else:
+                    line, enabled, condition = entry, True, None
+                if isinstance(line, int) and not isinstance(line, bool) and line >= 1:
+                    lines[line] = {"enabled": enabled, "condition": condition}
+            if lines:
+                result[str(filepath)] = lines
+        return result
 
     def save_metadata(self) -> None:
         """Save project metadata to disk."""
@@ -81,13 +110,31 @@ class Project:
         self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
 
         data = {
-            "root_path": str(self.root_path),
+            "root_path": str(self.root_path) if self.root_path else None,
             "open_files": self._open_files,
-            "expanded_dirs": list(self._expanded_dirs),
-            "breakpoints": {k: list(v) for k, v in self._breakpoints.items()},
+            "active_file": self.active_file,
+            "expanded_dirs": sorted(self._expanded_dirs),
+            "breakpoints": self.get_breakpoint_state(),
         }
 
         atomic_write_text(self.metadata_path, json.dumps(data, indent=2))
+
+    # Session state (open tabs and breakpoints as they were left)
+    def set_open_files(self, files: List[str]) -> None:
+        """Replace the list of open files (in tab order)."""
+        self._open_files = list(dict.fromkeys(files))
+
+    def get_breakpoint_state(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Breakpoints in the BreakpointManager.to_dict format."""
+        return {
+            path: [{"line": line, "enabled": bp["enabled"], "condition": bp["condition"]}
+                   for line, bp in sorted(lines.items())]
+            for path, lines in self._breakpoints.items()
+        }
+
+    def set_breakpoint_state(self, state: Dict[str, List[Dict[str, Any]]]) -> None:
+        """Replace all breakpoints from the BreakpointManager.to_dict format."""
+        self._breakpoints = self._parse_breakpoints(state)
 
     def get_files(self, include_hidden: bool = False) -> List[Path]:
         """Get all Python files in the project.
@@ -186,14 +233,13 @@ class Project:
     # Breakpoint management
     def add_breakpoint(self, filepath: str, line: int) -> None:
         """Add a breakpoint."""
-        if filepath not in self._breakpoints:
-            self._breakpoints[filepath] = set()
-        self._breakpoints[filepath].add(line)
+        self._breakpoints.setdefault(filepath, {}).setdefault(
+            line, {"enabled": True, "condition": None})
 
     def remove_breakpoint(self, filepath: str, line: int) -> None:
         """Remove a breakpoint."""
         if filepath in self._breakpoints:
-            self._breakpoints[filepath].discard(line)
+            self._breakpoints[filepath].pop(line, None)
             if not self._breakpoints[filepath]:
                 del self._breakpoints[filepath]
 
@@ -208,12 +254,12 @@ class Project:
 
     def has_breakpoint(self, filepath: str, line: int) -> bool:
         """Check if a breakpoint exists."""
-        return filepath in self._breakpoints and line in self._breakpoints[filepath]
+        return line in self._breakpoints.get(filepath, {})
 
     def get_breakpoints(self, filepath: Optional[str] = None) -> Dict[str, Set[int]]:
-        """Get breakpoints, optionally for a specific file."""
+        """Get breakpoint line numbers, optionally for a specific file."""
         if filepath:
-            return {filepath: set(self._breakpoints.get(filepath, set()))}
+            return {filepath: set(self._breakpoints.get(filepath, {}))}
         return {k: set(v) for k, v in self._breakpoints.items()}
 
     def clear_breakpoints(self, filepath: Optional[str] = None) -> None:
