@@ -43,14 +43,20 @@ def find_tool(name: str) -> Optional[str]:
     """Locate ``name`` on PATH or next to the running interpreter.
 
     The second place finds tools installed in the venv that runs IdleNext
-    even when that venv is not activated.
+    even when that venv is not activated. Only absolute directories are
+    searched: a relative or empty PATH entry would resolve against the folder
+    a tool is later run in, which is the edited file's project.
     """
-    found = shutil.which(name)
-    if found:
-        return found
-    exe_dir = os.path.dirname(sys.executable or "")
-    if exe_dir:
-        return shutil.which(name, path=exe_dir)
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    exe = sys.executable or ""
+    if exe:
+        entries.append(os.path.dirname(os.path.abspath(exe)))
+    for entry in entries:
+        if not entry or not os.path.isabs(entry):
+            continue
+        found = shutil.which(name, path=entry)
+        if found and os.path.isabs(found):
+            return found
     return None
 
 

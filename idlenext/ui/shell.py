@@ -237,7 +237,9 @@ def _run_paste(text):
     console.failed = False
     for tree in chunks:
         for stmt in tree.body:
-            obj = compile(ast.Interactive(body=[stmt]), "<shell>", "single")
+            # The console's own compiler, so a `from __future__` import is
+            # remembered for later input exactly as when it is typed.
+            obj = console.compile.compiler(ast.Interactive(body=[stmt]), "<shell>", "single")
             console.runcode(obj)
             if console.failed:
                 return False
@@ -1373,6 +1375,7 @@ class PythonShell(ttk.Frame):
         """
         if text:
             self._write_output(text, "stderr" if is_error else "stdout")
+            self._trim()
 
     def write_system(self, text: str) -> None:
         """Append a muted informational line (same styling as "# Running x.py").

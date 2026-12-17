@@ -21,6 +21,7 @@ class InterpreterController:
         window.debugger.interpreter_provider = self.selection.resolve
         self._last_path: Optional[str] = None
         self._picker: Optional[InterpreterPickerDialog] = None
+        self._picker_root: Optional[str] = None   # project the open picker is for
 
     def attach(self) -> None:
         """Wire the widgets (call once the shell and status bar exist)."""
@@ -37,6 +38,7 @@ class InterpreterController:
         Nothing is run here: the status text comes from files (pyvenv.cfg).
         """
         sel = self.selection
+        self._close_picker_of_other_project()
         try:
             interp = sel.resolve()
             label, tip, path = interp.label(), interp.path, interp.path
@@ -58,8 +60,23 @@ class InterpreterController:
             self._picker.lift()
             return
         sel = self.selection
+        opened_for = sel.project_root
+        self._picker_root = opened_for
         self._picker = InterpreterPickerDialog(
-            self._win.parent, sel.choice, sel.project_root, self.on_choice)
+            self._win.parent, sel.choice, opened_for,
+            lambda choice, version: self._picked(opened_for, choice, version))
+
+    def _picked(self, opened_for: Optional[str], choice: str, version: Optional[tuple]) -> None:
+        """A picker's answer counts only for the project it was opened for."""
+        if self.selection.project_root == opened_for:
+            self.on_choice(choice, version)
+
+    def _close_picker_of_other_project(self) -> None:
+        """The project changed: an open picker would choose for the wrong one."""
+        picker = self._picker
+        if picker is not None and picker.winfo_exists() \
+                and self._picker_root != self.selection.project_root:
+            picker.destroy()
 
     def on_choice(self, choice: str, version: Optional[tuple]) -> None:
         """The user picked ``choice`` (already checked by the picker)."""

@@ -443,3 +443,21 @@ def test_right_click_in_gutter_opens_menu_for_that_file_and_line(env, tmp_path):
     win._popup_breakpoint_menu = lambda fp, line, x, y: shown.append((fp, line))
     ed.line_numbers.event_generate("<Button-3>", x=6, y=line_y(ed, 5))
     assert shown == [(path, 5)]
+
+
+def test_starting_again_right_after_stop_gives_a_working_session(env, tmp_path, monkeypatch):
+    """Stop then F5 at once: no "already running" box, and the old end does not reset the new run."""
+    root, win, _ = start_in_main(env, tmp_path)
+    boxes = []
+    monkeypatch.setattr("idlenext.ui.main_window.messagebox.showinfo",
+                        lambda *a, **k: boxes.append(a))
+    win._stop_debug()
+    win._start_debug()
+    assert boxes == []
+    pump(root, lambda: current(win) == ("main.py", 2), what="pause of the second session")
+    for _ in range(30):  # any late event of the first session would arrive here
+        root.update()
+        time.sleep(0.01)
+    assert win.debugger.is_running
+    assert win.debug_panel._state == "paused"
+    assert current(win) == ("main.py", 2)

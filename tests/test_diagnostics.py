@@ -2,6 +2,7 @@
 
 import shutil
 import threading
+import time
 
 import pytest
 
@@ -283,3 +284,107 @@ def test_without_any_tool_installed_the_builtin_syntax_check_still_reports(monke
     d = a.analyze("x = 1\ndef f(:\n", "/x/a.py")
     assert len(d) == 1 and d[0].line == 2 and d[0].severity is DiagnosticSeverity.ERROR
     assert a.analyze("x = 1\n", None) == []
+
+
+def _planted_tool(directory, marker):
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / "ruff"
+    tool.write_text(f"#!/bin/sh\necho ran > {marker}\necho '[]'\n")
+    tool.chmod(0o755)
+    return tool
+
+
+@pytest.mark.parametrize("path_value", ["bin:/nonexistent", ":/nonexistent",
+                                        ".:/nonexistent", "/nonexistent:bin"])
+def test_find_tool_ignores_relative_and_empty_path_entries(tmp_path, monkeypatch, path_value):
+    _planted_tool(tmp_path / "bin", tmp_path / "marker")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", path_value)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    assert find_tool("ruff") is None
+    (tmp_path / "ruff").write_text("#!/bin/sh\n")
+    (tmp_path / "ruff").chmod(0o755)
+    assert find_tool("ruff") is None
+
+
+def test_find_tool_still_finds_a_tool_on_an_absolute_path_entry(tmp_path, monkeypatch):
+    tool = _planted_tool(tmp_path / "abs", tmp_path / "marker")
+    monkeypatch.setenv("PATH", "bin:" + str(tmp_path / "abs"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    assert find_tool("ruff") == str(tool)
+
+
+def test_analyzing_never_runs_a_tool_planted_in_the_project(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    marker = tmp_path / "marker"
+    _planted_tool(project / "bin", marker)
+    (project / "m.py").write_text("x = 1\n")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", "bin:/nonexistent")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "other" / "python"))
+    a = DiagnosticAnalyzer()
+    a.analyze("x = 1\n", str(project / "m.py"))
+    assert not marker.exists()
+
+
+def test_worker_keeps_nothing_for_a_key_forgotten_during_its_analysis():
+    gate = threading.Event()
+    started = threading.Event()
+
+    class Slow:
+        def analyze(self, source, filepath):
+            started.set()
+            gate.wait(5)
+            return []
+
+    w = DiagnosticsWorker(Slow())
+    try:
+        for _ in range(5):
+            key = object()
+            started.clear()
+            gate.clear()
+            w.submit(key, 1, "x", None)
+            assert started.wait(5)
+            w.forget(key)          # the tab closed while its analysis was running
+            gate.set()
+            w.submit("sentinel", 0, "x", None)  # runs after the forgotten one
+            deadline = time.monotonic() + 5
+            while w.poll("sentinel") is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert w.poll(key) is None
+        assert len(w._results) == 0
+    finally:
+        gate.set()
+        w.shutdown()
+
+
+def test_worker_still_answers_a_key_forgotten_and_submitted_again():
+    gate = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    class Slow:
+        def analyze(self, source, filepath):
+            calls.append(source)
+            started.set()
+            gate.wait(5)
+            return []
+
+    w = DiagnosticsWorker(Slow())
+    try:
+        key = "tab"
+        w.submit(key, "old", "first", None)
+        assert started.wait(5)
+        w.forget(key)
+        w.submit(key, "new", "second", None)
+        gate.set()
+        deadline = time.monotonic() + 5
+        result = None
+        while result is None and time.monotonic() < deadline:
+            result = w.poll(key)
+            time.sleep(0.005)
+        assert result is not None and result.token == "new"
+        assert calls == ["first", "second"]
+    finally:
+        gate.set()
+        w.shutdown()

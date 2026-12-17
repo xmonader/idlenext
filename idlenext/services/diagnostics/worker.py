@@ -45,6 +45,10 @@ class DiagnosticsWorker:
         self._seq = itertools.count()
         self._thread: Optional[threading.Thread] = None
         self._closed = False
+        # The key being analysed now, and whether it was forgotten meanwhile:
+        # a forgotten key's result is dropped instead of stored.
+        self._running_key: Any = None
+        self._running_forgotten = False
 
     def submit(self, key: Any, token: Any, source: str, filepath: Optional[str],
                callback: Optional[Callable[[List[Diagnostic]], None]] = None) -> None:
@@ -69,6 +73,8 @@ class DiagnosticsWorker:
         with self._cond:
             self._pending.pop(key, None)
             self._results.pop(key, None)
+            if self._running_key is not None and self._running_key == key:
+                self._running_forgotten = True
 
     def shutdown(self) -> None:
         with self._cond:
@@ -86,6 +92,8 @@ class DiagnosticsWorker:
                     return
                 key = max(self._pending, key=lambda k: self._pending[k].seq)
                 request = self._pending.pop(key)
+                self._running_key = key
+                self._running_forgotten = False
             try:
                 diagnostics = self._analyzer.analyze(request.source, request.filepath)
             except Exception:
@@ -96,7 +104,9 @@ class DiagnosticsWorker:
                     request.callback(diagnostics)
                 except Exception:
                     logger.exception("diagnostic callback failed")
-                continue
             with self._cond:
-                if not self._closed:
+                if (request.callback is None and not self._closed
+                        and not self._running_forgotten):
                     self._results[key] = AnalysisResult(key, request.token, diagnostics)
+                self._running_key = None
+                self._running_forgotten = False

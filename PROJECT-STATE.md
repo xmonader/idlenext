@@ -1,6 +1,6 @@
 ## Current State
-- Done (2026-12-17): reliability audit, 25 of 27 items (file safety, shell, editor, debugger, live diagnostics, call tips, references list, interpreter choice, file tree operations); 940 tests green, lint clean.
-- Next: act on the independent review of `main...HEAD`, then bring `fix/reliability` and `main` up to date.
+- Done (2026-12-17): reliability audit, 25 of 27 items (file safety, shell, editor, debugger, live diagnostics, call tips, references list, interpreter choice, file tree operations); lint clean. Independent review done: nine reproduced defects, all fixed with tests.
+- Next: bring `fix/reliability` and `main` up to date, then use the app by hand for a while. The review did not read the symbol browser, search in files, minimap, preferences, status bar, welcome screen or tab bar.
 - On hold at the owner's request: Windows and macOS support (debugger pipes use `pass_fds`, Command key shortcuts, CI on those systems).
 
 ## Key Decisions
@@ -28,3 +28,4 @@
 - Switching project or interpreter restarts an idle shell, so its variables are lost (announced in the shell).
 - A file name within about 10 bytes of the 255-byte limit cannot be moved to the trash.
 - The pyflakes fallback is tested only against a mocked subprocess.
+- The shell worker keeps the folder IdleNext was started from on `sys.path`, as `python` does.

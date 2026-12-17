@@ -4,6 +4,7 @@ import logging
 import os
 import queue
 import re
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Callable, Optional, Dict, List, Tuple
@@ -17,6 +18,7 @@ from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
+from idlenext.services.debugger.event_queue import DebugEventQueue
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.ui.editor_help import EditorHelp
 from idlenext.ui.code_navigation import CodeNavigation
@@ -46,6 +48,7 @@ from idlenext.ui.dialogs import (
 
 # The editor never shrinks below these sizes when panels are resized
 _MIN_EDITOR_WIDTH = 200
+_DEBUG_POLL_BUDGET = 0.025  # seconds of debugger events handled per timer tick
 _MIN_EDITOR_HEIGHT = 150
 
 
@@ -67,7 +70,7 @@ class MainWindow(ttk.Frame):
         self._search_in_files_dialog: Optional[SearchInFilesDialog] = None
         self._symbol_extractor = SymbolExtractor()
         self._modified_timers: Dict[str, str] = {}  # tab_id -> after id
-        self._debug_queue: "queue.Queue" = queue.Queue()
+        self._debug_queue = DebugEventQueue()
         self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
@@ -82,6 +85,7 @@ class MainWindow(ttk.Frame):
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
         self.debugger = IdleNextDebugger(self.breakpoint_manager)
         self.debugger.set_event_callback(self._on_debug_event)
+        self.debugger.set_output_throttle(self._debug_queue.wait_for_room)
         self.interpreter = InterpreterController(self)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
@@ -519,14 +523,19 @@ class MainWindow(ttk.Frame):
     def _poll_debug_events(self) -> None:
         """Drain debugger events (queued from any thread) on the Tk thread."""
         self._debug_poll_id = None
-        for _ in range(200):  # bound the work done per tick
+        deadline = time.monotonic() + _DEBUG_POLL_BUDGET  # keep the window responsive
+        more = False
+        while True:
             try:
                 event = self._debug_queue.get_nowait()
             except queue.Empty:
                 break
             self._handle_debug_event(event)
+            if time.monotonic() >= deadline:
+                more = self._debug_queue.qsize() > 0
+                break
         try:
-            self._debug_poll_id = self.after(50, self._poll_debug_events)
+            self._debug_poll_id = self.after(1 if more else 50, self._poll_debug_events)
         except tk.TclError:
             self._debug_poll_id = None
 
@@ -1371,6 +1380,8 @@ class MainWindow(ttk.Frame):
             messagebox.showwarning("Debug", "Please save the file first.")
             return
 
+        self._settle_stopped_session()
+
         # Show debug panel
         self._debug_var.set(True)
         self._toggle_debug()
@@ -1392,9 +1403,24 @@ class MainWindow(ttk.Frame):
             self._clear_debug_display()
             self.debug_panel.on_debug_event(DebugEvent(type='stopped'))
 
+    def _settle_stopped_session(self) -> None:
+        """Handle the last events of a session that was just stopped.
+
+        They reset the panel and the shell, so they must not arrive after the
+        next session has started.
+        """
+        self.debugger.wait_finished(1.0)
+        while True:
+            try:
+                event = self._debug_queue.get_nowait()
+            except queue.Empty:
+                return
+            self._handle_debug_event(event)
+
     def _stop_debug(self) -> None:
         """Stop debugging."""
         self.debugger.stop()
+        self._debug_queue.drop_output()  # output not shown yet is not wanted any more
         self._clear_debug_display()
 
     def _debug_step(self) -> None:

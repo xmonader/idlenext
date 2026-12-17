@@ -213,3 +213,24 @@ def test_change_does_not_kill_running_code(root, venv):
         assert "'shell-venv'" in content(shell)
     finally:
         shell.shutdown()
+
+
+@pytest.mark.parametrize("version", sorted(other_pythons()))
+def test_pasted_future_import_applies_now_and_to_later_input(root, version):
+    shell = make_shell(root, ip.resolve(other_pythons()[version], None))
+    try:
+        type_line(root, shell,
+                  "from __future__ import annotations\n"
+                  "def f(x: Undefined): pass\n"
+                  "print(f.__annotations__)")
+        text = content(shell)
+        assert "{'x': 'Undefined'}" in text, text
+        assert "NameError" not in text
+        type_line(root, shell, "def g(y: Other): pass")
+        type_line(root, shell, "")
+        type_line(root, shell, "g.__annotations__")
+        assert "{'y': 'Other'}" in content(shell), content(shell)
+        type_line(root, shell, "def h(z: Third): pass\nh.__annotations__")
+        assert "{'z': 'Third'}" in content(shell), content(shell)
+    finally:
+        shell.shutdown()

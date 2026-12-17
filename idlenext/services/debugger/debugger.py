@@ -21,6 +21,8 @@ import json
 import logging
 import os
 import queue
+import select
+import signal
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -119,6 +121,7 @@ class _Session:
         self.initialized = False  # init command written; live updates may follow
         self.stop_requested = False
         self.finished_sent = False
+        self.done = threading.Event()  # _finish has completed
         self.threads: List[threading.Thread] = []
         self.pending: Dict[int, "queue.Queue"] = {}
         self.last_stack: List[StackFrame] = []
@@ -134,6 +137,9 @@ class IdleNextDebugger:
         self._event_queue = queue.Queue()
         self._on_event: Optional[Callable[[DebugEvent], None]] = None
         self._emit_lock = threading.Lock()
+        # Called by an output reader before it reads its pipe; it blocks up to
+        # ``timeout`` seconds and returns True once the consumer has room.
+        self._output_throttle: Optional[Callable[[float], bool]] = None
         self._session: Optional[_Session] = None
         self._running = False
         self._ids = itertools.count(1)
@@ -146,6 +152,16 @@ class IdleNextDebugger:
     def set_event_callback(self, callback: Callable[[DebugEvent], None]) -> None:
         """Set callback for debug events (called from reader threads)."""
         self._on_event = callback
+
+    def set_output_throttle(self, wait_for_room: Callable[[float], bool]) -> None:
+        """Back-pressure for debuggee output.
+
+        ``wait_for_room(timeout)`` is called from the output reader threads
+        before each read of the debuggee's pipes. While it returns False the
+        pipes are left unread, so a program that prints faster than the UI
+        shows blocks in its own write instead of filling memory.
+        """
+        self._output_throttle = wait_for_room
 
     def get_event(self, timeout: Optional[float] = None) -> Optional[DebugEvent]:
         """Get next buffered event (only buffered when no callback is set)."""
@@ -196,19 +212,57 @@ class IdleNextDebugger:
             except (OSError, ValueError):  # child gone / pipe closed
                 return False
 
+    def _emit_output(self, s: _Session, stream: str, text: str) -> None:
+        """Emit output unless Stop was pressed (checked under the emit lock)."""
+        with self._emit_lock:
+            if s.stop_requested or not self._on_event:
+                if not self._on_event:
+                    self._event_queue.put(DebugEvent(type="output", stream=stream, text=text))
+                return
+            try:
+                self._on_event(DebugEvent(type="output", stream=stream, text=text))
+            except Exception:
+                logger.exception("debug event callback failed")
+
+    @staticmethod
+    def _readable(fd: int, timeout: float) -> bool:
+        """True if ``fd`` has data or EOF; always True where select cannot watch pipes."""
+        if os.name != "posix":
+            return True
+        try:
+            return bool(select.select([fd], [], [], timeout)[0])
+        except (OSError, ValueError):
+            return True
+
     def _read_output(self, s: _Session, pipe, stream: str) -> None:
+        """Forward one output pipe until EOF.
+
+        Ends early when the debuggee is gone and the pipe holds nothing more,
+        so a background process that inherited the pipe cannot keep the
+        session open. After Stop everything still in the pipe is discarded.
+        """
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        fd = pipe.fileno()
+        throttle = self._output_throttle
         try:
             while True:
-                chunk = os.read(pipe.fileno(), 65536)
+                while throttle is not None and not s.stop_requested and not throttle(0.1):
+                    pass
+                if not self._readable(fd, 0.1):
+                    if s.proc.poll() is not None:
+                        break
+                    continue
+                chunk = os.read(fd, 65536)
                 if not chunk:
                     break
+                if s.stop_requested:
+                    continue
                 text = dec.decode(chunk)
                 if text:
-                    self._emit(DebugEvent(type="output", stream=stream, text=text))
+                    self._emit_output(s, stream, text)
             tail = dec.decode(b"", final=True)
-            if tail:
-                self._emit(DebugEvent(type="output", stream=stream, text=tail))
+            if tail and not s.stop_requested:
+                self._emit_output(s, stream, tail)
         except (OSError, ValueError):
             pass
         finally:
@@ -233,7 +287,10 @@ class IdleNextDebugger:
         except (OSError, ValueError):
             pass
         finally:
-            self._finish(s)
+            try:
+                self._finish(s)
+            finally:
+                s.done.set()
 
     def _dispatch(self, s: _Session, msg: dict) -> None:
         kind = msg["type"]
@@ -263,9 +320,12 @@ class IdleNextDebugger:
     def _finish(self, s: _Session) -> None:
         """Reap the child, drain its output, then emit 'stopped'/'finished'."""
         self._terminate(s.proc)
+        # Output readers end once the pipes are drained (see _read_output); a
+        # slow consumer can hold them back, so wait for them rather than let
+        # 'finished' overtake output.
         for t in s.threads:
             if t is not threading.current_thread():
-                t.join(timeout=2.0)
+                t.join(timeout=30.0)
         try:
             s.evt_r.close()
         except OSError:
@@ -360,7 +420,11 @@ class IdleNextDebugger:
 
     def _launch(self, init: dict) -> None:
         if self._session is not None:
+            old = self._session
             self.stop()
+            # The old session's last events must reach the consumer before the
+            # new session's first ones.
+            old.done.wait(5.0)
         cwd = os.path.dirname(init["path"]) if init.get("path") else None
         # Resolved once per session: a running session keeps its interpreter
         # even if the choice changes. Raises InterpreterMissing if it is gone.
@@ -376,6 +440,8 @@ class IdleNextDebugger:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, pass_fds=(cmd_r, evt_w),
                 cwd=cwd, env=env,
+                # Its own session and process group: Stop ends the whole group.
+                start_new_session=(os.name == "posix"),
             )
         except BaseException:
             for fd in (cmd_r, cmd_w, evt_r, evt_w):
@@ -429,20 +495,38 @@ class IdleNextDebugger:
         if s is not None:
             self._close_stdin(s)
 
+    @staticmethod
+    def _kill_group(proc: subprocess.Popen) -> None:
+        """Kill the debuggee and everything it started in its process group."""
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (OSError, ProcessLookupError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
     def stop(self) -> None:
-        """Kill the debuggee (terminate, then kill) and wait for cleanup."""
+        """Kill the debuggee and its process group; returns without waiting.
+
+        Output not yet delivered is dropped. The reader threads finish the
+        cleanup and then emit 'stopped' and 'finished' (see wait_finished).
+        """
         s = self._session
-        if s is None:
-            return
+        if s is None or s.finished_sent or s.proc.poll() is not None:
+            return  # nothing running; a dead leader's pid may already be reused
         s.stop_requested = True
         s.paused = False
-        self._terminate(s.proc, grace=0)
-        reader = s.threads[-1] if s.threads else None
-        if reader is not None and reader is not threading.current_thread():
-            reader.join(timeout=3.0)
-        if s.proc.poll() is not None:
-            self._session = None
-            self._running = False
+        self._kill_group(s.proc)
+        with self._emit_lock:
+            pass  # an output callback that began before Stop has returned
+        try:
+            s.proc.wait(timeout=0.1)  # SIGKILL: a moment, only to reap it
+        except subprocess.TimeoutExpired:
+            pass
 
     def _resume(self, cmd: str) -> None:
         s = self._session
@@ -489,8 +573,14 @@ class IdleNextDebugger:
 
     @property
     def is_running(self) -> bool:
-        """Check if a debug session is active."""
-        return self._running
+        """Check if a debug session is active (False as soon as Stop was pressed)."""
+        s = self._session
+        return self._running and not (s is not None and s.stop_requested)
+
+    def wait_finished(self, timeout: float) -> bool:
+        """Wait until a stopped or ended session has emitted its last event."""
+        s = self._session
+        return s is None or s.done.wait(timeout)
 
     def get_locals(self) -> Dict[str, str]:
         """Locals (name -> repr) of the innermost frame at the last pause."""
