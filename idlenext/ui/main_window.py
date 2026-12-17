@@ -258,6 +258,7 @@ class MainWindow(ttk.Frame):
             on_step_out=self._debug_step_out,
             on_continue=self._debug_continue,
             on_stop=self._stop_debug,
+            on_stack_select=self._debug_stack_select,
         )
 
         # Center area - vertical paned window (editor | shell)
@@ -1311,13 +1312,7 @@ class MainWindow(ttk.Frame):
 
         elif event.type == 'line':
             # Open file and show line (skip pseudo-files like "<string>")
-            self._clear_debug_marks()  # a single arrow, wherever the program is now
-            if event.filename and os.path.isfile(event.filename):
-                self._open_file(event.filename)
-            editor = self._get_current_editor()
-            if editor:
-                editor.goto_line(event.lineno)
-                editor.set_current_debug_line(event.lineno)
+            self._show_debug_position(event.filename, event.lineno)
             self.status_bar.set_debug_state(
                 f"Debugging \u2014 paused at line {event.lineno}")
 
@@ -1337,6 +1332,22 @@ class MainWindow(ttk.Frame):
         self.shell.set_stdin_target()
         self.status_bar.set_debug_state(None)
         self._clear_debug_marks()
+
+    def _show_debug_position(self, filename: str, lineno: int) -> None:
+        """Open filename, scroll to lineno and put the one execution arrow there."""
+        self._clear_debug_marks()  # a single arrow, wherever the program is now
+        if filename and os.path.isfile(filename):
+            self._open_file(filename)
+        editor = self._get_current_editor()
+        if editor:
+            editor.goto_line(lineno)
+            editor.set_current_debug_line(lineno)
+
+    def _debug_stack_select(self, _row: int) -> None:
+        """A call stack row was clicked: show that frame's file, line and variables."""
+        frame = self.debug_panel.selected_frame()
+        if frame is not None:
+            self._show_debug_position(frame.filename, frame.lineno)
 
     def _clear_debug_marks(self) -> None:
         for editor in self._editors.values():

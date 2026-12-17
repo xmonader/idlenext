@@ -91,3 +91,41 @@ def test_paused_line_is_highlighted_in_theme_colour(env, tmp_path):
     assert not main_ed.text.tag_ranges("debug_line")
     win._stop_debug()
     assert not win._get_current_editor().text.tag_ranges("debug_line")
+
+
+def local_names(win):
+    tree = win.debug_panel.variables_tree
+    locals_node = tree.get_children()[0]
+    return [tree.item(c, "text") for c in tree.get_children(locals_node)]
+
+
+def select_stack_row(win, row):
+    """Select a row the way a click does: virtual events need a mapped window."""
+    win.winfo_toplevel().deiconify()
+    win.update()
+    box = win.debug_panel.stack_list
+    box.selection_clear(0, tk.END)
+    box.selection_set(row)
+    box.event_generate("<<ListboxSelect>>")
+    win.update()
+
+
+def test_clicking_a_stack_frame_opens_its_file_line_and_variables(env, tmp_path):
+    root, win, _ = start_in_main(env, tmp_path)
+    win._debug_step()
+    pump(root, lambda: current(win) == ("helper.py", 2), what="step into helper.py")
+    win._debug_step()
+    pump(root, lambda: current(win) == ("helper.py", 3), what="second step")
+    assert local_names(win) == ["a"]
+    assert win.debug_panel.stack_list.get(0, tk.END)[0].startswith("f (helper.py")
+
+    select_stack_row(win, 1)  # innermost first: row 1 is the <module> caller
+    assert current(win) == ("main.py", 2)
+    assert arrows(win) == ["main.py"]
+    assert "helper" in local_names(win) and "a" not in local_names(win)
+    ed = win._get_current_editor()
+    assert ed.get_cursor_position()[0] == 2
+
+    select_stack_row(win, 0)
+    assert current(win) == ("helper.py", 3)
+    assert local_names(win) == ["a"]

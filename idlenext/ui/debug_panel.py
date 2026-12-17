@@ -213,6 +213,18 @@ class DebugPanel(ttk.Frame):
 
     # Public API
 
+    def selected_frame_index(self) -> Optional[int]:
+        """Index of the selected call stack row in the event's stack (outermost first)."""
+        selection = self.stack_list.curselection()
+        if selection and 0 <= selection[0] < len(self._stack):
+            return len(self._stack) - 1 - selection[0]
+        return None
+
+    def selected_frame(self) -> Optional[StackFrame]:
+        """The selected call stack frame, if any."""
+        index = self.selected_frame_index()
+        return None if index is None else self._stack[index]
+
     def set_callbacks(self, on_step: Callable = None, on_step_over: Callable = None,
                       on_step_out: Callable = None, on_continue: Callable = None,
                       on_stop: Callable = None, on_stack_select: Callable = None) -> None:
