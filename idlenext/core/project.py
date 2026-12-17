@@ -14,7 +14,9 @@ from idlenext.core.utils import atomic_write_text, get_config_dir, is_python_fil
 
 logger = logging.getLogger(__name__)
 
-_LOCK_WAIT_SECONDS = 10.0
+# Saves run on the Tk thread and hold the lock for milliseconds: waiting longer
+# would freeze the window behind one that is stuck
+_LOCK_WAIT_SECONDS = 0.5
 _LOCK_POLL_SECONDS = 0.02
 _Breakpoints = Dict[str, Dict[int, Dict[str, Any]]]
 
