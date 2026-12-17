@@ -318,3 +318,51 @@ class TestRecoveryStore:
         s.write("tab_1", {"path": None, "text": "x"})
         s.close()
         assert list((tmp_path / "r").iterdir()) == []
+
+
+class TestPlatformsWithoutFcntl:
+    def test_app_imports_when_fcntl_is_missing(self):
+        code = ("import sys; sys.modules['fcntl'] = None; "
+                "import idlenext.app, idlenext.core.recovery as r; print(r._BACKEND)")
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+        r = subprocess.run([sys.executable, "-c", code], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[-400:]
+        assert r.stdout.strip() in ("msvcrt", "None")
+
+    def test_without_any_lock_module_copies_are_written_but_others_untouched(
+            self, tmp_path, monkeypatch):
+        from idlenext.core import recovery
+        monkeypatch.setattr(recovery, "_BACKEND", None)
+        theirs = tmp_path / "r" / "999-aaaa.tab_1.json"
+        theirs.parent.mkdir()
+        theirs.write_text(json.dumps({"text": "other instance"}))
+        s = RecoveryStore(tmp_path / "r")
+        s.write("tab_1", {"path": None, "text": "mine"})
+        assert s.claim_orphans() == []
+        s.close()
+        assert theirs.exists()
+        assert not any(p.name.startswith(s.instance) for p in (tmp_path / "r").iterdir())
+
+    def test_msvcrt_backend_locks_first_byte_and_releases_before_unlinking(
+            self, tmp_path, monkeypatch):
+        from idlenext.core import recovery
+        events = []
+
+        class FakeMsvcrt:
+            LK_NBLCK, LK_UNLCK = 2, 0
+
+            @staticmethod
+            def locking(fd, mode, nbytes):
+                events.append(("lock" if mode == 2 else "unlock", nbytes))
+
+        monkeypatch.setattr(recovery, "_BACKEND", "msvcrt")
+        monkeypatch.setattr(recovery, "msvcrt", FakeMsvcrt, raising=False)
+        real_unlink = recovery._unlink
+        monkeypatch.setattr(recovery, "_unlink",
+                            lambda p: (events.append(("unlink", p.suffix)), real_unlink(p)))
+        s = RecoveryStore(tmp_path / "r")
+        s.write("tab_1", {"path": None, "text": "x"})
+        s.close()
+        assert events[0] == ("lock", 1)
+        assert events.index(("unlock", 1)) < events.index(("unlink", ".lock"))

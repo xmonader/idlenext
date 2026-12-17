@@ -7,7 +7,6 @@ a lock that can be taken means the instance is gone and its copies are
 leftovers. A live instance's files are never listed, claimed or deleted.
 """
 
-import fcntl
 import json
 import logging
 import os
@@ -21,6 +20,18 @@ from typing import Dict, List, Optional, Tuple
 
 from idlenext.core.utils import get_config_dir
 
+try:
+    import fcntl
+    _BACKEND: Optional[str] = "fcntl"
+except ImportError:
+    fcntl = None
+    try:
+        import msvcrt
+        _BACKEND = "msvcrt"
+    except ImportError:
+        msvcrt = None
+        _BACKEND = None
+
 logger = logging.getLogger(__name__)
 
 _STALE_TMP_SECONDS = 3600
@@ -31,15 +42,61 @@ def _lock_path(directory: Path, instance: str) -> Path:
     return directory / f"{instance}.lock"
 
 
+def _lock_fd(fd: int) -> bool:
+    """Take an exclusive, non-blocking lock tied to ``fd``; False if another process holds it.
+
+    The operating system drops the lock when the process dies. With no
+    locking available the lock "succeeds", but then ``claim_orphans`` never
+    claims anything, so another instance's files are never touched.
+    """
+    if _BACKEND == "fcntl":
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    elif _BACKEND == "msvcrt":
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+    return True
+
+
+def _unlock_fd(fd: int) -> None:
+    if _BACKEND == "msvcrt":
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+    os.close(fd)
+
+
 def _try_lock(path: Path) -> Optional[int]:
     """Open ``path`` and take an exclusive lock; None if another process holds it."""
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not _lock_fd(fd):
         os.close(fd)
         return None
     return fd
+
+
+def _drop_lock_file(path: Path, fd: Optional[int]) -> None:
+    """Remove a lock file and release its lock.
+
+    On POSIX the file is unlinked while still locked, so nobody can claim it
+    in between. Windows cannot delete a locked or open file, so there the
+    lock is released first.
+    """
+    if _BACKEND == "msvcrt":
+        if fd is not None:
+            _unlock_fd(fd)
+        _unlink(path)
+    else:
+        _unlink(path)
+        if fd is not None:
+            _unlock_fd(fd)
 
 
 @dataclass
@@ -55,10 +112,8 @@ class Orphan:
         """Delete the copies and the dead instance's lock file."""
         for path, _ in self.files:
             _unlink(path)
-        _unlink(_lock_path(self.directory, self.instance))
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        fd, self._fd = self._fd, None
+        _drop_lock_file(_lock_path(self.directory, self.instance), fd)
 
 
 def _unlink(path: Path) -> None:
@@ -123,13 +178,13 @@ class RecoveryStore:
         """Clean exit: delete this instance's copies and release its lock."""
         for key in list(self._keys):
             self.remove(key)
-        self.release()
-        _unlink(_lock_path(self.directory, self.instance))
+        fd, self._lock_fd = self._lock_fd, None
+        _drop_lock_file(_lock_path(self.directory, self.instance), fd)
 
     def release(self) -> None:
         """Drop the lock but keep the copies, as a crash would."""
         if self._lock_fd is not None:
-            os.close(self._lock_fd)
+            _unlock_fd(self._lock_fd)
             self._lock_fd = None
 
     def claim_orphans(self) -> List[Orphan]:
@@ -138,8 +193,8 @@ class RecoveryStore:
         The caller owns the returned orphans until ``discard()``: no other
         starting instance can claim them meanwhile.
         """
-        if not self.directory.is_dir():
-            return []
+        if _BACKEND is None or not self.directory.is_dir():
+            return []  # without locks a live instance cannot be told from a dead one
         by_instance: Dict[str, List[Path]] = {}
         for entry in self.directory.iterdir():
             name = entry.name
