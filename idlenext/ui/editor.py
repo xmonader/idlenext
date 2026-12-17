@@ -18,6 +18,7 @@ from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui import design
 from idlenext.ui.design import SP_1, SP_2, SP_3, SP_4
 from idlenext.ui.minimap import Minimap, _mix
+from idlenext.ui.calltips import CalltipController
 from idlenext.ui.diagnostics_view import EditorDiagnostics
 
 
@@ -281,6 +282,7 @@ class CodeEditor(ttk.Frame):
             on_select=self._on_completion_select
         )
         self._calltip_popup = CalltipPopup(self.text)
+        self._calltips = CalltipController(self)
         self.diagnostics = EditorDiagnostics(self)
 
         # Snippet expansion state
@@ -452,6 +454,7 @@ class CodeEditor(ttk.Frame):
             self._completion_poll = None
         self._completer.shutdown()
         self.diagnostics.destroy()
+        self._calltips.destroy()
         try:
             self._toplevel.unbind(design.APPEARANCE_EVENT, self._appearance_bind)
         except (tk.TclError, AttributeError):
@@ -585,6 +588,9 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<KeyRelease-bracketright>", self._on_bracket)
         self.text.bind("<KeyRelease-parenleft>", self._on_bracket)
         self.text.bind("<KeyRelease-parenright>", self._on_bracket)
+        self.text.bind("<KeyRelease-parenleft>", self._calltips.typed_open_or_comma, add="+")
+        self.text.bind("<KeyRelease-comma>", self._calltips.typed_open_or_comma, add="+")
+        self.text.bind("<KeyRelease-parenright>", self._calltips.typed_close, add="+")
         self.text.bind("<KeyRelease-braceleft>", self._on_bracket)
         self.text.bind("<KeyRelease-braceright>", self._on_bracket)
 
@@ -801,7 +807,7 @@ class CodeEditor(ttk.Frame):
         # Hide popups and cancel snippet on Escape
         if event.keysym in ('Escape',):
             self._completion_popup.hide()
-            self._calltip_popup.hide()
+            self._calltips.dismiss()
             self._cancel_snippet()
 
         return None
@@ -1068,6 +1074,7 @@ class CodeEditor(ttk.Frame):
         self.line_numbers.set_cursor_line(
             int(self.text.index("insert").split(".")[0]))
         self.diagnostics.cursor_moved()
+        self._calltips.cursor_moved()
 
         # Update bracket matching
         self._highlighter.match_brackets()
@@ -1112,7 +1119,7 @@ class CodeEditor(ttk.Frame):
         self._completion_req += 1  # drop any request still in flight
         self._completion_ctx = None
         self._completion_popup.hide()
-        self._calltip_popup.hide()
+        self._calltips.dismiss()
 
     def _trigger_completion(self, event, explicit: bool = False) -> str:
         """Trigger code completion (auto triggers honour the auto_complete preference)."""

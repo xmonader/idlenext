@@ -52,6 +52,18 @@ class Completion:
         return icons.get(self.type, '?')
 
 
+MAX_SIGNATURES = 3  # overloaded functions can have dozens; show the first few
+
+
+@dataclass
+class CallSignature:
+    """One signature for a call tip: parameters as written, and the active one."""
+    name: str
+    params: List[str]
+    index: Optional[int] = None  # parameter the cursor is on, if known
+    bracket: Optional[Tuple[int, int]] = None  # (line, column) of the call's "("
+
+
 class Completer:
     """Code completion provider.
 
@@ -73,7 +85,9 @@ class Completer:
         self._worker: Optional[threading.Thread] = None
         self._cond = threading.Condition()
         self._pending: Optional[tuple] = None
+        self._pending_sig: Optional[tuple] = None
         self._results: "queue.Queue" = queue.Queue()
+        self._sig_results: "queue.Queue" = queue.Queue()
         self._closed = False
 
         # Basic completions for fallback
@@ -89,15 +103,16 @@ class Completer:
         if not self._jedi_available:
             return
 
-        if path and os.path.isdir(path):
-            self._project_path = path
-            try:
-                self._project = jedi.Project(path=path)
-            except Exception:
+        with self._jedi_lock:
+            if path and os.path.isdir(path):
+                self._project_path = path
+                try:
+                    self._project = jedi.Project(path=path)
+                except Exception:
+                    self._project = None
+            else:
+                self._project_path = None
                 self._project = None
-        else:
-            self._project_path = None
-            self._project = None
 
     def _get_project_for_file(self, filepath: Optional[str]):
         """Get a Jedi project for the given file.
@@ -155,11 +170,37 @@ class Completer:
             if self._closed:
                 return
             self._pending = (request_id, source, line, column, filepath)
-            if self._worker is None:
-                self._worker = threading.Thread(
-                    target=self._worker_loop, name="idlenext-completion", daemon=True)
-                self._worker.start()
+            self._ensure_worker()
             self._cond.notify()
+
+    def submit_signatures(self, request_id: int, source: str, line: int, column: int,
+                          filepath: Optional[str] = None) -> None:
+        """Queue a call-tip request on the same worker (never blocks).
+
+        It has its own slot, so it neither replaces nor is replaced by a
+        completion request; a waiting completion request runs first.
+        """
+        with self._cond:
+            if self._closed:
+                return
+            self._pending_sig = (request_id, source, line, column, filepath)
+            self._ensure_worker()
+            self._cond.notify()
+
+    def poll_signature_results(self) -> List[Tuple[int, List[CallSignature]]]:
+        """Drain finished call-tip requests as (request_id, signatures)."""
+        out = []
+        while True:
+            try:
+                out.append(self._sig_results.get_nowait())
+            except queue.Empty:
+                return out
+
+    def _ensure_worker(self) -> None:
+        if self._worker is None:
+            self._worker = threading.Thread(
+                target=self._worker_loop, name="idlenext-completion", daemon=True)
+            self._worker.start()
 
     def poll_results(self) -> List[Tuple[int, List[Completion]]]:
         """Drain finished requests as (request_id, completions), oldest first."""
@@ -175,18 +216,29 @@ class Completer:
         with self._cond:
             self._closed = True
             self._pending = None
+            self._pending_sig = None
             self._cond.notify_all()
 
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
-                while self._pending is None and not self._closed:
+                while self._pending is None and self._pending_sig is None and not self._closed:
                     self._cond.wait()
                 if self._closed:
                     return
                 request = self._pending
                 self._pending = None
+                if request is None:
+                    request = self._pending_sig
+                    self._pending_sig = None
+                    sig_request = True
+                else:
+                    sig_request = False
             request_id, source, line, column, filepath = request
+            if sig_request:
+                self._sig_results.put(
+                    (request_id, self.get_signatures(source, line, column, filepath)))
+                continue
             try:
                 result = self.get_completions(source, line, column, filepath)
             except Exception:
@@ -333,8 +385,8 @@ class Completer:
         return results
 
     def get_signatures(self, source: str, line: int, column: int,
-                       filepath: Optional[str] = None) -> List[str]:
-        """Get function signatures (calltips) at the given position.
+                       filepath: Optional[str] = None) -> List[CallSignature]:
+        """Get the signatures of the call the cursor is inside (for call tips).
 
         Args:
             source: Full source code
@@ -343,7 +395,8 @@ class Completer:
             filepath: Optional file path
 
         Returns:
-            List of signature strings
+            Up to MAX_SIGNATURES CallSignature objects, empty when the cursor is
+            not inside a call or Jedi is unavailable
         """
         if not self._jedi_available:
             return []
@@ -352,29 +405,17 @@ class Completer:
             with self._jedi_lock:
                 project = self._get_project_for_file(filepath)
                 script = jedi.Script(source, path=filepath, project=project)
-                signatures = script.get_signatures(line, column)
-
-            results = []
-            for sig in signatures:
-                # Build signature string
-                params = []
-                for p in sig.params:
-                    param_str = p.name
-                    if p.description:
-                        param_str = p.description
-                    params.append(param_str)
-
-                # Highlight current parameter
-                current_idx = sig.index
-                if current_idx is not None and 0 <= current_idx < len(params):
-                    params[current_idx] = f"**{params[current_idx]}**"
-
-                sig_str = f"{sig.name}({', '.join(params)})"
-                results.append(sig_str)
-
+                results = []
+                for sig in script.get_signatures(line, column)[:MAX_SIGNATURES]:
+                    params = [p.description[6:] if p.description.startswith("param ")
+                              else (p.description or p.name) for p in sig.params]
+                    index = sig.index
+                    if index is not None and not 0 <= index < len(params):
+                        index = None
+                    results.append(CallSignature(sig.name, params, index, sig.bracket_start))
             return results
-
         except Exception:
+            logger.debug("Jedi signature lookup failed", exc_info=True)
             return []
 
     def get_docstring(self, source: str, line: int, column: int,
@@ -394,15 +435,15 @@ class Completer:
             return None
 
         try:
-            project = self._get_project_for_file(filepath)
-            script = jedi.Script(source, path=filepath, project=project)
-            names = script.goto(line, column)
-
-            if names:
-                return names[0].docstring()
+            with self._jedi_lock:
+                project = self._get_project_for_file(filepath)
+                script = jedi.Script(source, path=filepath, project=project)
+                names = script.goto(line, column)
+                if names:
+                    return names[0].docstring()
 
         except Exception:
-            pass
+            logger.debug("Jedi docstring lookup failed", exc_info=True)
 
         return None
 
@@ -423,17 +464,17 @@ class Completer:
             return None
 
         try:
-            project = self._get_project_for_file(filepath)
-            script = jedi.Script(source, path=filepath, project=project)
-            definitions = script.goto(line, column)
-
-            if definitions:
-                d = definitions[0]
-                if d.module_path:
-                    return (str(d.module_path), d.line, d.column)
+            with self._jedi_lock:
+                project = self._get_project_for_file(filepath)
+                script = jedi.Script(source, path=filepath, project=project)
+                definitions = script.goto(line, column)
+                if definitions:
+                    d = definitions[0]
+                    if d.module_path and d.line is not None:
+                        return (str(d.module_path), d.line, d.column or 0)
 
         except Exception:
-            pass
+            logger.debug("Jedi definition lookup failed", exc_info=True)
 
         return None
 
@@ -454,16 +495,15 @@ class Completer:
             return []
 
         try:
-            project = self._get_project_for_file(filepath)
-            script = jedi.Script(source, path=filepath, project=project)
-            references = script.get_references(line, column)
-
-            results = []
-            for ref in references:
-                if ref.module_path:
-                    results.append((str(ref.module_path), ref.line, ref.column))
-
-            return results
+            with self._jedi_lock:
+                project = self._get_project_for_file(filepath)
+                script = jedi.Script(source, path=filepath, project=project)
+                results = []
+                for ref in script.get_references(line, column):
+                    if ref.module_path and ref.line is not None:
+                        results.append((str(ref.module_path), ref.line, ref.column or 0))
+                return results
 
         except Exception:
+            logger.debug("Jedi reference lookup failed", exc_info=True)
             return []

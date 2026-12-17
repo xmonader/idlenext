@@ -82,10 +82,22 @@ def test_popup_caps_rows_and_shows_scrollbar_only_when_needed(root):
 
 
 def test_calltip_bolds_current_parameter(root):
+    from idlenext.services.completion.completer import CallSignature
     from idlenext.services.completion.popup import CalltipPopup
     tip = CalltipPopup(root)
-    tip.show(["open(file, **mode**, buffering)"], 5, 5)
+    tip.show([CallSignature("open", ["file", "mode", "buffering"], 1)], 5, 5)
     r = tip.text.tag_ranges("param")
     assert tip.text.get(r[0], r[1]) == "mode"
-    assert "**" not in tip.text.get("1.0", "end")
+    assert tip.text.get("1.0", "end-1c") == "open(file, mode, buffering)"
+    tip.hide()
+
+
+def test_calltip_keeps_star_parameters_intact(root):
+    from idlenext.services.completion.completer import CallSignature
+    from idlenext.services.completion.popup import CalltipPopup
+    tip = CalltipPopup(root)
+    tip.show([CallSignature("f", ["a", "*args", "**kw"], 2)], 5, 5)
+    r = tip.text.tag_ranges("param")
+    assert tip.text.get(r[0], r[1]) == "**kw"
+    assert tip.text.get("1.0", "end-1c") == "f(a, *args, **kw)"
     tip.hide()

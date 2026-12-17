@@ -271,3 +271,70 @@ def test_project_is_cached_per_root(tmp_path):
     (tmp_path / "pyproject.toml").write_text("")
     f = str(tmp_path / "m.py")
     assert c._get_project_for_file(f) is c._get_project_for_file(f)
+
+
+class TestJediLock:
+    """Every Jedi entry point of the Completer is serialized by one lock."""
+
+    def test_no_two_threads_are_inside_jedi_at_once(self, monkeypatch):
+        import threading
+        import time
+        from idlenext.services.completion import completer as mod
+
+        inside = []
+        peak = [0]
+        guard = threading.Lock()
+
+        class FakeName:
+            module_path = "/x/a.py"
+            line = 1
+            column = 0
+            name = "n"
+            params = []
+            index = None
+            bracket_start = None
+
+            def docstring(self):
+                return "doc"
+
+        class FakeScript:
+            def __init__(self, *a, **k):
+                pass
+
+            def _enter(self):
+                with guard:
+                    inside.append(1)
+                    peak[0] = max(peak[0], len(inside))
+                time.sleep(0.05)
+                with guard:
+                    inside.pop()
+                return [FakeName()]
+
+            goto = lambda self, *a: self._enter()  # noqa: E731
+            get_references = lambda self, *a: self._enter()  # noqa: E731
+            get_signatures = lambda self, *a: self._enter()  # noqa: E731
+            complete = lambda self, *a: []  # noqa: E731
+
+        class FakeJedi:
+            Script = FakeScript
+
+            class Project:
+                def __init__(self, path=None):
+                    time.sleep(0.02)
+
+        monkeypatch.setattr(mod, "jedi", FakeJedi, raising=False)
+        c = mod.Completer()
+        c._jedi_available = True
+        calls = [
+            lambda: c.get_docstring("x", 1, 0, "/x/a.py"),
+            lambda: c.get_definition("x", 1, 0, "/x/a.py"),
+            lambda: c.get_references("x", 1, 0, "/x/a.py"),
+            lambda: c.get_signatures("x", 1, 0, "/x/a.py"),
+            lambda: c.set_project_path("/tmp"),
+        ]
+        threads = [threading.Thread(target=f) for f in calls * 3]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert peak[0] == 1

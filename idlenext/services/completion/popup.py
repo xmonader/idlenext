@@ -1,11 +1,10 @@
 """Completion popup and calltip widgets (themed, code font)."""
 
-import re
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional
 
-from idlenext.services.completion.completer import Completion
+from idlenext.services.completion.completer import CallSignature, Completion
 from idlenext.ui import design
 from idlenext.ui.widgets import register_themed, tint
 
@@ -285,11 +284,9 @@ class CompletionPopup(tk.Toplevel):
 class CalltipPopup(tk.Toplevel):
     """Popup window for function signatures (calltips).
 
-    Signatures mark the current parameter as ``**param**``; it is drawn bold in
-    the accent colour.
+    The parameter at ``CallSignature.index`` is drawn bold in the accent colour.
+    The window never takes keyboard focus.
     """
-
-    _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
     def __init__(self, parent):
         """Initialize the calltip popup."""
@@ -317,13 +314,16 @@ class CalltipPopup(tk.Toplevel):
         self.text.tag_configure("param", foreground=t["accent_text"],
                                 font=(code.cget("family"), code.cget("size"), "bold"))
 
-    def show(self, signatures: List[str], x: int, y: int):
-        """Show calltip with signatures.
+    def show(self, signatures: List[CallSignature], x: int, y: int,
+             line_top: Optional[int] = None):
+        """Show the call tip.
 
         Args:
-            signatures: List of signature strings
+            signatures: Signatures to list, one per line
             x: Screen x coordinate
-            y: Screen y coordinate
+            y: Screen y coordinate of the top edge when placed below
+            line_top: Screen y of the top of the cursor line; when given the tip
+                sits above that line so it never covers the completion popup
         """
         if not signatures:
             self.hide()
@@ -336,19 +336,22 @@ class CalltipPopup(tk.Toplevel):
         for n, sig in enumerate(signatures):
             if n:
                 t.insert("end", "\n")
-            pos = 0
-            plain = 0
-            for m in self._BOLD.finditer(sig):
-                t.insert("end", sig[pos:m.start()])
-                t.insert("end", m.group(1), "param")
-                plain += (m.start() - pos) + len(m.group(1))
-                pos = m.end()
-            t.insert("end", sig[pos:])
-            widest = max(widest, plain + len(sig) - pos)
+            t.insert("end", f"{sig.name}(")
+            width = len(sig.name) + 1
+            for i, param in enumerate(sig.params):
+                if i:
+                    t.insert("end", ", ")
+                    width += 2
+                t.insert("end", param, "param" if i == sig.index else "")
+                width += len(param)
+            t.insert("end", ")")
+            widest = max(widest, width + 1)
         t.configure(state="disabled", width=min(max(widest, 10), 100), height=len(signatures))
 
         self.update_idletasks()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        if line_top is not None and line_top - self.winfo_reqheight() >= 0:
+            y = line_top - self.winfo_reqheight() - 2
         x = max(0, min(x, sw - self.winfo_reqwidth()))
         y = max(0, min(y, sh - self.winfo_reqheight()))
         self.geometry(f"+{x}+{y}")
