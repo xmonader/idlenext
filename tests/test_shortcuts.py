@@ -141,3 +141,12 @@ def test_menu_toggle_comment_comments_the_current_line(env):
     assert ed.get_text() == "# x = 1\n"
     win._toggle_comment()
     assert ed.get_text() == "x = 1\n"
+
+
+def test_apply_pushes_display_preferences_to_open_editors(env):
+    root, win = env
+    ed = win._get_current_editor()
+    win.settings.set("show_line_numbers", False, save=False)
+    win._apply_theme()  # what the preferences dialog's Apply calls
+    root.update()
+    assert not ed.line_numbers.winfo_ismapped()

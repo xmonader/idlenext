@@ -390,6 +390,7 @@ class MainWindow(ttk.Frame):
         # Apply to all editors
         for editor in self._editors.values():
             editor.set_theme(theme)
+            editor.apply_settings()
 
         # Apply to shell
         self.shell.set_theme(theme)

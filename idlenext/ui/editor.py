@@ -247,6 +247,7 @@ class CodeEditor(ttk.Frame):
         self._bind_events()
         self._cursor_sync_pending = False
         self._install_lines_proxy()
+        self.apply_settings()
 
         # Focus the text widget
         self.text.focus_set()
@@ -425,6 +426,19 @@ class CodeEditor(ttk.Frame):
             if self._undo_depth == 0:
                 self.text.edit_separator()
                 self.text.configure(autoseparators=True)
+
+    def apply_settings(self) -> None:
+        """Apply the display preferences (line numbers, current-line highlight)."""
+        def pref(key: str) -> bool:
+            return bool(self.settings.get(key, True)) if self.settings else True
+
+        if pref("show_line_numbers"):
+            self.line_numbers.grid()
+            self.line_numbers.redraw()
+        else:
+            self.line_numbers.grid_remove()
+        self._highlighter.current_line_enabled = pref("highlight_current_line")
+        self._highlighter.highlight_current_line()
 
     def _tab_width(self) -> int:
         width = self.settings.tab_width if self.settings else 4

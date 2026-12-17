@@ -120,3 +120,67 @@ def test_newline_ignores_colon_in_string_or_comment(root, ed):
     assert newline_after(root, ed, '    x = "a:"') == '    x = "a:"\n    '
     assert newline_after(root, ed, "    x = 1  # then:") == "    x = 1  # then:\n    "
     assert newline_after(root, ed, '    s = "#"; t = {1:') == '    s = "#"; t = {1:\n    '
+
+
+# --- display and editing preferences --------------------------------------
+
+from idlenext.core.settings import Settings  # noqa: E402
+
+
+@pytest.fixture
+def prefs_ed(root, tmp_path):
+    root.geometry("600x400")
+    settings = Settings(tmp_path / "s.json")
+    e = CodeEditor(root, settings=settings)
+    e.pack(fill="both", expand=True)
+    root.deiconify()
+    root.update()
+    e.text.focus_force()
+    root.update()
+    yield e, settings
+    if e.winfo_exists():
+        e.destroy()
+
+
+def test_auto_indent_off_gives_plain_newline(root, prefs_ed):
+    ed, settings = prefs_ed
+    settings.set("auto_indent", False, save=False)
+    assert newline_after(root, ed, "    if x:") == "    if x:\n"
+    settings.set("auto_indent", True, save=False)
+    assert newline_after(root, ed, "    if x:") == "    if x:\n        "
+
+
+def test_line_numbers_follow_preference_live_and_on_new_editors(root, prefs_ed):
+    ed, settings = prefs_ed
+    assert ed.line_numbers.winfo_ismapped()
+    settings.set("show_line_numbers", False, save=False)
+    ed.apply_settings()
+    root.update()
+    assert not ed.line_numbers.winfo_ismapped()
+    fresh = CodeEditor(root, settings=settings)
+    fresh.pack()
+    root.update()
+    assert not fresh.line_numbers.winfo_ismapped()
+    settings.set("show_line_numbers", True, save=False)
+    ed.apply_settings()
+    root.update()
+    assert ed.line_numbers.winfo_ismapped()
+    fresh.destroy()
+
+
+def test_current_line_highlight_follows_preference(root, prefs_ed):
+    ed, settings = prefs_ed
+    ed.set_text("a\nb\nc\n")
+    ed.text.mark_set("insert", "2.0")
+    press(root, ed, "<Key-Down>")
+    assert ed.text.tag_ranges("current_line")
+    settings.set("highlight_current_line", False, save=False)
+    ed.apply_settings()
+    assert not ed.text.tag_ranges("current_line")
+    press(root, ed, "<Key-Up>")
+    ed.text.event_generate("<KeyRelease-Up>")
+    root.update()
+    assert not ed.text.tag_ranges("current_line")
+    settings.set("highlight_current_line", True, save=False)
+    ed.apply_settings()
+    assert ed.text.tag_ranges("current_line")
