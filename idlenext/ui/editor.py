@@ -9,6 +9,7 @@ from tkinter import ttk
 from contextlib import contextmanager
 from typing import Optional, Callable, Set, List, Dict, Tuple
 
+from idlenext.core.utils import next_line_indent
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -175,6 +176,20 @@ class LineNumbers(tk.Canvas):
             self._on_breakpoint_toggle(line)
 
 
+# Bindtag that carries the app-wide shortcuts. It sits ahead of the Text class
+# tag so Tk's own Ctrl+O/H/F/N/Y behaviour never runs for an app shortcut.
+APP_SHORTCUT_TAG = "IdleNextShortcuts"
+
+
+def install_shortcut_tag(widget: tk.Misc) -> None:
+    """Put APP_SHORTCUT_TAG right before the widget's class tag."""
+    tags = list(widget.bindtags())
+    if APP_SHORTCUT_TAG in tags:
+        return
+    tags.insert(tags.index(widget.winfo_class()), APP_SHORTCUT_TAG)
+    widget.bindtags(tuple(tags))
+
+
 class CodeEditor(ttk.Frame):
     """Code editor widget with line numbers and syntax highlighting."""
 
@@ -232,6 +247,7 @@ class CodeEditor(ttk.Frame):
         self._bind_events()
         self._cursor_sync_pending = False
         self._install_lines_proxy()
+        self.apply_settings()
 
         # Focus the text widget
         self.text.focus_set()
@@ -411,6 +427,19 @@ class CodeEditor(ttk.Frame):
                 self.text.edit_separator()
                 self.text.configure(autoseparators=True)
 
+    def apply_settings(self) -> None:
+        """Apply the display preferences (line numbers, current-line highlight)."""
+        def pref(key: str) -> bool:
+            return bool(self.settings.get(key, True)) if self.settings else True
+
+        if pref("show_line_numbers"):
+            self.line_numbers.grid()
+            self.line_numbers.redraw()
+        else:
+            self.line_numbers.grid_remove()
+        self._highlighter.current_line_enabled = pref("highlight_current_line")
+        self._highlighter.highlight_current_line()
+
     def _tab_width(self) -> int:
         width = self.settings.tab_width if self.settings else 4
         return width if isinstance(width, int) and width > 0 else 4
@@ -471,6 +500,13 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Key>", self._on_key_press)
         self.text.bind("<Return>", self._on_return)
         self.text.bind("<Tab>", self._on_tab)
+        self.text.bind("<Shift-Tab>", self._on_dedent_key)
+        self.text.bind("<ISO_Left_Tab>", self._on_dedent_key)
+        self.text.bind("<Control-slash>", self._on_toggle_comment_key)
+        install_shortcut_tag(self.text)
+        # No app meaning; keep Tk's delete-char / kill-line out of the editor.
+        self.text.bind("<Control-d>", lambda e: "break")
+        self.text.bind("<Control-k>", lambda e: "break")
         self.text.bind("<BackSpace>", self._on_backspace)
 
         # Cursor movement
@@ -483,7 +519,9 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<KeyRelease-End>", self._on_cursor_change)
 
         # Completion triggers
-        self.text.bind("<Control-space>", self._trigger_completion)
+        self.text.bind("<Control-space>", self._on_ctrl_space)
+        self.text.bind("<Button-1>", self._on_text_click, add="+")
+        self.text.bind("<FocusOut>", self._on_text_focus_out, add="+")
         self.text.bind("<KeyRelease-period>", self._on_period)
 
         # Bracket matching
@@ -723,32 +761,26 @@ class CodeEditor(ttk.Frame):
         return "break"
 
     def _insert_newline_with_indent(self) -> None:
-        # Get current line
-        line_idx = self.text.index("insert linestart")
-        current_line = self.text.get(line_idx, "insert")
+        line_start = self.text.index("insert linestart")
+        current_line = self.text.get(line_start, "insert")
 
-        # Calculate indent
-        indent = ""
-        for char in current_line:
-            if char in ' \t':
-                indent += char
-            else:
-                break
-
-        # Increase indent after colon
-        if current_line.rstrip().endswith(':'):
+        auto_indent = self.settings.get("auto_indent", True) if self.settings else True
+        if not auto_indent:
+            indent = ""
+        elif "string" in self.text.tag_names(line_start):
+            # Inside a multi-line string: keep the indent, no block logic
+            indent = current_line[:len(current_line) - len(current_line.lstrip(' \t'))]
+        else:
             use_tabs = self.settings.get("use_tabs", False) if self.settings else False
-            if use_tabs:
-                indent += '\t'
-            else:
-                indent += ' ' * self._tab_width()
+            indent = next_line_indent(current_line, use_tabs, self._tab_width())
 
-        # Insert newline with indent
         self.text.insert("insert", "\n" + indent)
         self.text.see("insert")
 
     def _on_tab(self, event) -> None:
         """Handle tab key."""
+        if event is not None and event.state & 0x4:
+            return None  # Ctrl+Tab belongs to the tab switcher
         if self._completion_popup.is_visible():
             self._completion_popup.select_current()
             return "break"
@@ -778,6 +810,16 @@ class CodeEditor(ttk.Frame):
         else:
             self.text.insert("insert", " " * tab_width)
 
+        return "break"
+
+    def _on_dedent_key(self, event) -> Optional[str]:
+        if event.state & 0x4:
+            return None  # Ctrl+Shift+Tab belongs to the tab switcher
+        self.dedent_selection()
+        return "break"
+
+    def _on_toggle_comment_key(self, event) -> str:
+        self.toggle_comment()
         return "break"
 
     def _try_expand_snippet(self) -> bool:
@@ -990,9 +1032,34 @@ class CodeEditor(ttk.Frame):
         # Period is already inserted (KeyRelease), trigger completion immediately
         self._trigger_completion(None)
 
-    def _trigger_completion(self, event) -> str:
-        """Trigger code completion."""
-        if not (self.settings and self.settings.get("auto_complete", True)):
+    def _on_ctrl_space(self, event) -> str:
+        """Explicit completion request: works even with auto-complete off."""
+        return self._trigger_completion(event, explicit=True)
+
+    def _on_text_click(self, event) -> None:
+        self._dismiss_popups()
+
+    def _on_text_focus_out(self, event) -> None:
+        # Wait for focus to settle: a click inside the popup must not close it
+        self.after_idle(self._close_popups_if_unfocused)
+
+    def _close_popups_if_unfocused(self) -> None:
+        try:
+            if self.text.focus_get() is not self.text:
+                self._dismiss_popups()
+        except (tk.TclError, KeyError):
+            pass  # widget gone, or focus is in a popdown with no Python name
+
+    def _dismiss_popups(self) -> None:
+        self._completion_req += 1  # drop any request still in flight
+        self._completion_ctx = None
+        self._completion_popup.hide()
+        self._calltip_popup.hide()
+
+    def _trigger_completion(self, event, explicit: bool = False) -> str:
+        """Trigger code completion (auto triggers honour the auto_complete preference)."""
+        auto_on = self.settings.get("auto_complete", True) if self.settings else False
+        if not (explicit or auto_on or self._completion_popup.is_visible()):
             return ""
 
         pos = self.text.index("insert")
@@ -1086,21 +1153,54 @@ class CodeEditor(ttk.Frame):
         self.text.tag_remove("sel", "1.0", "end")
         self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
 
-    def dedent_selection(self) -> None:
-        """Dedent selected lines."""
+    def _affected_lines(self) -> tuple:
+        """Lines a line command acts on: the selection, else the cursor line."""
         rng = self._selected_line_range()
-        if rng is None:
-            return
-        start_line, end_line = rng
+        if rng is not None:
+            return rng
+        line = int(self.text.index("insert").split('.')[0])
+        return line, line
+
+    def dedent_selection(self) -> None:
+        """Dedent the selected lines, or the cursor line with no selection."""
+        start_line, end_line = self._affected_lines()
         tab_width = self._tab_width()
 
         with self._undo_group():
             for line_num in range(start_line, end_line + 1):
                 line = self.text.get(f"{line_num}.0", f"{line_num}.end")
                 if line.startswith('\t'):
-                    self.text.delete(f"{line_num}.0", f"{line_num}.1")
-                elif line.startswith(' ' * tab_width):
-                    self.text.delete(f"{line_num}.0", f"{line_num}.{tab_width}")
+                    remove = 1
+                else:
+                    spaces = len(line) - len(line.lstrip(' '))
+                    remove = min(spaces, tab_width)
+                if remove:
+                    self.text.delete(f"{line_num}.0", f"{line_num}.{remove}")
+
+    def toggle_comment(self) -> None:
+        """Comment the selected lines, or uncomment them if all are commented."""
+        start_line, end_line = self._affected_lines()
+        had_selection = bool(self.text.tag_ranges("sel"))
+        lines = {n: self.text.get(f"{n}.0", f"{n}.end")
+                 for n in range(start_line, end_line + 1)}
+        code = {n: t for n, t in lines.items() if t.strip()}
+        if not code:
+            return
+        uncomment = all(t.lstrip().startswith('#') for t in code.values())
+        column = min(len(t) - len(t.lstrip()) for t in code.values())
+
+        with self._undo_group():
+            for n, text in code.items():
+                if uncomment:
+                    indent = len(text) - len(text.lstrip())
+                    drop = 2 if text[indent:indent + 2] == "# " else 1
+                    self.text.delete(f"{n}.{indent}", f"{n}.{indent + drop}")
+                else:
+                    self.text.insert(f"{n}.{column}", "# ")
+
+        if had_selection:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
 
     # Public API
 
