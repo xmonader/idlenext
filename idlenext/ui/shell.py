@@ -1,6 +1,7 @@
 """Python REPL shell widget."""
 
 import codecs
+import io
 import json
 import os
 import queue
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tokenize
 from tkinter import ttk
 from typing import Optional, Callable, List
 
@@ -40,6 +42,79 @@ class OutputRedirector:
         pass
 
 
+
+
+def _string_continuation_rows(lines: List[str]) -> set:
+    """1-based rows that begin inside a multi-line token (a triple-quoted string).
+
+    Tokenizing stops quietly at the first tokenizer error, so rows after it
+    are treated as ordinary code.
+    """
+    rows = set()
+    try:
+        readline = io.StringIO("\n".join(lines) + "\n").readline
+        for tok in tokenize.generate_tokens(readline):
+            if tok.end[0] > tok.start[0]:
+                rows.update(range(tok.start[0] + 1, tok.end[0] + 1))
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    return rows
+
+
+def _leading_ws(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _strip_margin(lines: List[str], rows: set, margin: str, first: int) -> str:
+    """Remove ``margin`` from lines[first:], leaving string contents alone."""
+    out = list(lines)
+    for i in range(first, len(lines)):
+        if (i + 1) in rows:
+            continue
+        line = lines[i]
+        out[i] = "" if not line.strip() else (
+            line[len(margin):] if line.startswith(margin) else line.lstrip(" \t"))
+    return "\n".join(out)
+
+
+def _common_margin(lines: List[str], rows: set, first: int) -> str:
+    margins = [_leading_ws(lines[i]) for i in range(first, len(lines))
+               if (i + 1) not in rows and lines[i].strip()]
+    return os.path.commonprefix(margins) if margins else ""
+
+
+def dedent_selection(source: str) -> str:
+    """Make a selection from indented code runnable.
+
+    Code that already compiles is returned unchanged. Otherwise the common
+    indentation is removed, never touching lines inside multi-line strings.
+    If the selection began part-way through its first line, that line is
+    stripped and the margin comes from the remaining lines.
+    """
+    source = source.replace("\r\n", "\n")
+    if _compiles(source):
+        return source
+    lines = source.split("\n")
+    rows = _string_continuation_rows(lines)
+    whole = _strip_margin(lines, rows, _common_margin(lines, rows, 0), 0)
+    if _compiles(whole):
+        return whole
+    if len(lines) > 1:
+        margin = _common_margin(lines, rows, 1)
+        head = lines[0].lstrip(" \t")
+        shifted = head + "\n" + _strip_margin(lines, rows, margin, 1).split(
+            "\n", 1)[1]
+        if _compiles(shifted):
+            return shifted
+    return whole
+
+
+def _compiles(source: str) -> bool:
+    try:
+        compile(source, "<selection>", "exec")
+        return True
+    except (SyntaxError, ValueError, OverflowError, RecursionError, MemoryError):
+        return False
 
 
 # Marker that prefixes every protocol line the REPL worker writes to stdout.
@@ -857,6 +932,7 @@ class PythonShell(ttk.Frame):
         if not source.strip():
             return
 
+        source = dedent_selection(source)
         lines = source.strip().split('\n')
         self._write(f"# Running {len(lines)} line(s)\n", "system")
         self._lock_input()

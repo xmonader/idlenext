@@ -342,3 +342,47 @@ def test_paste_stops_at_first_syntax_error(root, shell):
     idle(root, shell)
     assert "\n11\n" in content(shell) and "22" not in content(shell)
     assert "multiple statements" not in content(shell)
+
+
+# Run Selection on indented code
+
+def run_selection_output(root, shell, source):
+    before = len(content(shell))
+    shell.run_selection(source)
+    assert wait_until(root, lambda: not shell.is_running())
+    return content(shell)[before:]
+
+
+def test_run_selection_indented_block(root, shell):
+    out = run_selection_output(root, shell, "    x = 20\n    if x:\n        print(x + 1)\n")
+    assert "IndentationError" not in out and "\n21\n" in out
+
+
+def test_run_selection_keeps_multiline_string_contents(root, shell):
+    src = "    s = '''a\n  b\n        c'''\n    print(repr(s))\n"
+    out = run_selection_output(root, shell, src)
+    assert "'a\\n  b\\n        c'" in out
+
+
+def test_run_selection_first_line_starts_at_the_code(root, shell):
+    # Selection began at "x", so only the later lines carry the indentation.
+    src = "x = 20\n        y = x + 1\n        print(y)"
+    out = run_selection_output(root, shell, src)
+    assert "IndentationError" not in out and "\n21\n" in out
+
+
+def test_run_selection_first_line_starts_part_way_through_indent(root, shell):
+    src = "    x = 20\n        if x:\n            print(x + 1)\n        print(x + 2)"
+    out = run_selection_output(root, shell, src)
+    assert "Error" not in out and "\n21\n22\n" in out
+
+
+def test_run_selection_unindented_code_is_untouched(root, shell):
+    src = "def f():\n    return 5\nprint(f())"
+    out = run_selection_output(root, shell, src)
+    assert "Error" not in out and "\n5\n" in out
+
+
+def test_run_selection_real_syntax_error_is_still_reported(root, shell):
+    out = run_selection_output(root, shell, "    x = = 1\n    y = 2")
+    assert "SyntaxError" in out and "IndentationError" not in out
