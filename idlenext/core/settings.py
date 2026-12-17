@@ -24,6 +24,7 @@ DEFAULT_SETTINGS = {
     "auto_indent": True,
     "auto_complete": True,
     "show_whitespace": False,
+    "show_minimap": False,
 
     # Theme
     "theme": "light",

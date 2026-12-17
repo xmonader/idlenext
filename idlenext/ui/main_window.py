@@ -31,6 +31,11 @@ from idlenext.ui.dialogs import (
 )
 
 
+# The editor never shrinks below these sizes when panels are resized
+_MIN_EDITOR_WIDTH = 200
+_MIN_EDITOR_HEIGHT = 150
+
+
 class MainWindow(ttk.Frame):
     """Main application window."""
 
@@ -53,6 +58,10 @@ class MainWindow(ttk.Frame):
         self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
+        # Sidebar width and shell height last applied, so a theme switch
+        # does not undo a sash the user dragged
+        self._applied_panel_sizes = (self.settings.get("sidebar_width"),
+                                     self.settings.get("shell_height"))
 
         # Initialize services
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
@@ -84,18 +93,57 @@ class MainWindow(ttk.Frame):
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
+        # Saved panel sizes apply once the centre column has a real height
+        self._startup_sizes_pending = True
+        self.center_paned.bind("<Configure>", self._on_center_configure, add="+")
         self._split_after_id = self.after_idle(self._init_editor_split)
 
     def _init_editor_split(self) -> None:
-        """Give the editor ~70% of the centre column on first layout."""
+        """Apply the saved panel sizes on first layout."""
         self._split_after_id = None
         try:
             self.update_idletasks()
-            height = self.center_paned.winfo_height()
-            if height > 300:
-                self.center_paned.sashpos(0, int(height * 0.70))
+            self._apply_startup_sizes()
         except tk.TclError:
             pass
+
+    def _on_center_configure(self, event) -> None:
+        """Apply the saved sizes once the window has been laid out."""
+        self._apply_startup_sizes()
+
+    def _apply_startup_sizes(self) -> None:
+        """Apply saved panel sizes once, when the window has a real layout yet."""
+        if not self._startup_sizes_pending:
+            return
+        if self.center_paned.winfo_height() <= 1 or self.main_paned.winfo_width() <= 1:
+            return
+        self._startup_sizes_pending = False
+        self._apply_panel_sizes()
+
+    def _apply_panel_sizes(self) -> None:
+        """Set the sidebar width and shell height from settings, keeping the editor visible.
+
+        Panes that are hidden or an unmapped window (size 1) are skipped.
+        """
+        panes = self.main_paned.panes()
+        if self.main_paned.winfo_width() > 1 and str(self.sidebar) in panes:
+            outline_width = self.outline_frame.winfo_reqwidth() if str(self.outline_frame) in panes else 0
+            room = self.main_paned.winfo_width() - outline_width - _MIN_EDITOR_WIDTH
+            width = min(self.settings.get("sidebar_width"), room)
+            self.main_paned.sashpos(0, max(width, 0))
+
+        height = self.center_paned.winfo_height()
+        if height > 1 and str(self.shell_frame) in self.center_paned.panes():
+            shell = min(self.settings.get("shell_height"), height - _MIN_EDITOR_HEIGHT)
+            self.center_paned.sashpos(0, height - max(shell, 0))
+
+    def _apply_panel_sizes_if_changed(self) -> None:
+        """Resize panels only when their saved sizes differ from the last applied ones."""
+        saved = (self.settings.get("sidebar_width"), self.settings.get("shell_height"))
+        if saved == self._applied_panel_sizes:
+            return
+        self._applied_panel_sizes = saved
+        self._apply_panel_sizes()
 
     def _create_menu(self) -> None:
         """Create the menu bar."""
@@ -176,7 +224,7 @@ class MainWindow(ttk.Frame):
         self._debug_var = tk.BooleanVar(master=self, value=False)
         view_menu.add_checkbutton(label="Show debug panel", variable=self._debug_var,
                                    command=self._toggle_debug)
-        self._minimap_var = tk.BooleanVar(master=self, value=False)
+        self._minimap_var = tk.BooleanVar(master=self, value=self.settings.get("show_minimap"))
         view_menu.add_checkbutton(label="Show minimap", variable=self._minimap_var,
                                    command=self._toggle_minimap)
         view_menu.add_separator()
@@ -370,6 +418,8 @@ class MainWindow(ttk.Frame):
         # Apply to shell
         self.shell.set_theme(theme)
 
+        self._apply_panel_sizes_if_changed()
+
     def _set_theme(self, theme_name: str) -> None:
         """Set and apply a new theme."""
         self.settings.theme = theme_name
@@ -434,6 +484,7 @@ class MainWindow(ttk.Frame):
     def _new_file(self) -> None:
         """Create a new untitled file."""
         editor = CodeEditor(self.tab_manager, settings=self.settings)
+        editor.show_minimap(self._minimap_var.get())
         tab_id = self.tab_manager.add_tab(editor)
         self._editors[tab_id] = editor
 
@@ -482,6 +533,7 @@ class MainWindow(ttk.Frame):
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
+        editor.show_minimap(self._minimap_var.get())
         editor.filepath = filepath
         editor.file_encoding = encoding
         editor.file_newline = newline
