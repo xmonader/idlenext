@@ -1,6 +1,7 @@
 """Tests for the out-of-process debugger (real child processes)."""
 
 import os
+import sys
 import subprocess
 import textwrap
 import threading
@@ -504,8 +505,8 @@ def test_breakpoint_removed_while_running_stops_triggering(tmp_path):
 
 def test_pause_stops_busy_loop_in_function(tmp_path):
     path = write(tmp_path, """\
-        print("ready", flush=True)
         def spin():
+            print("ready", flush=True)
             while True:
                 pass
         spin()
@@ -548,3 +549,78 @@ def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
         assert rec.lines()[0] in (4, 5)
     finally:
         stop_and_wait(dbg, rec)
+
+
+# -- threads -----------------------------------------------------------------
+
+THREAD_PROG = """\
+    import threading
+
+    def work(name):
+        x = name * 2
+        print(name, "after", flush=True)
+
+    ts = [threading.Thread(target=work, args=(n,)) for n in ("a", "b")]
+    for t in ts:
+        t.start()
+"""
+
+
+def test_breakpoint_in_thread_target_triggers(tmp_path):
+    path = write(tmp_path, THREAD_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 4)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert [e.lineno for e in stops] == [4, 4], "thread breakpoints never triggered"
+    assert stops[0].function == "work" and stops[0].stack[-1].function == "work"
+    assert sorted(rec.output().split()) == ["a", "after", "after", "b"], \
+        "main must wait for the non-daemon threads like Python does"
+
+
+def test_only_one_thread_is_paused_at_a_time(tmp_path):
+    path = write(tmp_path, THREAD_PROG)
+    mgr = BreakpointManager()
+    mgr.add(path, 4)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        # Negative check: the second thread must stay blocked while the first is paused.
+        time.sleep(0.5)
+        assert rec.lines() == [4] and rec.output() == ""
+        dbg.continue_execution()
+        assert wait_until(lambda: len(rec.lines()) == 2), "second thread never got its turn"
+        dbg.continue_execution()
+        assert rec.finished.wait(15)
+        assert rec.output().count("after") == 2
+    finally:
+        stop_and_wait(dbg, rec) if not rec.finished.is_set() else None
+
+
+def test_thread_exception_pauses_and_program_goes_on(tmp_path):
+    path = write(tmp_path, """\
+        import threading
+        def work():
+            data = {"k": 1}
+            raise RuntimeError("thread boom")
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+        print("main goes on", flush=True)
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    ev = [e for e in rec.events if e.type == "exception"]
+    assert len(ev) == 1 and ev[0].stack[-1].function == "work" and ev[0].lineno == 4
+    assert "thread boom" in ev[0].exception and "data" in ev[0].stack[-1].locals
+    assert "main goes on" in rec.output()
+    assert "RuntimeError: thread boom" in rec.output("stderr")
+
+
