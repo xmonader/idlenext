@@ -753,3 +753,104 @@ def test_breakpoint_in_library_file_still_triggers(tmp_path):
     assert rec.finished.wait(20)
     stops = [(e.filename, e.lineno) for e in rec.events if e.type == "line"]
     assert stops == [(lib, target)], stops
+
+
+# -- conditions that fail and evaluation in a chosen frame -------------------
+
+def test_condition_that_raises_stops_and_says_why(tmp_path):
+    path = write(tmp_path, "a = 1\nb = a + 1\nprint(b)\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 2, condition="undefined_name > 1")
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert [e.lineno for e in stops] == [2] and stops[0].breakpoint
+    assert "NameError" in stops[0].condition_error and "undefined_name" in stops[0].condition_error
+
+
+def test_false_and_true_conditions_carry_no_error(tmp_path):
+    path = write(tmp_path, "for i in range(3):\n    pass\n")
+    mgr = BreakpointManager()
+    mgr.add(path, 2, condition="i == 2")
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg)
+    dbg.start_file(path)
+    assert rec.finished.wait(15)
+    stops = [e for e in rec.events if e.type == "line"]
+    assert len(stops) == 1 and stops[0].condition_error is None
+
+
+NESTED = """\
+    def inner(n):
+        local_in = n * 10
+        return local_in
+
+    def outer():
+        local_out = 7
+        return inner(local_out)
+
+    outer()
+"""
+
+
+def test_evaluate_in_selected_frame(tmp_path):
+    path = write(tmp_path, NESTED)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        stack = rec.events[-1].stack
+        assert [f.function for f in stack] == ["<module>", "outer", "inner"]
+        assert dbg.evaluate("local_in") == "70"                 # default: innermost
+        assert dbg.evaluate("local_in", frame=2) == "70"
+        assert dbg.evaluate("local_out", frame=1) == "7"
+        assert dbg.evaluate("callable(outer)", frame=0) == "True"
+        try:
+            dbg.evaluate("local_out", frame=2)                  # not visible in inner
+            raise AssertionError("expected NameError")
+        except RuntimeError as e:
+            assert "NameError" in str(e)
+        dbg.continue_execution()
+        assert rec.finished.wait(15)
+    finally:
+        if not rec.finished.is_set():
+            stop_and_wait(dbg, rec)
+
+
+def test_evaluate_async_reports_through_events(tmp_path):
+    path = write(tmp_path, NESTED)
+    mgr = BreakpointManager()
+    mgr.add(path, 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.evaluate_async("local_in + 1", frame=2)
+        dbg.evaluate_async("nope", frame=2)
+        assert wait_until(lambda: len([e for e in rec.events if e.type == "evaluated"]) == 2)
+        by_expr = {e.expression: e for e in rec.events if e.type == "evaluated"}
+        assert by_expr["local_in + 1"].text == "71" and by_expr["local_in + 1"].exception is None
+        assert "NameError" in by_expr["nope"].exception
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_evaluate_async_when_running_reports_an_error(tmp_path):
+    path = write(tmp_path, "import time\nprint('ready', flush=True)\ntime.sleep(30)\n")
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.evaluate_async("1 + 1")
+        assert wait_until(lambda: any(e.type == "evaluated" for e in rec.events))
+        ev = [e for e in rec.events if e.type == "evaluated"][0]
+        assert "not paused" in ev.exception
+    finally:
+        stop_and_wait(dbg, rec)

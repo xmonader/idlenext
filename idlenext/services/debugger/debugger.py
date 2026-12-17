@@ -494,15 +494,17 @@ class IdleNextDebugger:
             return {k: v[0] for k, v in s.last_stack[-1].globals.items()}
         return {}
 
-    def _request(self, cmd: str, expr: str, timeout: float = 5.0) -> str:
+    def _request(self, cmd: str, expr: str, frame: Optional[int] = None,
+                 timeout: float = 5.0) -> str:
         s = self._session
         if s is None or not s.paused:
-            raise RuntimeError("No active frame")
+            raise RuntimeError("The program is not paused")
         rid = next(self._ids)
         q: "queue.Queue" = queue.Queue()
         s.pending[rid] = q
         try:
-            if not self._write(s, {"cmd": cmd, "id": rid, "expr": expr}):
+            if not self._write(s, {"cmd": cmd, "id": rid, "expr": expr,
+                                    "frame": frame}):
                 raise RuntimeError("debugger process ended")
             try:
                 ok, value = q.get(timeout=timeout)
@@ -514,13 +516,28 @@ class IdleNextDebugger:
             raise RuntimeError(value)
         return value
 
-    def evaluate(self, expression: str) -> str:
-        """Evaluate an expression in the paused frame; returns its repr.
+    def evaluate(self, expression: str, frame: Optional[int] = None) -> str:
+        """Evaluate an expression in a frame of the paused program; returns its repr.
 
-        Raises RuntimeError if not paused or the expression fails.
+        ``frame`` indexes the stack of the last pause event (outermost first);
+        None means the innermost frame. Blocks up to 5 seconds: never call it
+        on a UI thread (see evaluate_async). Raises RuntimeError if the program
+        is not paused or the expression fails, TimeoutError if it does not answer.
         """
-        return self._request("eval", expression)
+        return self._request("eval", expression, frame)
 
-    def execute(self, statement: str) -> None:
-        """Execute a statement in the paused frame."""
-        self._request("exec", statement)
+    def evaluate_async(self, expression: str, frame: Optional[int] = None) -> None:
+        """Evaluate on a worker thread; the answer arrives as an 'evaluated' event."""
+        def work() -> None:
+            try:
+                text, error = self.evaluate(expression, frame), None
+            except (RuntimeError, TimeoutError) as e:
+                text, error = "", str(e)
+            self._emit(DebugEvent(type="evaluated", expression=expression,
+                                  text=text, exception=error))
+
+        threading.Thread(target=work, daemon=True, name="debug-evaluate").start()
+
+    def execute(self, statement: str, frame: Optional[int] = None) -> None:
+        """Execute a statement in a frame of the paused program."""
+        self._request("exec", statement, frame)
