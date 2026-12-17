@@ -12,7 +12,6 @@ from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.core.filestamp import stamp_path
 from idlenext.core.textio import read_text_file
-from idlenext.core.utils import atomic_write_text
 from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
@@ -20,6 +19,7 @@ from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import CodeEditor
+from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
@@ -487,6 +487,7 @@ class MainWindow(ttk.Frame):
         editor.filepath = filepath
         editor.file_encoding = loaded.encoding
         editor.file_newline = loaded.newline
+        editor.coding_cookie = loaded.cookie
         self._guard.adopt(editor, loaded.stamp)
         editor.set_text(loaded.text)
 
@@ -637,11 +638,8 @@ class MainWindow(ttk.Frame):
             return False
 
         try:
-            content = editor.get_text()
-            atomic_write_text(
-                filepath, content,
-                encoding=getattr(editor, 'file_encoding', 'utf-8'),
-                newline=getattr(editor, 'file_newline', '\n'))
+            if not write_editor_text(editor, filepath, interactive):
+                return False
 
             old_path = editor.filepath
             editor.filepath = filepath
@@ -651,6 +649,8 @@ class MainWindow(ttk.Frame):
                 self._rekey_breakpoints(old_path, filepath)
             self.tab_manager.set_tab_filepath(tab_id, filepath)
             self.tab_manager.set_modified(tab_id, False)
+            if editor is self._get_current_editor():
+                self._refresh_file_info(editor)
 
             self._record_recent(filepath)
 
@@ -1436,6 +1436,7 @@ class MainWindow(ttk.Frame):
             return
         editor.file_encoding = loaded.encoding
         editor.file_newline = loaded.newline
+        editor.coding_cookie = loaded.cookie
         self._guard.adopt(editor, loaded.stamp)
         editor.set_text(loaded.text, keep_cursor=True)
         self.tab_manager.set_modified(tab_id, False)
