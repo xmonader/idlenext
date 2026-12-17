@@ -4,6 +4,7 @@ import codecs
 import contextlib
 import io
 import json
+import logging
 import os
 import queue
 import secrets
@@ -673,15 +674,35 @@ class PythonShell(ttk.Frame):
         of how the edit was started.
         """
         widget = self.text
-        self._orig_cmd = widget._w + "_idlenext_orig"
-        widget.tk.call("rename", widget._w, self._orig_cmd)
-        widget.tk.createcommand(widget._w, self._guarded_command)
+        name = widget._w
+        self._orig_cmd = name + "_idlenext_orig"
+        self._guard_cmd = name + "_idlenext_guard"
+        widget.tk.createcommand(self._guard_cmd, self._guard_args)
+        widget.tk.call("rename", name, self._orig_cmd)
+        # A Tcl proc, not a Python command: every subcommand and every Tcl
+        # error reaches the widget natively (a Python callback that raises
+        # would end the main loop even when Tcl catches the error). Python is
+        # only asked how to rewrite insert, delete and replace.
+        widget.tk.eval(
+            "proc %(n)s {args} {\n"
+            "  set cmd [lindex $args 0]\n"
+            "  if {[string length $cmd] >= 3 && ([string first $cmd insert] == 0"
+            " || [string first $cmd delete] == 0"
+            " || [string first $cmd replace] == 0)} {\n"
+            "    set args [%(g)s {*}$args]\n"
+            "    if {[llength $args] == 0} {return {}}\n"
+            "  }\n"
+            "  return [uplevel 1 [linsert $args 0 %(o)s]]\n"
+            "}" % {"n": name, "o": self._orig_cmd, "g": self._guard_cmd})
         widget.bind("<Destroy>", self._drop_history_guard, add="+")
 
     def _drop_history_guard(self, event) -> None:
-        if event.widget is self.text:
+        if event.widget is not self.text:
+            return
+        for step in (lambda: self.text.tk.call("rename", self.text._w, ""),
+                     lambda: self.text.tk.deletecommand(self._guard_cmd)):
             try:
-                self.text.tk.deletecommand(self.text._w)
+                step()
             except tk.TclError:
                 pass
 
@@ -710,22 +731,32 @@ class PythonShell(ttk.Frame):
                 return name
         return sub
 
-    def _guarded_command(self, *args):
-        if self._unlocked_depth or not args:
-            return self._tk(*args)
-        sub = self._canonical(args[0])
-        if sub == "insert" and len(args) >= 3:
-            if self._before_prompt(args[1]):
-                return ""
-        elif sub == "replace" and len(args) >= 4:
-            if self._before_prompt(args[1]):
-                return ""
-        elif sub == "delete" and len(args) >= 2:
-            return self._guarded_delete(args[1:])
-        return self._tk(*args)
+    def _guard_args(self, *args):
+        """Return the arguments to run, or () to refuse the edit.
 
-    def _guarded_delete(self, indexes) -> str:
-        """Delete only the parts of each range that lie after the prompt."""
+        Never raises. A Tcl error here (an invalid index) hands the original
+        arguments back so the widget reports the error to the caller itself.
+        Any other failure is logged and the edit is refused.
+        """
+        try:
+            if self._unlocked_depth or not args:
+                return args
+            sub = self._canonical(args[0])
+            if sub == "insert" and len(args) >= 3:
+                return () if self._before_prompt(args[1]) else args
+            if sub == "replace" and len(args) >= 4:
+                return () if self._before_prompt(args[1]) else args
+            if sub == "delete" and len(args) >= 2:
+                return self._guarded_delete(args[1:])
+            return args
+        except tk.TclError:
+            return args
+        except Exception:
+            logging.getLogger(__name__).exception("shell history guard failed")
+            return ()
+
+    def _guarded_delete(self, indexes) -> tuple:
+        """Delete arguments limited to the parts after the prompt."""
         ranges = []
         for i in range(0, len(indexes), 2):
             first = str(self._tk("index", indexes[i]))
@@ -737,9 +768,7 @@ class PythonShell(ttk.Frame):
                 first = str(self._tk("index", "prompt_end"))
             if self.text.tk.getboolean(self._tk("compare", first, "<", last)):
                 ranges += [first, last]
-        if not ranges:
-            return ""
-        return self._tk("delete", *ranges)
+        return ("delete", *ranges) if ranges else ()
 
     def _on_appearance(self, _event=None) -> None:
         try:

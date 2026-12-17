@@ -596,3 +596,45 @@ def test_shell_font_is_independent_of_editor_font(root, tmp_path):
         assert design.font(s, "code").actual()["size"] != 19
     finally:
         s.shutdown()
+
+
+# The guard must never end Tk's main loop
+
+@pytest.mark.parametrize("where", ["1.4", "prompt_end"])
+@pytest.mark.parametrize("event", ["<<Cut>>", "<<Copy>>", "<<Paste>>", "<Control-x>",
+                                   "<Control-c>", "<Control-t>", "<Delete>"])
+def test_mainloop_survives_edit_events_without_selection(root, shell, event, where):
+    arm(root, shell, typed="")
+    shell.text.tag_remove("sel", "1.0", "end")
+    shell.text.mark_set("insert", where)
+    alive = []
+    root.after(50, lambda: shell.text.event_generate(event))
+    root.after(300, lambda: (alive.append(1), root.quit()))
+    root.mainloop()
+    assert alive
+
+
+def test_invalid_index_from_python_still_raises_tclerror(root, shell):
+    with pytest.raises(tk.TclError):
+        shell.text.get("nosuchmark")
+    with pytest.raises(tk.TclError):
+        shell.text.delete("nosuchmark")
+    with pytest.raises(tk.TclError):
+        shell.text.insert("nosuchmark", "x")
+
+
+def test_abbreviated_subcommands_are_guarded(root, shell):
+    before = arm(root, shell)
+    shell.text.tk.call(shell.text._w, "del", "1.0", "end-1c")
+    shell.text.tk.call(shell.text._w, "ins", "1.0", "ZZ")
+    shell.text.tk.call(shell.text._w, "rep", "1.0", "1.2", "ZZ")
+    assert history(shell) == before
+
+
+def test_guard_commands_removed_on_destroy(root):
+    s = PythonShell(root)
+    name = s.text._w
+    s.shutdown()
+    s.destroy()
+    assert not root.tk.call("info", "commands", name)
+    assert not root.tk.call("info", "commands", name + "_idlenext_guard")
