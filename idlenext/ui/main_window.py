@@ -11,6 +11,7 @@ from typing import Optional, Dict, List, Tuple
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.core.filestamp import stamp_path
+from idlenext.core.logging_setup import log_path
 from idlenext.core.textio import read_text_file
 from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
@@ -431,10 +432,13 @@ class MainWindow(ttk.Frame):
             return
         self._in_callback_error = True
         try:
+            log = log_path()
+            where = (f"Details were written to the log:\n{log}" if log
+                     else "There is no log file (it could not be opened), so no details were saved.")
             messagebox.showerror(
                 "Unexpected Error",
                 f"{exc_type.__name__}: {exc_value}\n\n"
-                "The operation did not complete. Details were written to the log.")
+                f"The operation did not complete. {where}")
         except tk.TclError:
             pass
         finally:

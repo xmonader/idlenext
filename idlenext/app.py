@@ -3,6 +3,7 @@
 import gc
 import tkinter as tk
 
+from idlenext.core.logging_setup import setup_logging
 from idlenext.core.settings import Settings
 from idlenext.resources.icon import install_app_icon
 from idlenext.services.syntax.themes import appearance_for
@@ -15,6 +16,8 @@ class IdleNextApp:
 
     def __init__(self):
         """Initialize the application."""
+        setup_logging()
+
         # Create root window
         self.root = tk.Tk()
         self.root.title("IdleNext")
