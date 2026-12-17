@@ -1,8 +1,22 @@
 """Shared Tk root fixture for widget tests (skips when no display)."""
 import gc
+import os
 import tkinter as tk
+from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path_factory, monkeypatch):
+    """Point HOME at a temp dir so no test touches the real ~/.idlenext.
+
+    The jedi/XDG cache keeps resolving to the real location so completion
+    tests do not start from a cold cache each time.
+    """
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    monkeypatch.setenv("XDG_CACHE_HOME", cache)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
 
 
 @pytest.fixture

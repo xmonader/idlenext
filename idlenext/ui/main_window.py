@@ -10,7 +10,9 @@ from typing import Callable, Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
-from idlenext.core.utils import atomic_write_text, get_file_encoding
+from idlenext.core.filestamp import stamp_path
+from idlenext.core.logging_setup import log_path
+from idlenext.core.textio import read_text_file
 from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
@@ -18,6 +20,10 @@ from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
+from idlenext.ui.encoding_save import write_editor_text
+from idlenext.ui.external_changes import ExternalChangeGuard
+from idlenext.ui.recovery_manager import RecoveryManager
+from idlenext.ui.session_manager import SessionManager
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
@@ -69,6 +75,9 @@ class MainWindow(ttk.Frame):
         self.debugger.set_event_callback(self._on_debug_event)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
+        self._guard = ExternalChangeGuard(self)
+        self._recovery = RecoveryManager(self)
+        self._session = SessionManager(self)
 
         # Surface exceptions raised in Tk callbacks instead of losing them
         self._in_callback_error = False
@@ -78,6 +87,7 @@ class MainWindow(ttk.Frame):
         self._create_menu()
         self._create_layout()
         self._create_bindings()
+        parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
         self._apply_theme()
@@ -90,6 +100,7 @@ class MainWindow(ttk.Frame):
             self._new_file()
 
         self._restore_last_project()
+        self._recovery.start()
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
@@ -473,6 +484,7 @@ class MainWindow(ttk.Frame):
             self._debug_poll_id = None
         for tab_id in list(self._modified_timers):
             self._cancel_modified_timer(tab_id)
+        self._recovery.abandon()
 
     def _poll_debug_events(self) -> None:
         """Drain debugger events (queued from any thread) on the Tk thread."""
@@ -497,10 +509,13 @@ class MainWindow(ttk.Frame):
             return
         self._in_callback_error = True
         try:
+            log = log_path()
+            where = (f"Details were written to the log:\n{log}" if log
+                     else "There is no log file (it could not be opened), so no details were saved.")
             messagebox.showerror(
                 "Unexpected Error",
                 f"{exc_type.__name__}: {exc_value}\n\n"
-                "The operation did not complete. Details were written to the log.")
+                f"The operation did not complete. {where}")
         except tk.TclError:
             pass
         finally:
@@ -528,8 +543,8 @@ class MainWindow(ttk.Frame):
 
         editor.focus()
 
-    def _open_file(self, filepath: Optional[str] = None) -> None:
-        """Open a file."""
+    def _open_file(self, filepath: Optional[str] = None, quiet: bool = False) -> None:
+        """Open a file. ``quiet`` (automatic restores) logs warnings instead of showing dialogs."""
         if filepath is None:
             filepath = filedialog.askopenfilename(
                 filetypes=[
@@ -548,23 +563,25 @@ class MainWindow(ttk.Frame):
             return
 
         try:
-            content, encoding, newline = self._read_text_file(filepath)
+            loaded = read_text_file(filepath)
         except OSError as e:
             messagebox.showerror("Error", f"Could not open file:\n{e}")
             return
-        if encoding == 'latin-1':
-            messagebox.showwarning(
-                "Encoding",
-                f"{os.path.basename(filepath)} is not valid UTF-8.\n"
-                "It was opened as Latin-1 and will be saved back as Latin-1.")
+        if loaded.warning and not quiet:
+            messagebox.showwarning("Encoding", loaded.warning)
+        elif loaded.warning:
+            logging.getLogger(__name__).warning("%s", loaded.warning.replace("\n", " "))
+            self.status_bar.set_message(loaded.warning.split("\n")[0], 6000)
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
         editor.show_minimap(self._minimap_var.get())
         editor.filepath = filepath
-        editor.file_encoding = encoding
-        editor.file_newline = newline
-        editor.set_text(content)
+        editor.file_encoding = loaded.encoding
+        editor.file_newline = loaded.newline
+        editor.coding_cookie = loaded.cookie
+        self._guard.adopt(editor, loaded.stamp)
+        editor.set_text(loaded.text)
 
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
         self._editors[tab_id] = editor
@@ -584,36 +601,14 @@ class MainWindow(ttk.Frame):
         bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
         editor.set_breakpoints(bp_lines)
 
-        # Add to recent files
-        self._record_recent(filepath)
+        # Add to recent files (an automatic restore must not reorder them)
+        if not quiet:
+            self._record_recent(filepath)
 
         # Update symbol browser
         self._update_symbol_browser()
 
         editor.focus()
-
-    @staticmethod
-    def _read_text_file(filepath: str):
-        """Read a file; return (text with LF newlines, encoding, newline style).
-
-        Detects a BOM, falls back to Latin-1 (lossless) for non-UTF-8 bytes.
-        """
-        encoding = get_file_encoding(filepath)
-        with open(filepath, 'rb') as f:
-            raw = f.read()
-        try:
-            text = raw.decode(encoding)
-        except UnicodeDecodeError:
-            encoding = 'latin-1'
-            text = raw.decode(encoding)
-        if '\r\n' in text:
-            newline = '\r\n'
-        elif '\n' not in text and '\r' in text:
-            newline = '\r'
-        else:
-            newline = '\n'
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-        return text, encoding, newline
 
     def _open_folder(self) -> None:
         """Open a folder as project."""
@@ -622,6 +617,9 @@ class MainWindow(ttk.Frame):
             self._set_project(folder)
 
     def _set_project(self, folder: str) -> None:
+        # Leave the current project's tabs and breakpoints behind, saved
+        self._session.save()
+        self._session.close_clean_file_tabs()
         self.project = Project(folder)
         self.filetree.set_root(folder)
         self.settings.set("last_project", folder)
@@ -630,6 +628,7 @@ class MainWindow(ttk.Frame):
         # Update all editor completers with the project path
         for editor in self._editors.values():
             editor._completer.set_project_path(folder)
+        self._session.restore()
 
     def _remember_project(self, folder: str) -> None:
         """Record ``folder`` as most recent and offer the others in the empty state."""
@@ -661,12 +660,14 @@ class MainWindow(ttk.Frame):
         folder = self.settings.get("last_project")
         if not folder or not os.path.isdir(folder):
             self._offer_recent_projects()
+            self._session.restore()
             return
         try:
             self._set_project(folder)
         except Exception:
             logging.getLogger(__name__).exception(
                 "Could not restore last project %s", folder)
+        self._session.ready = True
 
     def _save_file(self) -> bool:
         """Save the current file. Returns True if saved."""
@@ -718,7 +719,7 @@ class MainWindow(ttk.Frame):
 
         return self._do_save(tab_id, filepath)
 
-    def _do_save(self, tab_id: str, filepath: str) -> bool:
+    def _do_save(self, tab_id: str, filepath: str, interactive: bool = True) -> bool:
         """Perform the save operation."""
         editor = self._editors.get(tab_id)
         if not editor:
@@ -732,27 +733,34 @@ class MainWindow(ttk.Frame):
                 "Close that tab first or choose a different name.")
             return False
 
+        if not self._guard.confirm_save(tab_id, editor, filepath, interactive):
+            return False
+
         try:
-            content = editor.get_text()
-            atomic_write_text(
-                filepath, content,
-                encoding=getattr(editor, 'file_encoding', 'utf-8'),
-                newline=getattr(editor, 'file_newline', '\n'))
+            if not write_editor_text(editor, filepath, interactive):
+                return False
 
             old_path = editor.filepath
             editor.filepath = filepath
+            self._guard.adopt(editor, stamp_path(filepath))
             editor.modified = False
             if old_path and old_path != filepath:
                 self._rekey_breakpoints(old_path, filepath)
             self.tab_manager.set_tab_filepath(tab_id, filepath)
             self.tab_manager.set_modified(tab_id, False)
+            if editor is self._get_current_editor():
+                self._refresh_file_info(editor)
 
             self._record_recent(filepath)
 
+            self._recovery.forget(tab_id)
             self.status_bar.set_message(f"Saved {filepath}", 3000)
             return True
 
         except Exception as e:
+            if not interactive:
+                logging.getLogger(__name__).error("Auto-save of %s failed: %s", filepath, e)
+                return False
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
 
@@ -829,6 +837,7 @@ class MainWindow(ttk.Frame):
         """Handle tab close request. Returns True if OK to close."""
         if not self._confirm_close(tab_id, filepath):
             return False
+        self._recovery.forget(tab_id)
         self._cancel_modified_timer(tab_id)
         self._editors.pop(tab_id, None)
         return True
@@ -866,6 +875,7 @@ class MainWindow(ttk.Frame):
 
     def _exit(self) -> None:
         """Exit the application."""
+        active_tab = self.tab_manager.get_current_tab_id()
         # Check for unsaved changes; any Cancel/failed save aborts the quit
         for tab_id in self.tab_manager.get_modified_tabs():
             filepath = self.tab_manager.get_tab_filepath(tab_id)
@@ -874,12 +884,14 @@ class MainWindow(ttk.Frame):
                 return  # User cancelled
 
         # Save project state
+        self._session.save(active_tab)
         if self.project:
             try:
                 self.project.save_metadata()
             except OSError as e:
                 logging.getLogger(__name__).error("Could not save project metadata: %s", e)
 
+        self._recovery.shutdown()
         self._stop_polling()
 
         # Stop child processes and the debuggee before the window goes away
@@ -1565,20 +1577,27 @@ class MainWindow(ttk.Frame):
             return None
         return self.tab_manager.is_modified(tab_id)
 
-    def _reload_open_file(self, filepath: str) -> None:
-        """Reload a clean open editor after its file changed on disk."""
+    def _on_app_focus(self, event) -> None:
+        """The window regained focus: look for files changed by other programs."""
+        if event.widget is self.parent:
+            self.after_idle(self._guard.check_all)
+
+    def _reload_open_file(self, filepath: str, force: bool = False) -> None:
+        """Reload an open editor from disk; a dirty one only when ``force``."""
         tab_id = self._find_tab_for_path(filepath)
         editor = self._editors.get(tab_id) if tab_id else None
-        if editor is None or self.tab_manager.is_modified(tab_id):
+        if editor is None or (self.tab_manager.is_modified(tab_id) and not force):
             return
         try:
-            content, encoding, newline = self._read_text_file(filepath)
+            loaded = read_text_file(filepath)
         except OSError as e:
             logging.getLogger(__name__).error("Could not reload %s: %s", filepath, e)
             return
-        editor.file_encoding = encoding
-        editor.file_newline = newline
-        editor.set_text(content, keep_cursor=True)
+        editor.file_encoding = loaded.encoding
+        editor.file_newline = loaded.newline
+        editor.coding_cookie = loaded.cookie
+        self._guard.adopt(editor, loaded.stamp)
+        editor.set_text(loaded.text, keep_cursor=True)
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)
