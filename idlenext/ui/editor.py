@@ -519,7 +519,9 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<KeyRelease-End>", self._on_cursor_change)
 
         # Completion triggers
-        self.text.bind("<Control-space>", self._trigger_completion)
+        self.text.bind("<Control-space>", self._on_ctrl_space)
+        self.text.bind("<Button-1>", self._on_text_click, add="+")
+        self.text.bind("<FocusOut>", self._on_text_focus_out, add="+")
         self.text.bind("<KeyRelease-period>", self._on_period)
 
         # Bracket matching
@@ -1030,9 +1032,34 @@ class CodeEditor(ttk.Frame):
         # Period is already inserted (KeyRelease), trigger completion immediately
         self._trigger_completion(None)
 
-    def _trigger_completion(self, event) -> str:
-        """Trigger code completion."""
-        if not (self.settings and self.settings.get("auto_complete", True)):
+    def _on_ctrl_space(self, event) -> str:
+        """Explicit completion request: works even with auto-complete off."""
+        return self._trigger_completion(event, explicit=True)
+
+    def _on_text_click(self, event) -> None:
+        self._dismiss_popups()
+
+    def _on_text_focus_out(self, event) -> None:
+        # Wait for focus to settle: a click inside the popup must not close it
+        self.after_idle(self._close_popups_if_unfocused)
+
+    def _close_popups_if_unfocused(self) -> None:
+        try:
+            if self.text.focus_get() is not self.text:
+                self._dismiss_popups()
+        except (tk.TclError, KeyError):
+            pass  # widget gone, or focus is in a popdown with no Python name
+
+    def _dismiss_popups(self) -> None:
+        self._completion_req += 1  # drop any request still in flight
+        self._completion_ctx = None
+        self._completion_popup.hide()
+        self._calltip_popup.hide()
+
+    def _trigger_completion(self, event, explicit: bool = False) -> str:
+        """Trigger code completion (auto triggers honour the auto_complete preference)."""
+        auto_on = self.settings.get("auto_complete", True) if self.settings else False
+        if not (explicit or auto_on or self._completion_popup.is_visible()):
             return ""
 
         pos = self.text.index("insert")
