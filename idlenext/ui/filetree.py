@@ -547,6 +547,22 @@ class FileTree(ttk.Frame):
         """
         self._ops = ops
 
+    def rename_paths(self, old: str, new: str) -> None:
+        """Re-point rows at ``old`` (and below) to ``new`` before a refresh.
+
+        Keeps renamed folders expanded and tells the expansion callback.
+        """
+        prefix = old + os.sep
+        for node, path in list(self._node_paths.items()):
+            if path == old or path.startswith(prefix):
+                moved = new + path[len(old):]
+                self._node_paths[node] = moved
+                if path in self._dir_stamps:
+                    self._dir_stamps[moved] = self._dir_stamps.pop(path)
+                if self._node_kind.get(node) == "folder" and self.tree.item(node, "open"):
+                    self._notify_expansion(path, False)
+                    self._notify_expansion(moved, True)
+
     def selected_path(self) -> Optional[str]:
         selection = self.tree.selection()
         return self._node_paths.get(selection[0]) if selection else None

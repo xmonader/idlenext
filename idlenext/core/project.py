@@ -226,6 +226,10 @@ class Project:
         else:
             self._expanded_dirs.discard(dirpath)
 
+    def expanded_dirs(self) -> List[str]:
+        """Directories saved as expanded, sorted."""
+        return sorted(self._expanded_dirs)
+
     def is_expanded(self, dirpath: str) -> bool:
         """Check if a directory is expanded."""
         return dirpath in self._expanded_dirs

@@ -25,6 +25,7 @@ from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.recovery_manager import RecoveryManager
 from idlenext.ui.session_manager import SessionManager
 from idlenext.ui.shell import PythonShell
+from idlenext.ui.explorer_ops import ExplorerOps
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.welcome import WelcomeScreen
@@ -312,6 +313,7 @@ class MainWindow(ttk.Frame):
                                  on_new_file=self._new_file,
                                  on_open_recent=self._set_project)
         self.filetree.pack(fill="both", expand=True)
+        self.explorer_ops = ExplorerOps(self)
 
         # Debug panel tab (shown when debugging)
         self.debug_panel = DebugPanel(self.sidebar_notebook)
@@ -632,7 +634,7 @@ class MainWindow(ttk.Frame):
         self._session.save()
         self._session.close_clean_file_tabs()
         self.project = Project(folder)
-        self.filetree.set_root(folder)
+        self.filetree.set_root(folder, expanded=self.explorer_ops.saved_expanded())
         self.settings.set("last_project", folder)
         self._project_path = folder
         self._remember_project(folder)
@@ -1665,6 +1667,7 @@ class MainWindow(ttk.Frame):
         """The window regained focus: look for files changed by other programs."""
         if event.widget is self.parent:
             self.after_idle(self._guard.check_all)
+            self.after_idle(self.filetree.refresh_if_changed)
 
     def _reload_open_file(self, filepath: str, force: bool = False) -> None:
         """Reload an open editor from disk; a dirty one only when ``force``."""
