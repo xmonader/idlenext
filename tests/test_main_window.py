@@ -503,3 +503,53 @@ def test_sidebar_headers_align_with_outline_and_edges(env):
     root.update()
     assert win.filetree.winfo_rooty() == win.symbol_browser.winfo_rooty()
     assert win.filetree.winfo_rootx() == win.sidebar.winfo_rootx()
+
+
+def _palette_action(win, name):
+    """Return the callback the command palette would run for a command name."""
+    matches = [c for c in win._get_all_commands() if c.name == name]
+    assert len(matches) == 1, name
+    return matches[0].callback
+
+
+@pytest.mark.parametrize("name, var_name, panel_is_shown, starts_shown", [
+    ("Toggle sidebar", "_sidebar_var",
+     lambda w: str(w.sidebar) in w.main_paned.panes(), True),
+    ("Toggle outline", "_outline_var",
+     lambda w: str(w.outline_frame) in w.main_paned.panes(), True),
+    ("Toggle shell", "_shell_var",
+     lambda w: str(w.shell_frame) in w.center_paned.panes(), True),
+    ("Toggle debug panel", "_debug_var",
+     lambda w: str(w.debug_panel) in w.sidebar_notebook.tabs(), False),
+])
+def test_palette_pane_toggle_flips_panel_and_variable(env, name, var_name,
+                                                      panel_is_shown, starts_shown):
+    root, win = env
+    var = getattr(win, var_name)
+    action = _palette_action(win, name)
+    assert var.get() is starts_shown
+    assert panel_is_shown(win) is starts_shown
+
+    action()
+    assert var.get() is (not starts_shown)
+    assert panel_is_shown(win) is (not starts_shown)
+
+    action()
+    assert var.get() is starts_shown
+    assert panel_is_shown(win) is starts_shown
+
+
+def test_palette_minimap_toggle_reaches_open_editor(env, tmp_path):
+    root, win = env
+    win._new_file()
+    editor = win._get_current_editor()
+    action = _palette_action(win, "Toggle minimap")
+    assert editor._minimap_visible is False
+
+    action()
+    assert win._minimap_var.get() is True
+    assert editor._minimap_visible is True
+
+    action()
+    assert win._minimap_var.get() is False
+    assert editor._minimap_visible is False

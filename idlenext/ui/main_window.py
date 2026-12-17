@@ -6,7 +6,7 @@ import queue
 import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from typing import Optional, Dict, List, Tuple
+from typing import Callable, Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
@@ -1467,6 +1467,18 @@ class MainWindow(ttk.Frame):
         commands = self._get_all_commands()
         CommandPalette(self.parent, commands)
 
+    @staticmethod
+    def _palette_toggle(var: tk.BooleanVar, toggle: Callable[[], None]) -> Callable[[], None]:
+        """Build a palette action that flips a view checkbutton variable, then applies it.
+
+        Menu checkbuttons flip their variable themselves before running the
+        command, so the menu wiring keeps calling the toggle directly.
+        """
+        def run() -> None:
+            var.set(not var.get())
+            toggle()
+        return run
+
     def _get_all_commands(self) -> List[Command]:
         """Get all available commands for the palette."""
         return [
@@ -1495,11 +1507,16 @@ class MainWindow(ttk.Frame):
             Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
 
             # View commands
-            Command("Toggle sidebar", "Show/hide file sidebar", "", self._toggle_sidebar, "View"),
-            Command("Toggle outline", "Show/hide symbol outline", "", self._toggle_outline, "View"),
-            Command("Toggle shell", "Show/hide Python shell", "", self._toggle_shell, "View"),
-            Command("Toggle debug panel", "Show/hide debug panel", "", self._toggle_debug, "View"),
-            Command("Toggle minimap", "Show/hide code minimap", "", self._toggle_minimap, "View"),
+            Command("Toggle sidebar", "Show/hide file sidebar", "",
+                    self._palette_toggle(self._sidebar_var, self._toggle_sidebar), "View"),
+            Command("Toggle outline", "Show/hide symbol outline", "",
+                    self._palette_toggle(self._outline_var, self._toggle_outline), "View"),
+            Command("Toggle shell", "Show/hide Python shell", "",
+                    self._palette_toggle(self._shell_var, self._toggle_shell), "View"),
+            Command("Toggle debug panel", "Show/hide debug panel", "",
+                    self._palette_toggle(self._debug_var, self._toggle_debug), "View"),
+            Command("Toggle minimap", "Show/hide code minimap", "",
+                    self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
             Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
             Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
