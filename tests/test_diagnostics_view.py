@@ -372,14 +372,19 @@ def test_preferences_dialog_toggles_live_diagnostics(tmp_path):
 
 def test_newer_result_is_still_collected_after_an_older_one_was_dropped(rig):
     root, editor, an, worker, _ = rig
-    release = threading.Event()
-    an.gates = [release]  # only the first analysis is slow
+    release, release2 = threading.Event(), threading.Event()
+    an.gates = [release, release2]  # both analyses are slow
     editor.set_text("BAD = 1\n")
     assert wait_until(root, lambda: len(an.calls) == 1)
     editor.text.insert("end-1c", "x = 2\n")  # a second edit while analysis 1 runs
     d = editor.diagnostics
     assert wait_until(root, lambda: d._submitted == d.version)  # analysis 2 is queued
-    release.set()
+    release.set()  # result 1 (outdated) is collected while analysis 2 is still running
+    assert wait_until(root, lambda: len(an.calls) == 2)
+    for _ in range(15):
+        root.update()
+        time.sleep(0.01)
+    release2.set()
     assert wait_until(root, lambda: tag_lines(editor, "diag_error") == [1], timeout=5)
     assert len(an.calls) == 2
 
