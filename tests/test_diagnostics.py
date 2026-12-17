@@ -274,3 +274,12 @@ def test_analyze_async_does_not_start_a_thread_per_call():
     assert threading.active_count() - before <= 1
     gate.set()
     a._async_worker.shutdown()
+
+
+def test_without_any_tool_installed_the_builtin_syntax_check_still_reports(monkeypatch):
+    monkeypatch.setattr(mod, "find_tool", lambda name: None)
+    a = DiagnosticAnalyzer()
+    assert not a.available
+    d = a.analyze("x = 1\ndef f(:\n", "/x/a.py")
+    assert len(d) == 1 and d[0].line == 2 and d[0].severity is DiagnosticSeverity.ERROR
+    assert a.analyze("x = 1\n", None) == []

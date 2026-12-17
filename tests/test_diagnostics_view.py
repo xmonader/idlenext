@@ -348,3 +348,23 @@ def test_real_analyzer_end_to_end_in_the_window(tmp_path, fast):
         w.shell.shutdown()
         w.editor_help.shutdown()
         root.destroy()
+
+
+def test_preferences_dialog_toggles_live_diagnostics(tmp_path):
+    from idlenext.ui.dialogs.preferences import PreferencesDialog
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    try:
+        st = Settings(tmp_path / "s.json")
+        assert st.get("live_diagnostics") is True
+        d = PreferencesDialog(root, st)
+        assert d.diagnostics_var.get() is True
+        d.diagnostics_var.set(False)
+        assert d._apply() is True
+        assert st.get("live_diagnostics") is False
+        d.destroy()
+    finally:
+        root.destroy()
