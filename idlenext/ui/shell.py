@@ -56,7 +56,7 @@ _PUMP_BUDGET = 0.02
 # crash the IDE. Commands arrive on stdin as one JSON object per line; output
 # leaves on stdout as framed JSON lines so stdout/stderr stay distinguishable.
 _WORKER_SRC = r"""
-import code, io, json, sys, threading
+import ast, code, io, json, sys, threading
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
@@ -88,13 +88,78 @@ class _Stream:
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
 sys.argv = [""]
-console = code.InteractiveConsole({"__name__": "__main__", "__doc__": None},
-                                  filename="<shell>")
+
+class _Console(code.InteractiveConsole):
+    failed = False
+    def showtraceback(self):
+        self.failed = True
+        super().showtraceback()
+    def showsyntaxerror(self, *args, **kwargs):
+        self.failed = True
+        super().showsyntaxerror(*args, **kwargs)
+
+console = _Console({"__name__": "__main__", "__doc__": None},
+                   filename="<shell>")
+
+_CONTINUATION = ("else", "elif", "except", "finally")
+
+def _starts_statement(line):
+    # A new top-level statement starts at column 0 on a code line that is
+    # not a clause continuing the block above it.
+    if not line or line[0] in " \t#)]}\\":
+        return False
+    word = line.split(None, 1)[0].rstrip(":(")
+    return word not in _CONTINUATION
+
+def _parses(src):
+    try:
+        return ast.parse(src)
+    except (SyntaxError, ValueError, OverflowError):
+        return None
+
+def _split_chunks(lines):
+    # Greedy split into runnable top-level chunks. Returns (chunks, rest):
+    # rest holds the lines from the first chunk that does not parse.
+    starts = [i for i, l in enumerate(lines) if _starts_statement(l)]
+    if not starts or starts[0] != 0:
+        starts.insert(0, 0)
+    chunks, begin = [], 0
+    for nxt in starts[1:] + [len(lines)]:
+        tree = _parses("\n".join(lines[begin:nxt]) + "\n")
+        if tree is not None:
+            chunks.append(tree)
+            begin = nxt
+    return chunks, lines[begin:]
+
+def _run_paste(text):
+    # Run several statements in order like a REPL, stopping at the first
+    # error. An unfinished last block is left in the console buffer.
+    lines = text.split("\n")
+    chunks, rest = _split_chunks(lines)
+    console.failed = False
+    for tree in chunks:
+        for stmt in tree.body:
+            obj = compile(ast.Interactive(body=[stmt]), "<shell>", "single")
+            console.runcode(obj)
+            if console.failed:
+                return False
+    more = False
+    for line in rest:
+        more = console.push(line)
+        if console.failed:
+            console.resetbuffer()
+            return False
+    return more
 
 def _run(cmd):
     kind = cmd.get("cmd")
     if kind == "push":
-        return console.push(cmd["line"])
+        line = cmd["line"]
+        if "\n" not in line:
+            return console.push(line)
+        pending = list(console.buffer)
+        console.resetbuffer()
+        return _run_paste("\n".join(pending + [line]))
     if kind == "exec":
         name = cmd.get("filename", "<selection>")
         try:

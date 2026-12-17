@@ -272,3 +272,73 @@ def test_write_system_uses_muted_system_tag(shell):
     assert idx
     assert "system" in shell.text.tag_names(idx)
     assert "stdout" not in shell.text.tag_names(idx)
+
+
+# Multi-statement paste
+
+def paste_and_return(root, shell, text):
+    """Put text in the input area like a paste, then press the real Return key."""
+    shell.text.insert("end-1c", text)
+    focus_text(root, shell)
+    shell.text.event_generate("<Return>")
+
+
+def focus_text(root, shell):
+    root.deiconify()
+    shell.text.focus_force()
+    root.update()
+
+
+def test_paste_statements_run_in_order_with_expression_echo(root, shell):
+    paste_and_return(root, shell, "x = 1\nx + 1\nprint('a')\nx + 2")
+    assert wait_until(root, lambda: "2\na\n3\n" in content(shell))
+    assert "SyntaxError" not in content(shell)
+
+
+def test_paste_compound_blocks_without_blank_lines(root, shell):
+    src = ("def f(a):\n    return a * 2\nfor i in range(2):\n    print(f(i))\n"
+           "if True:\n    print('yes')\nelse:\n    print('no')\nf(21)")
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "0\n2\nyes\n42\n" in content(shell))
+    assert "Error" not in content(shell)
+
+
+def test_paste_compound_blocks_with_blank_lines(root, shell):
+    src = ("def f(a):\n    return a * 2\n\nfor i in range(2):\n    print(f(i))\n\n"
+           "f(21)\n")
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "0\n2\n42\n" in content(shell))
+    assert "Error" not in content(shell)
+
+
+def test_paste_keeps_multiline_strings_and_brackets_together(root, shell):
+    src = 'x = """a\nb"""\ny = [1,\n2]\nprint(x, y)'
+    paste_and_return(root, shell, src)
+    assert wait_until(root, lambda: "a\nb [1, 2]\n" in content(shell))
+
+
+def test_paste_incomplete_last_block_continues_at_prompt(root, shell):
+    paste_and_return(root, shell, "a = 5\ndef g():")
+    assert wait_until(root, lambda: content(shell).endswith("... "))
+    idle(root, shell)
+    type_line(shell, "    return a")
+    idle(root, shell)
+    type_line(shell, "")
+    idle(root, shell)
+    type_line(shell, "g()")
+    assert wait_until(root, lambda: content(shell).rstrip().endswith("5\n>>>"))
+
+
+def test_paste_stops_at_first_runtime_error(root, shell):
+    paste_and_return(root, shell, "print(10 + 1)\n1/0\nprint(10 + 12)")
+    assert wait_until(root, lambda: "ZeroDivisionError" in content(shell))
+    idle(root, shell)
+    assert "\n11\n" in content(shell) and "22" not in content(shell)
+
+
+def test_paste_stops_at_first_syntax_error(root, shell):
+    paste_and_return(root, shell, "print(10 + 1)\nx = = 2\nprint(10 + 12)")
+    assert wait_until(root, lambda: "SyntaxError" in content(shell))
+    idle(root, shell)
+    assert "\n11\n" in content(shell) and "22" not in content(shell)
+    assert "multiple statements" not in content(shell)
