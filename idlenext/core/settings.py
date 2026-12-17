@@ -47,6 +47,9 @@ DEFAULT_SETTINGS = {
     "last_project": None,
     "recent_projects": [],
 
+    # Interpreter for user code: "auto" or an interpreter path
+    "python_interpreter": "auto",
+
     # Auto-save
     "auto_save": False,
     "auto_save_interval": 60,  # seconds

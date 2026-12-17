@@ -22,10 +22,11 @@ import logging
 import os
 import queue
 import subprocess
-import sys
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from idlenext.core import interpreters as ip
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,9 @@ class IdleNextDebugger:
         self._session: Optional[_Session] = None
         self._running = False
         self._ids = itertools.count(1)
+        # Returns the interpreter for the next session (may raise
+        # ip.InterpreterMissing). Without one the IDE's own is used.
+        self.interpreter_provider: Optional[Callable[[], ip.Interpreter]] = None
 
     # -- events -----------------------------------------------------------
 
@@ -360,11 +364,15 @@ class IdleNextDebugger:
         cmd_r, cmd_w = os.pipe()
         evt_r, evt_w = os.pipe()
         cwd = os.path.dirname(init["path"]) if init.get("path") else None
-        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
-                   PYTHONUTF8="1")
+        # Resolved once per session: a running session keeps its interpreter
+        # even if the choice changes. Raises InterpreterMissing if it is gone.
+        interp = (self.interpreter_provider() if self.interpreter_provider
+                  else ip.resolve(ip.AUTO, None))
+        env = ip.child_env(interp, extra={
+            "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-u", _CHILD, str(cmd_r), str(evt_w)],
+                [interp.path, "-u", _CHILD, str(cmd_r), str(evt_w)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, pass_fds=(cmd_r, evt_w),
                 cwd=cwd, env=env,

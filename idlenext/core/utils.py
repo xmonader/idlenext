@@ -5,7 +5,6 @@ import os
 import re
 import stat
 import sys
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
@@ -30,62 +29,6 @@ def detect_python() -> Tuple[str, str]:
     python_path = sys.executable
     version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     return python_path, version
-
-
-def find_python_interpreters() -> list:
-    """Find available Python interpreters on the system.
-
-    Returns:
-        List of (path, version) tuples for available Python installations.
-    """
-    interpreters = []
-
-    # Current interpreter is always available
-    interpreters.append(detect_python())
-
-    # Common Python executable names to search
-    python_names = ["python3", "python", "python3.12", "python3.11",
-                    "python3.10", "python3.9", "python3.8"]
-
-    seen_paths = {sys.executable}
-
-    for name in python_names:
-        try:
-            # Use 'which' on Unix or 'where' on Windows
-            if sys.platform == "win32":
-                result = subprocess.run(
-                    ["where", name],
-                    capture_output=True,
-                    text=True,
-                    timeout=2
-                )
-            else:
-                result = subprocess.run(
-                    ["which", name],
-                    capture_output=True,
-                    text=True,
-                    timeout=2
-                )
-
-            if result.returncode == 0:
-                for path in result.stdout.strip().split('\n'):
-                    path = path.strip()
-                    if path and path not in seen_paths:
-                        # Get version for this interpreter
-                        version_result = subprocess.run(
-                            [path, "--version"],
-                            capture_output=True,
-                            text=True,
-                            timeout=2
-                        )
-                        if version_result.returncode == 0:
-                            version = version_result.stdout.strip().replace("Python ", "")
-                            interpreters.append((path, version))
-                            seen_paths.add(path)
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            continue
-
-    return interpreters
 
 
 def is_python_file(filepath: str) -> bool:
