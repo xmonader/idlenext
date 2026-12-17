@@ -1,7 +1,6 @@
 """The debugger child runs on the selected interpreter."""
 
 import ast
-import shutil
 import textwrap
 
 import pytest
@@ -10,7 +9,7 @@ from idlenext.core import interpreters as ip
 from idlenext.services.debugger import debugger as dbgmod
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger
-from tests.helpers_env import MARKER_MODULE, make_venv
+from tests.helpers_env import MARKER_MODULE, installed_pythons, make_venv
 from tests.test_debugger import Recorder
 
 
@@ -77,12 +76,7 @@ def test_child_program_parses_as_python_3_8():
 
 
 def installed():
-    out = {}
-    for v in ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"):
-        p = shutil.which("python" + v)
-        if p:
-            out[v] = p
-    return out
+    return installed_pythons()
 
 
 @pytest.mark.parametrize("version", sorted(installed()))

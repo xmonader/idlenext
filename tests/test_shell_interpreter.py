@@ -1,7 +1,6 @@
 """The shell runs user code with the selected interpreter."""
 
 import os
-import shutil
 import sys
 import time
 import tkinter as tk
@@ -10,7 +9,7 @@ import pytest
 
 from idlenext.core import interpreters as ip
 from idlenext.ui.shell import PythonShell
-from tests.helpers_env import MARKER_MODULE, make_venv
+from tests.helpers_env import MARKER_MODULE, installed_pythons, make_venv
 
 
 @pytest.fixture
@@ -98,12 +97,7 @@ def test_run_selection_uses_the_venv(root, venv):
 
 
 def other_pythons():
-    found = {}
-    for v in ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"):
-        p = shutil.which("python" + v)
-        if p and ip.validate_interpreter(p)[:2] == tuple(map(int, v.split("."))):
-            found[v] = p
-    return found
+    return installed_pythons()
 
 
 @pytest.mark.parametrize("version", sorted(other_pythons()))
