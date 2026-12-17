@@ -21,6 +21,7 @@ from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import CodeEditor
 from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
+from idlenext.ui.recovery_manager import RecoveryManager
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
@@ -64,6 +65,7 @@ class MainWindow(ttk.Frame):
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
         self._guard = ExternalChangeGuard(self)
+        self._recovery = RecoveryManager(self)
 
         # Surface exceptions raised in Tk callbacks instead of losing them
         self._in_callback_error = False
@@ -86,6 +88,7 @@ class MainWindow(ttk.Frame):
             self._new_file()
 
         self._restore_last_project()
+        self._recovery.start()
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
@@ -401,6 +404,7 @@ class MainWindow(ttk.Frame):
             self._debug_poll_id = None
         for tab_id in list(self._modified_timers):
             self._cancel_modified_timer(tab_id)
+        self._recovery.abandon()
 
     def _poll_debug_events(self) -> None:
         """Drain debugger events (queued from any thread) on the Tk thread."""
@@ -654,10 +658,14 @@ class MainWindow(ttk.Frame):
 
             self._record_recent(filepath)
 
+            self._recovery.forget(tab_id)
             self.status_bar.set_message(f"Saved {filepath}", 3000)
             return True
 
         except Exception as e:
+            if not interactive:
+                logging.getLogger(__name__).error("Auto-save of %s failed: %s", filepath, e)
+                return False
             messagebox.showerror("Error", f"Could not save file:\n{e}")
             return False
 
@@ -721,6 +729,7 @@ class MainWindow(ttk.Frame):
         """Handle tab close request. Returns True if OK to close."""
         if not self._confirm_close(tab_id, filepath):
             return False
+        self._recovery.forget(tab_id)
         self._cancel_modified_timer(tab_id)
         self._editors.pop(tab_id, None)
         return True
@@ -772,6 +781,7 @@ class MainWindow(ttk.Frame):
             except OSError as e:
                 logging.getLogger(__name__).error("Could not save project metadata: %s", e)
 
+        self._recovery.shutdown()
         self._stop_polling()
 
         # Stop child processes and the debuggee before the window goes away
