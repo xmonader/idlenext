@@ -10,7 +10,9 @@ from typing import Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
-from idlenext.core.utils import atomic_write_text, get_file_encoding
+from idlenext.core.filestamp import stamp_path
+from idlenext.core.textio import read_text_file
+from idlenext.core.utils import atomic_write_text
 from idlenext.ui import design
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
@@ -18,6 +20,7 @@ from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import CodeEditor
+from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.shell import PythonShell
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
@@ -60,6 +63,7 @@ class MainWindow(ttk.Frame):
         self.debugger.set_event_callback(self._on_debug_event)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
+        self._guard = ExternalChangeGuard(self)
 
         # Surface exceptions raised in Tk callbacks instead of losing them
         self._in_callback_error = False
@@ -69,6 +73,7 @@ class MainWindow(ttk.Frame):
         self._create_menu()
         self._create_layout()
         self._create_bindings()
+        parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
         self._apply_theme()
@@ -470,22 +475,20 @@ class MainWindow(ttk.Frame):
             return
 
         try:
-            content, encoding, newline = self._read_text_file(filepath)
+            loaded = read_text_file(filepath)
         except OSError as e:
             messagebox.showerror("Error", f"Could not open file:\n{e}")
             return
-        if encoding == 'latin-1':
-            messagebox.showwarning(
-                "Encoding",
-                f"{os.path.basename(filepath)} is not valid UTF-8.\n"
-                "It was opened as Latin-1 and will be saved back as Latin-1.")
+        if loaded.warning:
+            messagebox.showwarning("Encoding", loaded.warning)
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
         editor.filepath = filepath
-        editor.file_encoding = encoding
-        editor.file_newline = newline
-        editor.set_text(content)
+        editor.file_encoding = loaded.encoding
+        editor.file_newline = loaded.newline
+        self._guard.adopt(editor, loaded.stamp)
+        editor.set_text(loaded.text)
 
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
         self._editors[tab_id] = editor
@@ -512,29 +515,6 @@ class MainWindow(ttk.Frame):
         self._update_symbol_browser()
 
         editor.focus()
-
-    @staticmethod
-    def _read_text_file(filepath: str):
-        """Read a file; return (text with LF newlines, encoding, newline style).
-
-        Detects a BOM, falls back to Latin-1 (lossless) for non-UTF-8 bytes.
-        """
-        encoding = get_file_encoding(filepath)
-        with open(filepath, 'rb') as f:
-            raw = f.read()
-        try:
-            text = raw.decode(encoding)
-        except UnicodeDecodeError:
-            encoding = 'latin-1'
-            text = raw.decode(encoding)
-        if '\r\n' in text:
-            newline = '\r\n'
-        elif '\n' not in text and '\r' in text:
-            newline = '\r'
-        else:
-            newline = '\n'
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-        return text, encoding, newline
 
     def _open_folder(self) -> None:
         """Open a folder as project."""
@@ -639,7 +619,7 @@ class MainWindow(ttk.Frame):
 
         return self._do_save(tab_id, filepath)
 
-    def _do_save(self, tab_id: str, filepath: str) -> bool:
+    def _do_save(self, tab_id: str, filepath: str, interactive: bool = True) -> bool:
         """Perform the save operation."""
         editor = self._editors.get(tab_id)
         if not editor:
@@ -653,6 +633,9 @@ class MainWindow(ttk.Frame):
                 "Close that tab first or choose a different name.")
             return False
 
+        if not self._guard.confirm_save(tab_id, editor, filepath, interactive):
+            return False
+
         try:
             content = editor.get_text()
             atomic_write_text(
@@ -662,6 +645,7 @@ class MainWindow(ttk.Frame):
 
             old_path = editor.filepath
             editor.filepath = filepath
+            self._guard.adopt(editor, stamp_path(filepath))
             editor.modified = False
             if old_path and old_path != filepath:
                 self._rekey_breakpoints(old_path, filepath)
@@ -1434,20 +1418,26 @@ class MainWindow(ttk.Frame):
             return None
         return self.tab_manager.is_modified(tab_id)
 
-    def _reload_open_file(self, filepath: str) -> None:
-        """Reload a clean open editor after its file changed on disk."""
+    def _on_app_focus(self, event) -> None:
+        """The window regained focus: look for files changed by other programs."""
+        if event.widget is self.parent:
+            self.after_idle(self._guard.check_all)
+
+    def _reload_open_file(self, filepath: str, force: bool = False) -> None:
+        """Reload an open editor from disk; a dirty one only when ``force``."""
         tab_id = self._find_tab_for_path(filepath)
         editor = self._editors.get(tab_id) if tab_id else None
-        if editor is None or self.tab_manager.is_modified(tab_id):
+        if editor is None or (self.tab_manager.is_modified(tab_id) and not force):
             return
         try:
-            content, encoding, newline = self._read_text_file(filepath)
+            loaded = read_text_file(filepath)
         except OSError as e:
             logging.getLogger(__name__).error("Could not reload %s: %s", filepath, e)
             return
-        editor.file_encoding = encoding
-        editor.file_newline = newline
-        editor.set_text(content, keep_cursor=True)
+        editor.file_encoding = loaded.encoding
+        editor.file_newline = loaded.newline
+        self._guard.adopt(editor, loaded.stamp)
+        editor.set_text(loaded.text, keep_cursor=True)
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)
