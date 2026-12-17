@@ -361,8 +361,6 @@ class IdleNextDebugger:
     def _launch(self, init: dict) -> None:
         if self._session is not None:
             self.stop()
-        cmd_r, cmd_w = os.pipe()
-        evt_r, evt_w = os.pipe()
         cwd = os.path.dirname(init["path"]) if init.get("path") else None
         # Resolved once per session: a running session keeps its interpreter
         # even if the choice changes. Raises InterpreterMissing if it is gone.
@@ -370,6 +368,8 @@ class IdleNextDebugger:
                   else ip.resolve(ip.AUTO, None))
         env = ip.child_env(interp, extra={
             "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+        cmd_r, cmd_w = os.pipe()
+        evt_r, evt_w = os.pipe()
         try:
             proc = subprocess.Popen(
                 [interp.path, "-u", _CHILD, str(cmd_r), str(evt_w)],

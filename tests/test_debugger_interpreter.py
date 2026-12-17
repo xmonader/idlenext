@@ -105,3 +105,28 @@ def test_debugger_works_on_every_installed_python(tmp_path, version):
     assert "thread ok" in rec.output()
     assert 5 in rec.lines()
     assert any(e.type == "exception" for e in rec.events)
+
+
+def test_missing_interpreter_leaves_no_pipes_open(tmp_path, monkeypatch):
+    """Retrying with a deleted venv must not use up file descriptors."""
+    opened = []
+    real_pipe = dbgmod.os.pipe
+
+    def recording_pipe():
+        fds = real_pipe()
+        opened.extend(fds)
+        return fds
+
+    monkeypatch.setattr(dbgmod.os, "pipe", recording_pipe)
+    dbg = IdleNextDebugger(BreakpointManager())
+    dbg.interpreter_provider = lambda: ip.resolve(str(tmp_path / "gone"), None)
+    with pytest.raises(ip.InterpreterMissing):
+        dbg.start_file(program(tmp_path, "print(1)\n"))
+    still_open = []
+    for fd in opened:
+        try:
+            dbgmod.os.fstat(fd)
+            still_open.append(fd)
+        except OSError:
+            continue
+    assert still_open == []
