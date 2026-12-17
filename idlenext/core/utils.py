@@ -2,6 +2,7 @@
 
 import codecs
 import os
+import re
 import stat
 import sys
 import subprocess
@@ -178,29 +179,69 @@ def get_line_indent(line: str, tab_width: int = 4) -> int:
     return indent
 
 
+def _scan_code(line: str) -> Tuple[str, int]:
+    """Return the line's code with string contents and comment removed.
+
+    The second value is the bracket depth left open at the end of the line.
+    Strings are tracked per line only (triple quotes closed on the same line
+    are handled; a string continued onto the next line is cut at the line end).
+    """
+    out = []
+    depth = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == '#':
+            break
+        if ch in '"\'':
+            quote = line[i:i + 3] if line[i:i + 3] == ch * 3 else ch
+            i += len(quote)
+            while i < n and not line.startswith(quote, i):
+                i += 2 if line[i] == '\\' else 1
+            i += len(quote)
+            out.append('""')
+            continue
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth = max(depth - 1, 0)
+        out.append(ch)
+        i += 1
+    return ''.join(out), depth
+
+
 def should_increase_indent(line: str) -> bool:
     """Check if the next line should have increased indentation.
 
-    Returns True if line ends with a colon (after stripping comments).
+    True when the code part of the line (strings and comment ignored) ends with
+    a colon outside any open bracket, so `d = {1:` and `x = "a:"` do not count.
     """
-    # Remove comments
-    if '#' in line:
-        line = line[:line.index('#')]
-    line = line.rstrip()
-    return line.endswith(':')
+    code, depth = _scan_code(line)
+    return depth == 0 and code.rstrip().endswith(':')
 
 
 def should_decrease_indent(line: str) -> bool:
-    """Check if the current line should have decreased indentation.
+    """Check if the line ends its block: return, break, continue, pass, raise.
 
-    Returns True for keywords like 'return', 'break', 'continue', 'pass', 'raise'.
+    Only a whole keyword counts (`returns = []` and `pass_on()` do not), and a
+    statement continued in an open bracket does not end the block yet.
     """
-    stripped = line.strip()
-    decrease_keywords = ('return', 'break', 'continue', 'pass', 'raise')
-    for keyword in decrease_keywords:
-        if stripped.startswith(keyword):
-            # Make sure it's the whole word
-            rest = stripped[len(keyword):]
-            if not rest or not rest[0].isalnum():
-                return True
-    return False
+    code, depth = _scan_code(line)
+    if depth:
+        return False
+    match = re.match(r'\s*(return|break|continue|pass|raise)(?![A-Za-z0-9_])', code)
+    return match is not None
+
+
+def next_line_indent(line: str, use_tabs: bool = False, tab_width: int = 4) -> str:
+    """Indentation for the line after `line` (the text before the cursor)."""
+    indent = line[:len(line) - len(line.lstrip(' \t'))]
+    if should_increase_indent(line):
+        return indent + get_indent_string(use_tabs, tab_width)
+    if should_decrease_indent(line):
+        if indent.endswith('\t'):
+            return indent[:-1]
+        spaces = len(indent) - len(indent.rstrip(' '))
+        return indent[:len(indent) - min(spaces, spaces % tab_width or tab_width)]
+    return indent

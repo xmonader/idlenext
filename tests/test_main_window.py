@@ -503,3 +503,146 @@ def test_sidebar_headers_align_with_outline_and_edges(env):
     root.update()
     assert win.filetree.winfo_rooty() == win.symbol_browser.winfo_rooty()
     assert win.filetree.winfo_rootx() == win.sidebar.winfo_rootx()
+
+
+def _palette_action(win, name):
+    """Return the callback the command palette would run for a command name."""
+    matches = [c for c in win._get_all_commands() if c.name == name]
+    assert len(matches) == 1, name
+    return matches[0].callback
+
+
+@pytest.mark.parametrize("name, var_name, panel_is_shown, starts_shown", [
+    ("Toggle sidebar", "_sidebar_var",
+     lambda w: str(w.sidebar) in w.main_paned.panes(), True),
+    ("Toggle outline", "_outline_var",
+     lambda w: str(w.outline_frame) in w.main_paned.panes(), True),
+    ("Toggle shell", "_shell_var",
+     lambda w: str(w.shell_frame) in w.center_paned.panes(), True),
+    ("Toggle debug panel", "_debug_var",
+     lambda w: str(w.debug_panel) in w.sidebar_notebook.tabs(), False),
+])
+def test_palette_pane_toggle_flips_panel_and_variable(env, name, var_name,
+                                                      panel_is_shown, starts_shown):
+    root, win = env
+    var = getattr(win, var_name)
+    action = _palette_action(win, name)
+    assert var.get() is starts_shown
+    assert panel_is_shown(win) is starts_shown
+
+    action()
+    assert var.get() is (not starts_shown)
+    assert panel_is_shown(win) is (not starts_shown)
+
+    action()
+    assert var.get() is starts_shown
+    assert panel_is_shown(win) is starts_shown
+
+
+def test_palette_minimap_toggle_reaches_open_editor(env, tmp_path):
+    root, win = env
+    win._new_file()
+    editor = win._get_current_editor()
+    action = _palette_action(win, "Toggle minimap")
+    assert editor._minimap_visible is False
+
+    action()
+    assert win._minimap_var.get() is True
+    assert editor._minimap_visible is True
+
+    action()
+    assert win._minimap_var.get() is False
+    assert editor._minimap_visible is False
+
+
+# The vertical sash handle (about 5 px) sits between editor and shell and
+# takes its share of the centre column, so shell heights read 5 px short.
+SIZE_TOLERANCE = 6
+
+
+@pytest.fixture
+def make_window(tmp_path):
+    """Build a mapped MainWindow whose settings are given as keyword arguments."""
+    built = []
+
+    def make(geometry="1200x800", **values):
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            pytest.skip("no display")
+        root.withdraw()
+        root.geometry(geometry)
+        settings = Settings(tmp_path / "settings.json")
+        for key, value in values.items():
+            settings.set(key, value, save=False)
+        win = MainWindow(root, settings)
+        built.append((root, win))
+        root.deiconify()
+        root.update()
+        return root, win
+
+    yield make
+    for root, win in built:
+        try:
+            win.shell.shutdown()
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_first_layout_uses_saved_sidebar_width_and_shell_height(make_window):
+    root, win = make_window(sidebar_width=300, shell_height=150)
+    assert abs(win.sidebar.winfo_width() - 300) <= SIZE_TOLERANCE
+    assert abs(win.shell_frame.winfo_height() - 150) <= SIZE_TOLERANCE
+
+
+def test_oversized_shell_height_leaves_editor_its_minimum_height(make_window):
+    root, win = make_window(shell_height=900)
+    center_h = win.center_paned.winfo_height()
+    assert win.editor_frame.winfo_height() >= 150 - SIZE_TOLERANCE
+    assert abs(win.shell_frame.winfo_height() - (center_h - 150)) <= SIZE_TOLERANCE
+
+
+def test_preferences_apply_resizes_only_when_saved_value_changes(make_window):
+    root, win = make_window(sidebar_width=250, shell_height=200)
+
+    win.settings.set("sidebar_width", 320, save=False)
+    win._apply_theme()
+    root.update()
+    assert abs(win.sidebar.winfo_width() - 320) <= SIZE_TOLERANCE
+
+    # The user drags the sash; a theme switch must not undo it
+    win.main_paned.sashpos(0, 410)
+    root.update()
+    dragged = win.sidebar.winfo_width()
+    win._set_theme("dark")
+    root.update()
+    assert abs(win.sidebar.winfo_width() - dragged) <= SIZE_TOLERANCE
+
+
+def test_new_and_opened_editors_show_minimap_when_setting_is_on(make_window, tmp_path):
+    root, win = make_window(show_minimap=True)
+    assert win._minimap_var.get() is True
+
+    win._new_file()
+    assert win._get_current_editor()._minimap_visible is True
+
+    path = tmp_path / "sample.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    win._open_file(str(path))
+    assert win._get_current_editor()._minimap_visible is True
+
+
+def test_minimap_is_off_by_default(make_window, tmp_path):
+    root, win = make_window()
+    assert win._minimap_var.get() is False
+    win._new_file()
+    assert win._get_current_editor()._minimap_visible is False
+    assert Settings(tmp_path / "fresh.json").get("show_minimap") is False
+
+
+def test_small_window_at_startup_keeps_editor_visible(make_window):
+    root, win = make_window(geometry="600x400", sidebar_width=500, shell_height=900)
+    # The minimum is measured between the sash handles, so allow for the two handles
+    assert win.editor_frame.winfo_width() >= 200 - 2 * SIZE_TOLERANCE
+    assert win.editor_frame.winfo_height() >= 150 - SIZE_TOLERANCE

@@ -77,6 +77,7 @@ class SyntaxHighlighter:
         self.text = text_widget
         self.theme = theme or get_theme("light")
         self._pending_highlight = None
+        self.current_line_enabled = True
         self._compile_patterns()
         self._configure_tags()
 
@@ -250,8 +251,10 @@ class SyntaxHighlighter:
         return max(line, 1)
 
     def highlight_current_line(self):
-        """Highlight the current line."""
+        """Highlight the current line (nothing when the preference is off)."""
         self.text.tag_remove('current_line', '1.0', 'end')
+        if not self.current_line_enabled:
+            return
 
         # Get current line
         line = self.text.index('insert').split('.')[0]

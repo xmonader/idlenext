@@ -6,7 +6,7 @@ import queue
 import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from typing import Optional, Dict, List, Tuple
+from typing import Callable, Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
@@ -19,7 +19,7 @@ from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.services.snippets.manager import SnippetManager
-from idlenext.ui.editor import CodeEditor
+from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.recovery_manager import RecoveryManager
@@ -35,6 +35,11 @@ from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
     SearchInFilesDialog, CommandPalette, Command
 )
+
+
+# The editor never shrinks below these sizes when panels are resized
+_MIN_EDITOR_WIDTH = 200
+_MIN_EDITOR_HEIGHT = 150
 
 
 class MainWindow(ttk.Frame):
@@ -59,6 +64,10 @@ class MainWindow(ttk.Frame):
         self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
+        # Sidebar width and shell height last applied, so a theme switch
+        # does not undo a sash the user dragged
+        self._applied_panel_sizes = (self.settings.get("sidebar_width"),
+                                     self.settings.get("shell_height"))
 
         # Initialize services
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
@@ -95,18 +104,57 @@ class MainWindow(ttk.Frame):
 
         self.bind("<Destroy>", self._on_window_destroy, add="+")
         self._poll_debug_events()
+        # Saved panel sizes apply once the centre column has a real height
+        self._startup_sizes_pending = True
+        self.center_paned.bind("<Configure>", self._on_center_configure, add="+")
         self._split_after_id = self.after_idle(self._init_editor_split)
 
     def _init_editor_split(self) -> None:
-        """Give the editor ~70% of the centre column on first layout."""
+        """Apply the saved panel sizes on first layout."""
         self._split_after_id = None
         try:
             self.update_idletasks()
-            height = self.center_paned.winfo_height()
-            if height > 300:
-                self.center_paned.sashpos(0, int(height * 0.70))
+            self._apply_startup_sizes()
         except tk.TclError:
             pass
+
+    def _on_center_configure(self, event) -> None:
+        """Apply the saved sizes once the window has been laid out."""
+        self._apply_startup_sizes()
+
+    def _apply_startup_sizes(self) -> None:
+        """Apply saved panel sizes once, when the window has a real layout yet."""
+        if not self._startup_sizes_pending:
+            return
+        if self.center_paned.winfo_height() <= 1 or self.main_paned.winfo_width() <= 1:
+            return
+        self._startup_sizes_pending = False
+        self._apply_panel_sizes()
+
+    def _apply_panel_sizes(self) -> None:
+        """Set the sidebar width and shell height from settings, keeping the editor visible.
+
+        Panes that are hidden or an unmapped window (size 1) are skipped.
+        """
+        panes = self.main_paned.panes()
+        if self.main_paned.winfo_width() > 1 and str(self.sidebar) in panes:
+            outline_width = self.outline_frame.winfo_reqwidth() if str(self.outline_frame) in panes else 0
+            room = self.main_paned.winfo_width() - outline_width - _MIN_EDITOR_WIDTH
+            width = min(self.settings.get("sidebar_width"), room)
+            self.main_paned.sashpos(0, max(width, 0))
+
+        height = self.center_paned.winfo_height()
+        if height > 1 and str(self.shell_frame) in self.center_paned.panes():
+            shell = min(self.settings.get("shell_height"), height - _MIN_EDITOR_HEIGHT)
+            self.center_paned.sashpos(0, height - max(shell, 0))
+
+    def _apply_panel_sizes_if_changed(self) -> None:
+        """Resize panels only when their saved sizes differ from the last applied ones."""
+        saved = (self.settings.get("sidebar_width"), self.settings.get("shell_height"))
+        if saved == self._applied_panel_sizes:
+            return
+        self._applied_panel_sizes = saved
+        self._apply_panel_sizes()
 
     def _create_menu(self) -> None:
         """Create the menu bar."""
@@ -138,7 +186,7 @@ class MainWindow(ttk.Frame):
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Edit", menu=edit_menu)
         edit_menu.add_command(label="Undo", command=self._undo, accelerator="Ctrl+Z")
-        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Shift+Z")
+        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Y")
         edit_menu.add_separator()
         edit_menu.add_command(label="Cut", command=self._cut, accelerator="Ctrl+X")
         edit_menu.add_command(label="Copy", command=self._copy, accelerator="Ctrl+C")
@@ -156,7 +204,8 @@ class MainWindow(ttk.Frame):
         edit_menu.add_command(label="Find references", command=self._find_references, accelerator="Shift+F12")
         edit_menu.add_separator()
         edit_menu.add_command(label="Indent", command=self._indent, accelerator="Tab")
-        edit_menu.add_command(label="Dedent", command=self._dedent)
+        edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
+        edit_menu.add_command(label="Toggle comment", command=self._toggle_comment, accelerator="Ctrl+/")
 
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -187,7 +236,7 @@ class MainWindow(ttk.Frame):
         self._debug_var = tk.BooleanVar(master=self, value=False)
         view_menu.add_checkbutton(label="Show debug panel", variable=self._debug_var,
                                    command=self._toggle_debug)
-        self._minimap_var = tk.BooleanVar(master=self, value=False)
+        self._minimap_var = tk.BooleanVar(master=self, value=self.settings.get("show_minimap"))
         view_menu.add_checkbutton(label="Show minimap", variable=self._minimap_var,
                                    command=self._toggle_minimap)
         view_menu.add_separator()
@@ -324,28 +373,51 @@ class MainWindow(ttk.Frame):
         # Packed last so the status bar keeps its space when the window is short
         self.main_paned.pack(fill="both", expand=True)
 
+    def _bind_app(self, seq: str, func, passthrough: bool = False) -> None:
+        """Bind an app shortcut on the toplevel and on the editor/shell tag.
+
+        Tk runs the widget class bindings (Text: Ctrl+O opens a line, Ctrl+H
+        deletes, ...) before the toplevel's. The tag sits ahead of the class, so
+        the shortcut fires there and stops the event, once.
+        """
+        self.parent.bind(seq, func)
+
+        def on_tag(event):
+            result = func(event)
+            return result if passthrough else "break"
+
+        self.parent.bind_class(APP_SHORTCUT_TAG, seq, on_tag)
+
+    def _tag_shell_shortcuts(self) -> None:
+        install_shortcut_tag(self.shell.text)
+
     def _create_bindings(self) -> None:
         """Create keyboard bindings."""
         # File operations
-        self.parent.bind("<Control-n>", lambda e: self._new_file())
-        self.parent.bind("<Control-o>", lambda e: self._open_file())
-        self.parent.bind("<Control-s>", lambda e: self._save_file())
-        self.parent.bind("<Control-Shift-S>", lambda e: self._save_file_as())
-        self.parent.bind("<Control-w>", lambda e: self._close_tab())
-        self.parent.bind("<Control-q>", lambda e: self._exit())
-        self.parent.bind("<Control-Tab>", lambda e: self._cycle_tab(1))
-        self.parent.bind("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
-        self.parent.bind("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
+        self._bind_app("<Control-n>", lambda e: self._new_file())
+        self._bind_app("<Control-o>", lambda e: self._open_file())
+        self._bind_app("<Control-s>", lambda e: self._save_file())
+        self._bind_app("<Control-Shift-S>", lambda e: self._save_file_as())
+        self._bind_app("<Control-w>", lambda e: self._close_tab())
+        self._bind_app("<Control-q>", lambda e: self._exit())
+        self._bind_app("<Control-Tab>", lambda e: self._cycle_tab(1))
+        self._bind_app("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
+        self._bind_app("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
 
         # Edit operations
-        self.parent.bind("<Control-a>", self._on_select_all_key)
-        self.parent.bind("<Control-f>", lambda e: self._show_find())
-        self.parent.bind("<Control-h>", lambda e: self._show_replace())
-        self.parent.bind("<Control-g>", lambda e: self._show_goto())
-        self.parent.bind("<Control-Shift-O>", lambda e: self._show_symbol_search())
-        self.parent.bind("<Control-Shift-R>", lambda e: self._show_regex_tester())
-        self.parent.bind("<Control-Shift-F>", lambda e: self._show_search_in_files())
-        self.parent.bind("<Control-Shift-P>", lambda e: self._show_command_palette())
+        self._bind_app("<Control-a>", self._on_select_all_key, passthrough=True)
+        self._bind_app("<Control-y>", self._on_redo_key)
+        self._bind_app("<Control-Shift-Z>", self._on_redo_key)
+        self._bind_app("<Control-slash>", self._on_toggle_comment_key)
+        self._bind_app("<Control-f>", lambda e: self._show_find())
+        self._bind_app("<Control-h>", lambda e: self._show_replace())
+        self._bind_app("<Control-g>", lambda e: self._show_goto())
+        self._bind_app("<Control-Shift-O>", lambda e: self._show_symbol_search())
+        self._bind_app("<Control-Shift-R>", lambda e: self._show_regex_tester())
+        self._bind_app("<Control-Shift-F>", lambda e: self._show_search_in_files())
+        self._bind_app("<Control-Shift-P>", lambda e: self._show_command_palette())
+
+        self._tag_shell_shortcuts()
 
         # Navigation
         self.parent.bind("<F12>", lambda e: self._goto_definition())
@@ -377,9 +449,12 @@ class MainWindow(ttk.Frame):
         # Apply to all editors
         for editor in self._editors.values():
             editor.set_theme(theme)
+            editor.apply_settings()
 
         # Apply to shell
         self.shell.set_theme(theme)
+
+        self._apply_panel_sizes_if_changed()
 
     def _set_theme(self, theme_name: str) -> None:
         """Set and apply a new theme."""
@@ -449,6 +524,7 @@ class MainWindow(ttk.Frame):
     def _new_file(self) -> None:
         """Create a new untitled file."""
         editor = CodeEditor(self.tab_manager, settings=self.settings)
+        editor.show_minimap(self._minimap_var.get())
         tab_id = self.tab_manager.add_tab(editor)
         self._editors[tab_id] = editor
 
@@ -497,6 +573,7 @@ class MainWindow(ttk.Frame):
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
+        editor.show_minimap(self._minimap_var.get())
         editor.filepath = filepath
         editor.file_encoding = loaded.encoding
         editor.file_newline = loaded.newline
@@ -730,6 +807,19 @@ class MainWindow(ttk.Frame):
         self.tab_manager.select_next(step)
         return "break"
 
+    def _on_redo_key(self, event) -> str:
+        """Ctrl+Y / Ctrl+Shift+Z: redo in the editor; never Tk's paste or the shell."""
+        focus = self.parent.focus_get()
+        if focus is not None and str(focus).startswith(str(self.tab_manager)):
+            self._redo()
+        return "break"
+
+    def _on_toggle_comment_key(self, event) -> str:
+        focus = self.parent.focus_get()
+        if focus is not None and str(focus).startswith(str(self.tab_manager)):
+            self._toggle_comment()
+        return "break"
+
     def _on_select_all_key(self, event) -> Optional[str]:
         """Ctrl+A selects the editor text (Tk's X11 default is line-start)."""
         focus = self.parent.focus_get()
@@ -868,6 +958,11 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if editor:
             editor.dedent_selection()
+
+    def _toggle_comment(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.toggle_comment()
 
     def _show_find(self) -> None:
         """Show find dialog."""
@@ -1486,6 +1581,18 @@ class MainWindow(ttk.Frame):
         commands = self._get_all_commands()
         CommandPalette(self.parent, commands)
 
+    @staticmethod
+    def _palette_toggle(var: tk.BooleanVar, toggle: Callable[[], None]) -> Callable[[], None]:
+        """Build a palette action that flips a view checkbutton variable, then applies it.
+
+        Menu checkbuttons flip their variable themselves before running the
+        command, so the menu wiring keeps calling the toggle directly.
+        """
+        def run() -> None:
+            var.set(not var.get())
+            toggle()
+        return run
+
     def _get_all_commands(self) -> List[Command]:
         """Get all available commands for the palette."""
         return [
@@ -1505,6 +1612,7 @@ class MainWindow(ttk.Frame):
             Command("Copy", "Copy selection", "Ctrl+C", self._copy, "Edit"),
             Command("Paste", "Paste from clipboard", "Ctrl+V", self._paste, "Edit"),
             Command("Select all", "Select all text", "Ctrl+A", self._select_all, "Edit"),
+            Command("Toggle comment", "Comment or uncomment the selected lines", "Ctrl+/", self._toggle_comment, "Edit"),
             Command("Find\u2026", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
             Command("Replace\u2026", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
             Command("Find in files\u2026", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),
@@ -1514,11 +1622,16 @@ class MainWindow(ttk.Frame):
             Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
 
             # View commands
-            Command("Toggle sidebar", "Show/hide file sidebar", "", self._toggle_sidebar, "View"),
-            Command("Toggle outline", "Show/hide symbol outline", "", self._toggle_outline, "View"),
-            Command("Toggle shell", "Show/hide Python shell", "", self._toggle_shell, "View"),
-            Command("Toggle debug panel", "Show/hide debug panel", "", self._toggle_debug, "View"),
-            Command("Toggle minimap", "Show/hide code minimap", "", self._toggle_minimap, "View"),
+            Command("Toggle sidebar", "Show/hide file sidebar", "",
+                    self._palette_toggle(self._sidebar_var, self._toggle_sidebar), "View"),
+            Command("Toggle outline", "Show/hide symbol outline", "",
+                    self._palette_toggle(self._outline_var, self._toggle_outline), "View"),
+            Command("Toggle shell", "Show/hide Python shell", "",
+                    self._palette_toggle(self._shell_var, self._toggle_shell), "View"),
+            Command("Toggle debug panel", "Show/hide debug panel", "",
+                    self._palette_toggle(self._debug_var, self._toggle_debug), "View"),
+            Command("Toggle minimap", "Show/hide code minimap", "",
+                    self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
             Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
             Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
