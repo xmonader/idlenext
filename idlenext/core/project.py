@@ -34,6 +34,9 @@ class Project:
         # filepath -> line -> {"enabled": bool, "condition": Optional[str]}
         self._breakpoints: Dict[str, Dict[int, Dict[str, Any]]] = {}
         self._expanded_dirs: Set[str] = set()
+        # Interpreter for user code: "auto", an interpreter path, or None
+        # when the project has not chosen (the global default applies).
+        self.python_interpreter: Optional[str] = None
 
         if self.root_path or self._metadata_file:
             self._load_metadata()
@@ -74,6 +77,8 @@ class Project:
             active = data.get("active_file")
             active = str(active) if isinstance(active, str) else None
             breakpoints = self._parse_breakpoints(data.get("breakpoints", {}))
+            interpreter = data.get("python_interpreter")
+            interpreter = interpreter if isinstance(interpreter, str) and interpreter else None
         except (ValueError, TypeError, AttributeError, OSError) as e:
             # Corrupt or malformed metadata: start with a clean project
             logger.warning("Ignoring unreadable project metadata %s: %s", self.metadata_path, e)
@@ -82,6 +87,7 @@ class Project:
         self._expanded_dirs = expanded
         self.active_file = active
         self._breakpoints = breakpoints
+        self.python_interpreter = interpreter
 
     @staticmethod
     def _parse_breakpoints(raw: Dict[str, Any]) -> Dict[str, Dict[int, Dict[str, Any]]]:
@@ -115,6 +121,7 @@ class Project:
             "active_file": self.active_file,
             "expanded_dirs": sorted(self._expanded_dirs),
             "breakpoints": self.get_breakpoint_state(),
+            "python_interpreter": self.python_interpreter,
         }
 
         atomic_write_text(self.metadata_path, json.dumps(data, indent=2))
@@ -225,6 +232,10 @@ class Project:
             self._expanded_dirs.add(dirpath)
         else:
             self._expanded_dirs.discard(dirpath)
+
+    def expanded_dirs(self) -> List[str]:
+        """Directories saved as expanded, sorted."""
+        return sorted(self._expanded_dirs)
 
     def is_expanded(self, dirpath: str) -> bool:
         """Check if a directory is expanded."""

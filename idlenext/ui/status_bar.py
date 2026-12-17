@@ -10,6 +10,7 @@ from typing import Callable, Optional, Tuple
 
 from idlenext.core.utils import detect_python
 from idlenext.ui import design
+from idlenext.ui.widgets import Tooltip
 
 BAR_HEIGHT = 24
 
@@ -88,6 +89,8 @@ class StatusBar(tk.Frame):
         self._message_timer: Optional[str] = None
         self._on_goto_line: Optional[Callable[[], None]] = None
         self._on_stop: Optional[Callable[[], None]] = None
+        self._on_python: Optional[Callable[[], None]] = None
+        self._python_tip = ""
 
         self.position_var = tk.StringVar(master=self, value="Ln 1, Col 1")
         self.indent_var = tk.StringVar(master=self, value="Spaces: 4")
@@ -151,6 +154,8 @@ class StatusBar(tk.Frame):
 
         self.stop_label.set_action(self._click_stop)
         self.position_label.set_action(self._click_goto)
+        self.python_label.set_action(self._click_python)
+        self._python_tooltip = Tooltip(self.python_label, lambda: self._python_tip)
 
         self._apply_colors()
         top = self.winfo_toplevel()
@@ -182,6 +187,19 @@ class StatusBar(tk.Frame):
         """Register actions for the Ln/Col item and the Stop affordance."""
         self._on_goto_line = on_goto_line
         self._on_stop = on_stop
+
+    def set_python_action(self, on_click: Optional[Callable[[], None]]) -> None:
+        """Register the action for clicking the interpreter item."""
+        self._on_python = on_click
+
+    def _click_python(self) -> None:
+        if self._on_python:
+            self._on_python()
+
+    def set_interpreter(self, label: str, tip: str = "") -> None:
+        """Show the active interpreter, e.g. 'Python 3.11 (.venv)'; ``tip`` is its path."""
+        self.python_var.set(label)
+        self._python_tip = tip
 
     def _click_goto(self) -> None:
         if self._on_goto_line:

@@ -9,6 +9,8 @@ import threading
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
+from idlenext.services.completion import environment as completion_environment
+
 logger = logging.getLogger(__name__)
 
 # Try to import Jedi
@@ -77,6 +79,7 @@ class Completer:
         self._project_path: Optional[str] = None
         # Projects/environments are expensive to build; cache per root dir.
         self._project_cache: Dict[str, object] = {}
+        self._env_generation = 0
         self._root_cache: Dict[str, Optional[str]] = {}
         # Jedi is not thread-safe: serialize all use of it.
         self._jedi_lock = threading.RLock()
@@ -107,7 +110,7 @@ class Completer:
             if path and os.path.isdir(path):
                 self._project_path = path
                 try:
-                    self._project = jedi.Project(path=path)
+                    self._project = self._new_project(path)
                 except Exception:
                     self._project = None
             else:
@@ -120,6 +123,7 @@ class Completer:
         If we have a configured project, use it. Otherwise try to find
         a project based on the file path.
         """
+        self._follow_environment()
         if self._project:
             return self._project
 
@@ -136,13 +140,33 @@ class Completer:
                 return None
             project = self._project_cache.get(root)
             if project is None:
-                project = jedi.Project(path=root)
+                project = self._new_project(root)
                 self._project_cache[root] = project
             return project
         except Exception:
             logger.debug("Could not create Jedi project for %s", filepath, exc_info=True)
 
         return None
+
+    @staticmethod
+    def _new_project(path: str):
+        """A Jedi project using the shared, selected Python environment."""
+        _, env = completion_environment.current()
+        return jedi.Project(path=path, environment_path=env.environment_path,
+                            added_sys_path=env.added_sys_path)
+
+    def _follow_environment(self) -> None:
+        """Rebuild cached Jedi projects after the selected environment changed."""
+        generation, _ = completion_environment.current()
+        if generation == self._env_generation:
+            return
+        self._env_generation = generation
+        self._project_cache.clear()
+        if self._project_path:
+            try:
+                self._project = self._new_project(self._project_path)
+            except Exception:
+                self._project = None
 
     @staticmethod
     def _find_project_root(directory: str) -> Optional[str]:

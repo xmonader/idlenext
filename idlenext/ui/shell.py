@@ -11,7 +11,6 @@ import secrets
 import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 import tkinter as tk
@@ -20,6 +19,7 @@ import tokenize
 from tkinter import ttk
 from typing import Optional, Callable, List
 
+from idlenext.core import interpreters as ip
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
 
@@ -137,6 +137,8 @@ _PUMP_BUDGET = 0.02
 # loopback connection to the IDE (portable, and independent of stdin, which
 # belongs to user code). Output leaves on stdout as framed JSON lines so
 # stdout/stderr stay distinguishable.
+logger = logging.getLogger(__name__)
+
 _ENV_PORT = "IDLENEXT_CMD_PORT"
 _ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
 
@@ -183,6 +185,7 @@ def _connect():
 
 _commands = _connect()
 sys.argv = [""]
+_emit("ready", [sys.version.split()[0], sys.executable])
 
 class _Console(code.InteractiveConsole):
     failed = False
@@ -294,8 +297,10 @@ while True:
 """
 
 
-def _child_env(extra: Optional[dict] = None) -> dict:
-    env = dict(os.environ)
+def _child_env(extra: Optional[dict] = None,
+               interp: Optional[ip.Interpreter] = None) -> dict:
+    """Environment for a child; a venv interpreter behaves as activated."""
+    env = ip.child_env(interp) if interp is not None else dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env.update(extra or {})
@@ -310,7 +315,8 @@ class _Proc:
     """
 
     def __init__(self, argv: List[str], cwd: Optional[str], framed: bool,
-                 command_channel: bool = False):
+                 command_channel: bool = False,
+                 interp: Optional[ip.Interpreter] = None):
         self.framed = framed
         self.q: "queue.Queue" = queue.Queue(maxsize=2000)
         self.dead = threading.Event()
@@ -329,7 +335,7 @@ class _Proc:
                      _ENV_TOKEN: token}
         try:
             self.popen = subprocess.Popen(
-                argv, cwd=cwd, env=_child_env(extra),
+                argv, cwd=cwd, env=_child_env(extra, interp),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=(os.name == "posix"),
@@ -559,6 +565,15 @@ class PythonShell(ttk.Frame):
         self._last_state = (False, "")
         self._on_running_changed: Optional[Callable[[bool, str], None]] = None
 
+        # Which interpreter runs user code: a callable returning an
+        # ip.Interpreter (raising ip.InterpreterMissing), set by the owner.
+        # Without one the shell uses IdleNext's own interpreter.
+        self.interpreter_provider: Optional[Callable[[], ip.Interpreter]] = None
+        self.on_choose_interpreter: Optional[Callable[[], None]] = None
+        self.on_worker_ready: Optional[Callable[[str, tuple], None]] = None
+        self._shown_version: tuple = ()
+        self._worker_path = ""
+
         self._create_widgets()
         self._apply_theme()
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -662,6 +677,11 @@ class PythonShell(ttk.Frame):
         self.text.mark_set("prompt_end", "1.0")
         self.text.mark_gravity("prompt_end", "left")
         self._install_history_guard()
+        self.text.tag_bind("action", "<Button-1>", self._on_action_click)
+        self.text.tag_bind("action", "<Enter>",
+                           lambda e: self.text.configure(cursor="hand2"))
+        self.text.tag_bind("action", "<Leave>",
+                           lambda e: self.text.configure(cursor="xterm"))
 
     # History protection: one choke point for every edit route
 
@@ -815,6 +835,7 @@ class PythonShell(ttk.Frame):
         self.text.tag_configure("stderr", foreground=t["error"])
         self.text.tag_configure("system", foreground=t["text_muted"])
         self.text.tag_configure("input", foreground=t["text"])
+        self.text.tag_configure("action", foreground=t["accent_text"], underline=True)
 
     # Process lifecycle
 
@@ -856,15 +877,48 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
         self._sync_running()
 
+    def _resolve_interpreter(self) -> Optional[ip.Interpreter]:
+        """The interpreter to run with, or None after explaining why not."""
+        try:
+            if self.interpreter_provider is not None:
+                return self.interpreter_provider()
+            return ip.resolve(ip.AUTO, None)
+        except ip.InterpreterMissing as e:
+            self._report_missing(e)
+            return None
+
+    def _report_missing(self, err: ip.InterpreterMissing) -> None:
+        """Say the interpreter is gone and offer to choose another one."""
+        self._write_output(f"\n{err}\n", "stderr")
+        self._write("Choose interpreter\u2026", "action")
+        self._write("\n")
+        self._lock_input()
+
+    def _on_action_click(self, _event) -> str:
+        if self.on_choose_interpreter is not None:
+            try:
+                self.on_choose_interpreter()
+            except Exception:
+                logger.exception("Choosing an interpreter failed")
+        return "break"
+
     def _ensure_worker(self) -> Optional[_Proc]:
         if self._worker is not None and self._worker.alive():
             return self._worker
+        interp = self._resolve_interpreter()
+        if interp is None:
+            self._worker = None
+            return None
+        self._shown_version = interp.version or ()
+        self._worker_path = interp.path
         try:
-            self._worker = _Proc([sys.executable, "-u", "-c", _WORKER_SRC],
-                                 cwd=None, framed=True, command_channel=True)
+            self._worker = _Proc([interp.path, "-u", "-c", _WORKER_SRC],
+                                 cwd=None, framed=True, command_channel=True,
+                                 interp=interp)
         except OSError as e:
             self._worker = None
-            self._write(f"Could not start Python interpreter: {e}\n", "stderr")
+            self._write(f"Could not start Python interpreter {interp.path}: {e}\n",
+                        "stderr")
             return None
         self._schedule_pump()
         return self._worker
@@ -912,6 +966,9 @@ class PythonShell(ttk.Frame):
                     self._worker_busy = False
                     if not self._script:
                         self._show_prompt(continuation=bool(payload))
+            elif kind == "ready":
+                if proc is self._worker:
+                    self._on_worker_ready(payload)
             elif kind == "exit":
                 self._on_proc_exit(proc, payload)
         self._trim()
@@ -921,6 +978,19 @@ class PythonShell(ttk.Frame):
             self._schedule_pump(1)
         elif self._worker is not None or self._script is not None:
             self._schedule_pump()
+
+    def _on_worker_ready(self, payload) -> None:
+        """The worker says which Python it really is; correct the banner."""
+        try:
+            version, path = str(payload[0]), str(payload[1])
+            actual = tuple(int(n) for n in version.split(".")[:3])
+        except (TypeError, IndexError, ValueError):
+            return
+        if actual[:len(self._shown_version)] != self._shown_version:
+            self._write_output(f"Python {version} \u00b7 {path}\n", "system")
+        self._shown_version = actual
+        if self.on_worker_ready is not None:
+            self.on_worker_ready(self._worker_path, actual)
 
     def _on_proc_exit(self, proc: _Proc, rc) -> None:
         if proc is self._script:
@@ -946,8 +1016,13 @@ class PythonShell(ttk.Frame):
 
     def _show_welcome(self) -> None:
         """Display a one-line, muted banner."""
-        v = sys.version_info
-        self._write(f"Python {v.major}.{v.minor}.{v.micro} \u00b7 Ctrl+C to interrupt, "
+        try:
+            interp = (self.interpreter_provider() if self.interpreter_provider
+                      else ip.resolve(ip.AUTO, None))
+            name, self._shown_version = interp.label(), interp.version or ()
+        except ip.InterpreterMissing:
+            name = "Python interpreter not found"
+        self._write(f"{name} \u00b7 Ctrl+C to interrupt, "
                     "Ctrl+D to end input\n", "system")
         self._show_prompt()
 
@@ -1214,11 +1289,16 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return
 
+        interp = self._resolve_interpreter()
+        if interp is None:
+            self._show_prompt()
+            return
         self._write(f"# Running {os.path.basename(path)}\n", "system")
         self._lock_input()
         try:
-            self._script = _Proc([sys.executable, "-u", path],
-                                 cwd=os.path.dirname(path), framed=False)
+            self._script = _Proc([interp.path, "-u", path],
+                                 cwd=os.path.dirname(path), framed=False,
+                                 interp=interp)
         except OSError as e:
             self._script = None
             self._write(f"Error: could not start interpreter: {e}\n", "stderr")
@@ -1239,6 +1319,38 @@ class PythonShell(ttk.Frame):
         self._lock_input()
         self._send_command({"cmd": "exec", "source": source,
                             "filename": "<selection>"})
+
+    def apply_interpreter_change(self) -> None:
+        """The chosen interpreter changed.
+
+        An idle REPL worker restarts on the new interpreter at once. A worker
+        that is running code is left alone and picks the change up at its
+        next restart; the message says so. Run File always uses the current
+        choice.
+        """
+        interp = self._resolve_interpreter()
+        if interp is None:
+            return
+        self._shown_version = interp.version or ()
+        label = interp.label()
+        if self._worker_busy:
+            self._write_output(
+                f"\nInterpreter changed to {label}. The running code is not "
+                "interrupted; the shell switches at its next restart.\n", "system")
+            return
+        restarted = self._worker is not None
+        if restarted:
+            self._worker.kill()
+            self._worker = None
+        typed = "" if self._running_code else self._get_current_command()
+        self._write_output(f"\nInterpreter changed to {label}."
+                           + (" The shell restarted." if restarted else "") + "\n",
+                           "system")
+        if not self._running_code:
+            self._show_prompt()
+            if typed:
+                self.text.insert("end-1c", typed)
+        self._sync_running()
 
     def reset(self) -> None:
         """Reset the interpreter state (kills the worker and any script)."""

@@ -4,6 +4,7 @@
 - Next: push and confirm CI; manual exploratory session in the real app.
 
 ## Key Decisions
+- Interpreter for user code: one owner, core/interpreters.py (resolve, child_env, validate), choice stored in Project.python_interpreter with settings["python_interpreter"] as global default, "auto" = project venv (.venv/venv/env with pyvenv.cfg) else IdleNext's Python. Resolving reads files only; an interpreter is run only for Run/shell/debug or after the user picks it. Jedi gets a venv's site-packages as added_sys_path, and environment_path only for a user-picked interpreter. Wiring lives in ui/interpreter_controller.py.
 - User code never runs in the IDE process: shell REPL/Run File use child processes; debugger runs bdb in a child (`services/debugger/_child.py`, JSON-lines control pipes + separate stdin pipe fed by a writer thread). Reader-thread events are drained via a queue on the Tk thread.
 - Debugger: runs to first breakpoint; Step Into with no session starts paused on entry (`stop_on_entry=True`).
 - File I/O: `core/utils.atomic_write_text` everywhere; encoding/BOM/newline preserved per editor; open files identified by realpath.

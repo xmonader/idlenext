@@ -27,10 +27,13 @@ from idlenext.ui.external_changes import ExternalChangeGuard
 from idlenext.ui.recovery_manager import RecoveryManager
 from idlenext.ui.session_manager import SessionManager
 from idlenext.ui.shell import PythonShell
+from idlenext.ui.explorer_ops import ExplorerOps
 from idlenext.ui.filetree import FileTree
 from idlenext.ui.tab_manager import TabManager
 from idlenext.ui.welcome import WelcomeScreen
 from idlenext.ui.status_bar import StatusBar
+from idlenext.ui.interpreter_controller import InterpreterController
+from idlenext.core import interpreters as ip
 from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
 from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
@@ -79,6 +82,7 @@ class MainWindow(ttk.Frame):
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
         self.debugger = IdleNextDebugger(self.breakpoint_manager)
         self.debugger.set_event_callback(self._on_debug_event)
+        self.interpreter = InterpreterController(self)
         self.diagnostic_analyzer = DiagnosticAnalyzer()
         self.snippet_manager = SnippetManager()
         self._guard = ExternalChangeGuard(self)
@@ -95,6 +99,7 @@ class MainWindow(ttk.Frame):
         self._create_bindings()
         self.editor_help = EditorHelp(self)
         self.navigation = CodeNavigation(self)
+        self.interpreter.attach()
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
@@ -275,6 +280,9 @@ class MainWindow(ttk.Frame):
         run_menu.add_command(label="Stop execution", command=self._stop_run)
         run_menu.add_command(label="Clear shell", command=self._clear_shell)
         run_menu.add_command(label="Reset shell", command=self._reset_shell)
+        run_menu.add_separator()
+        run_menu.add_command(label="Select interpreter\u2026",
+                             command=lambda: self.interpreter.show_picker())
 
         # Debug menu
         debug_menu = tk.Menu(self.menubar, tearoff=0)
@@ -323,6 +331,7 @@ class MainWindow(ttk.Frame):
                                  on_new_file=self._new_file,
                                  on_open_recent=self._set_project)
         self.filetree.pack(fill="both", expand=True)
+        self.explorer_ops = ExplorerOps(self)
 
         # Debug panel tab (shown when debugging)
         self.debug_panel = DebugPanel(self.sidebar_notebook)
@@ -647,13 +656,14 @@ class MainWindow(ttk.Frame):
         self._session.save()
         self._session.close_clean_file_tabs()
         self.project = Project(folder)
-        self.filetree.set_root(folder)
+        self.filetree.set_root(folder, expanded=self.explorer_ops.saved_expanded())
         self.settings.set("last_project", folder)
         self._project_path = folder
         self._remember_project(folder)
         # Update all editor completers with the project path
         for editor in self._editors.values():
             editor._completer.set_project_path(folder)
+        self.interpreter.refresh()
         self._session.restore()
 
     def _remember_project(self, folder: str) -> None:
@@ -1355,6 +1365,10 @@ class MainWindow(ttk.Frame):
         self.shell.set_stdin_target(self.debugger.send_input, self.debugger.close_input)
         try:
             self.debugger.start_file(editor.filepath, stop_on_entry=stop_on_entry)
+        except ip.InterpreterMissing as e:
+            self._clear_debug_display()
+            self.debug_panel.on_debug_event(DebugEvent(type='stopped'))
+            self.interpreter.offer_choice_after_missing(e)
         except Exception as e:
             logging.getLogger(__name__).exception("Could not start debugger")
             messagebox.showerror("Debug", f"Could not start debugging:\n{e}")
@@ -1654,6 +1668,7 @@ class MainWindow(ttk.Frame):
         """The window regained focus: look for files changed by other programs."""
         if event.widget is self.parent:
             self.after_idle(self._guard.check_all)
+            self.after_idle(self.filetree.refresh_if_changed)
 
     def _reload_open_file(self, filepath: str, force: bool = False) -> None:
         """Reload an open editor from disk; a dirty one only when ``force``."""
@@ -1757,6 +1772,8 @@ class MainWindow(ttk.Frame):
             Command("Stop execution", "Kill the running program", "", self._stop_run, "Run"),
             Command("Clear shell", "Clear the shell output", "", self._clear_shell, "Run"),
             Command("Reset shell", "Reset the Python shell", "", self._reset_shell, "Run"),
+            Command("Select interpreter\u2026", "Choose which Python runs your code", "",
+                    lambda: self.interpreter.show_picker(), "Run"),
 
             # Debug commands
             Command("Start debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
