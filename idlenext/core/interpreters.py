@@ -224,9 +224,9 @@ def validate_interpreter(path: str, timeout: float = 10.0) -> Version:
             timeout=timeout, cwd=tempfile.gettempdir(), env=env,
             stdin=subprocess.DEVNULL, errors="replace")
     except subprocess.TimeoutExpired:
-        raise InterpreterError(f"{path} did not answer within {timeout:g} seconds.")
+        raise InterpreterError(f"{path} did not answer within {timeout:g} seconds.") from None
     except OSError as e:
-        raise InterpreterError(f"{path} is not a Python interpreter ({e.strerror or e}).")
+        raise InterpreterError(f"{path} is not a Python interpreter ({e.strerror or e}).") from e
     m = re.search(rf"^{_PROBE_TAG} (\d+)\.(\d+)\.(\d+)$", out.stdout, re.MULTILINE)
     if out.returncode != 0 or not m:
         raise InterpreterError(f"{path} is not a Python interpreter "

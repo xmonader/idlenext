@@ -144,3 +144,71 @@ def test_validate_times_out_on_hanging_interpreter(tmp_path):
     hang = write_script(tmp_path / "hang", "#!/bin/sh\nsleep 30\n")
     with pytest.raises(ip.InterpreterError, match="did not answer"):
         ip.validate_interpreter(str(hang), timeout=0.5)
+
+
+# -- discovery ---------------------------------------------------------------
+
+from idlenext.core import interpreter_discovery as disc  # noqa: E402
+
+
+def _real_python():
+    return os.path.realpath(sys._base_executable)
+
+
+def test_discovery_lists_project_venv_without_running_it(tmp_path):
+    ran = tmp_path / "ran"
+    proj = tmp_path / "proj"
+    (proj / ".venv").mkdir(parents=True)
+    (proj / ".venv" / "pyvenv.cfg").write_text("version = 3.11.4\n")
+    write_script(proj / ".venv" / "bin" / "python", f"#!/bin/sh\ntouch {ran}\n")
+    found = disc.discover(str(proj), path_env="")
+    venv = [i for i in found if i.kind == "venv"]
+    assert [(i.name, i.version) for i in venv] == [(".venv", (3, 11, 4))]
+    assert not ran.exists()
+
+
+def test_discovery_path_scan_resolves_nothing_twice(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    real = _real_python()
+    for name in ("python3", "python", "python%d.%d" % sys.version_info[:2]):
+        (bin_dir / name).symlink_to(real)
+    found = disc.discover(None, path_env=str(bin_dir))
+    same = [i for i in found if not i.env_root and os.path.realpath(i.path) == real]
+    assert len(same) == 1
+    if same[0].kind == "path":
+        assert os.path.basename(same[0].path) == "python%d.%d" % sys.version_info[:2]
+
+
+def test_discovery_skips_hanging_and_non_python_and_old(tmp_path):
+    d = tmp_path / "bin"
+    write_script(d / "python3.9", "#!/bin/sh\nsleep 30\n")
+    write_script(d / "python3.8", "#!/bin/sh\necho junk\n")
+    write_script(d / "python3.7", "#!/bin/sh\necho 'IDLENEXT_PROBE 3.7.1'\n")
+    import time
+    start = time.monotonic()
+    found = disc.discover(None, path_env=str(d), timeout=0.5)
+    assert time.monotonic() - start < 8
+    assert not [i for i in found if i.path.startswith(str(d))]
+
+
+def test_discovery_finds_every_python3_on_this_machine():
+    wanted = {}
+    for v in ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"):
+        import shutil
+        p = shutil.which("python" + v)
+        if p:
+            wanted[os.path.realpath(p)] = v
+    found = disc.discover(None)
+    got = {os.path.realpath(i.path) for i in found if not i.env_root}
+    got |= {os.path.realpath(i.path) for i in found}
+    for real, v in wanted.items():
+        assert real in got, v
+    versions = [i.version for i in found if i.kind == "path"]
+    assert versions == sorted(versions, reverse=True)
+
+
+def test_discovery_ignores_relative_path_entries(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    write_script(tmp_path / "python3", "#!/bin/sh\necho 'IDLENEXT_PROBE 3.12.0'\n")
+    assert disc.scan_path(".") == []
