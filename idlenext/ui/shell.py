@@ -5,7 +5,9 @@ import io
 import json
 import os
 import queue
+import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -128,10 +130,15 @@ MAX_LINES = 20000
 _PUMP_BUDGET = 0.02
 
 # REPL worker: runs in a separate interpreter so user code can never hang or
-# crash the IDE. Commands arrive on stdin as one JSON object per line; output
-# leaves on stdout as framed JSON lines so stdout/stderr stay distinguishable.
+# crash the IDE. Commands arrive as one JSON object per line on a private
+# loopback connection to the IDE (portable, and independent of stdin, which
+# belongs to user code). Output leaves on stdout as framed JSON lines so
+# stdout/stderr stay distinguishable.
+_ENV_PORT = "IDLENEXT_CMD_PORT"
+_ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
+
 _WORKER_SRC = r"""
-import ast, code, io, json, sys, threading
+import ast, code, io, json, os, socket, sys, threading
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
@@ -162,6 +169,16 @@ class _Stream:
 
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
+
+def _connect():
+    port = int(os.environ.pop("IDLENEXT_CMD_PORT"))
+    token = os.environ.pop("IDLENEXT_CMD_TOKEN")
+    conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+    conn.settimeout(None)
+    conn.sendall((token + "\n").encode("ascii"))
+    return conn.makefile("r", encoding="utf-8", newline="\n")
+
+_commands = _connect()
 sys.argv = [""]
 
 class _Console(code.InteractiveConsole):
@@ -251,7 +268,7 @@ def _run(cmd):
 
 while True:
     try:
-        line = sys.stdin.readline()
+        line = _commands.readline()
         if not line:
             break
         cmd = json.loads(line)
@@ -274,10 +291,11 @@ while True:
 """
 
 
-def _child_env() -> dict:
+def _child_env(extra: Optional[dict] = None) -> dict:
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env.update(extra or {})
     return env
 
 
@@ -288,16 +306,38 @@ class _Proc:
     Reader threads never touch Tk; the owner drains ``q`` from the Tk thread.
     """
 
-    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool):
+    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool,
+                 command_channel: bool = False):
         self.framed = framed
         self.q: "queue.Queue" = queue.Queue(maxsize=2000)
         self.dead = threading.Event()
-        self.popen = subprocess.Popen(
-            argv, cwd=cwd, env=_child_env(),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=(os.name == "posix"),
-        )
+        self._cmd_lock = threading.Lock()
+        self._cmd_sock: Optional[socket.socket] = None
+        self._cmd_pending: List[bytes] = []
+        self._cmd_failed = False
+        listener = None
+        extra = None
+        if command_channel:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            token = secrets.token_hex(16)
+            extra = {_ENV_PORT: str(listener.getsockname()[1]),
+                     _ENV_TOKEN: token}
+        try:
+            self.popen = subprocess.Popen(
+                argv, cwd=cwd, env=_child_env(extra),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError:
+            if listener is not None:
+                listener.close()
+            raise
+        if listener is not None:
+            threading.Thread(target=self._accept_commands,
+                             args=(listener, token), daemon=True).start()
         self._readers = [
             threading.Thread(target=self._read_stdout, daemon=True),
             threading.Thread(target=self._read_raw,
@@ -307,6 +347,78 @@ class _Proc:
             t.start()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
+
+    def _accept_commands(self, listener: socket.socket, token: str) -> None:
+        """Wait for the worker to connect and prove it knows the token.
+
+        Commands sent before that are held and flushed once connected.
+        """
+        conn = None
+        try:
+            listener.settimeout(0.1)
+            deadline = time.monotonic() + 15
+            while conn is None and not self.dead.is_set():
+                if self.popen.poll() is not None or time.monotonic() > deadline:
+                    return
+                try:
+                    cand, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                cand.settimeout(5)
+                try:
+                    proof = cand.makefile("rb").readline(128)
+                except (OSError, ValueError):
+                    proof = b""
+                if secrets.compare_digest(proof.strip(), token.encode("ascii")):
+                    cand.settimeout(None)
+                    conn = cand
+                else:
+                    cand.close()
+        except OSError:
+            return
+        finally:
+            listener.close()
+        if conn is None:
+            return
+        with self._cmd_lock:
+            if self.dead.is_set():
+                conn.close()
+                return
+            self._cmd_sock = conn
+            try:
+                for data in self._cmd_pending:
+                    conn.sendall(data)
+            except OSError:
+                self._cmd_failed = True
+            self._cmd_pending.clear()
+
+    def send_command(self, text: str) -> bool:
+        """Send a protocol line on the private command channel.
+
+        False if the channel is gone. Never touches the child's stdin.
+        """
+        data = text.encode("utf-8")
+        with self._cmd_lock:
+            if self._cmd_failed:
+                return False
+            if self._cmd_sock is None:
+                self._cmd_pending.append(data)
+                return True
+            try:
+                self._cmd_sock.sendall(data)
+                return True
+            except OSError:
+                self._cmd_failed = True
+                return False
+
+    def _close_commands(self) -> None:
+        with self._cmd_lock:
+            sock, self._cmd_sock = self._cmd_sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def _put(self, item) -> None:
         # Bounded queue gives back-pressure; bail out once the proc is killed.
@@ -366,6 +478,7 @@ class _Proc:
                 stream.close()
             except (OSError, ValueError):
                 pass
+        self._close_commands()
         if not self.dead.is_set():
             self._put(("exit", rc))
 
@@ -396,6 +509,7 @@ class _Proc:
     def kill(self) -> None:
         """Kill the child (and its process group) and release its threads."""
         self.dead.set()
+        self._close_commands()
         try:
             if os.name == "posix":
                 os.killpg(self.popen.pid, signal.SIGKILL)
@@ -613,7 +727,7 @@ class PythonShell(ttk.Frame):
             return self._worker
         try:
             self._worker = _Proc([sys.executable, "-u", "-c", _WORKER_SRC],
-                                 cwd=None, framed=True)
+                                 cwd=None, framed=True, command_channel=True)
         except OSError as e:
             self._worker = None
             self._write(f"Could not start Python interpreter: {e}\n", "stderr")
@@ -764,13 +878,22 @@ class PythonShell(ttk.Frame):
         return "break"
 
     def _send_command(self, cmd: dict) -> bool:
-        """Send a command to the REPL worker; shows a prompt on failure."""
+        """Send a command to the REPL worker; shows a prompt on failure.
+
+        Refused while code runs: the running program owns the keyboard, and a
+        command must never queue up behind it.
+        """
+        if self._worker_busy:
+            self._write("[The shell is busy running code. Stop it or wait for "
+                        "it to finish, then try again.]\n", "system")
+            self._lock_input()
+            return False
         worker = self._ensure_worker()
         if worker is None:
             self._show_prompt()
             return False
         self._worker_busy = True
-        if not worker.send(json.dumps(cmd) + "\n"):
+        if not worker.send_command(json.dumps(cmd) + "\n"):
             self._worker_busy = False
             self._write("Interpreter is not responding.\n", "stderr")
             self._show_prompt()
@@ -843,7 +966,7 @@ class PythonShell(ttk.Frame):
             self._worker.interrupt()
         else:
             if self._worker is not None:
-                self._worker.send(json.dumps({"cmd": "resetbuffer"}) + "\n")
+                self._worker.send_command(json.dumps({"cmd": "resetbuffer"}) + "\n")
             self._write("\nKeyboardInterrupt\n", "stderr")
             self._show_prompt()
         return "break"

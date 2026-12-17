@@ -386,3 +386,40 @@ def test_run_selection_unindented_code_is_untouched(root, shell):
 def test_run_selection_real_syntax_error_is_still_reported(root, shell):
     out = run_selection_output(root, shell, "    x = = 1\n    y = 2")
     assert "SyntaxError" in out and "IndentationError" not in out
+
+
+# Command channel is separate from user stdin
+
+def test_command_while_input_waits_is_refused_and_never_reaches_user_code(root, shell):
+    shell.run_selection("n = input('name? ')")
+    assert wait_until(root, lambda: "name?" in content(shell))
+    shell.run_selection("print('sneaky')")
+    assert "busy" in content(shell)
+    type_line(shell, "bob")
+    assert wait_until(root, lambda: not shell.is_running())
+    out = run_selection_output(root, shell, "print(repr(n))")
+    assert "'bob'" in out and "cmd" not in out
+    assert "sneaky" not in content(shell).replace("print('sneaky')", "")
+
+
+def test_raw_stdin_reads_get_only_typed_text(root, shell):
+    shell.run_selection("import os\nraw = os.read(0, 100)")
+    root.update()
+    shell.run_selection("print('queued')")
+    assert "busy" in content(shell)
+    type_line(shell, "hello")
+    assert wait_until(root, lambda: not shell.is_running())
+    out = run_selection_output(root, shell, "print(raw)")
+    assert "b'hello\\n'" in out
+
+
+def test_ctrl_c_at_continuation_prompt_resets_pending_block(root, shell):
+    type_line(shell, "if 1:")
+    idle(root, shell)
+    assert wait_until(root, lambda: content(shell).endswith("... "))
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    assert content(shell).endswith(">>> ")
+    paste_and_return(root, shell, "print(10 + 1)")
+    assert wait_until(root, lambda: "\n11\n" in content(shell))
+    assert "SyntaxError" not in content(shell)
