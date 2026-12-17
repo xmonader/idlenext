@@ -328,6 +328,8 @@ class MainWindow(ttk.Frame):
 
         # Edit operations
         self.parent.bind("<Control-a>", self._on_select_all_key)
+        self._shell_focused = False
+        self.parent.bind_all("<FocusIn>", self._track_shell_focus, add="+")
         self.parent.bind("<Control-f>", lambda e: self._show_find())
         self.parent.bind("<Control-h>", lambda e: self._show_replace())
         self.parent.bind("<Control-g>", lambda e: self._show_goto())
@@ -817,32 +819,66 @@ class MainWindow(ttk.Frame):
 
     # Edit operations
 
+    def _track_shell_focus(self, event) -> None:
+        """Remember whether the shell text was the last real focus target.
+
+        Menus take focus while open, so focus_get() alone cannot tell where an
+        Edit menu command should act.
+        """
+        if not isinstance(event.widget, tk.Menu):
+            self._shell_focused = event.widget is self.shell.text
+
+    def _shell_has_edit_focus(self) -> bool:
+        try:
+            focus = self.parent.focus_get()
+        except KeyError:  # a popdown menu is not a registered widget
+            focus = None
+        if focus is not None and not isinstance(focus, tk.Menu):
+            return focus is self.shell.text
+        return self._shell_focused
+
     def _undo(self) -> None:
+        if self._shell_has_edit_focus():
+            return  # the shell has no undo
         editor = self._get_current_editor()
         if editor:
             editor.undo()
 
     def _redo(self) -> None:
+        if self._shell_has_edit_focus():
+            return  # the shell has no redo
         editor = self._get_current_editor()
         if editor:
             editor.redo()
 
     def _cut(self) -> None:
+        if self._shell_has_edit_focus():
+            self.shell.cut()
+            return
         editor = self._get_current_editor()
         if editor:
             editor.cut()
 
     def _copy(self) -> None:
+        if self._shell_has_edit_focus():
+            self.shell.copy()
+            return
         editor = self._get_current_editor()
         if editor:
             editor.copy()
 
     def _paste(self) -> None:
+        if self._shell_has_edit_focus():
+            self.shell.paste()
+            return
         editor = self._get_current_editor()
         if editor:
             editor.paste()
 
     def _select_all(self) -> None:
+        if self._shell_has_edit_focus():
+            self.shell.select_all()
+            return
         editor = self._get_current_editor()
         if editor:
             editor.select_all()

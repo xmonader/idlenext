@@ -959,8 +959,11 @@ class PythonShell(ttk.Frame):
         self.text.mark_set("insert", "end-1c")
 
     def _on_interrupt(self, event) -> str:
-        """Handle Ctrl+C: interrupt running code, or cancel the input line."""
-        if self._script is not None:
+        """Handle Ctrl+C: copy a selection, else interrupt running code or
+        cancel the input line."""
+        if self.text.tag_ranges("sel"):
+            self.copy()
+        elif self._script is not None:
             self._script.interrupt()
         elif self._worker_busy and self._worker is not None:
             self._worker.interrupt()
@@ -992,6 +995,22 @@ class PythonShell(ttk.Frame):
         """Re-apply colours. The shell follows the design tokens, so the
         syntax theme argument is accepted for compatibility but not used."""
         self._apply_theme()
+
+    def copy(self) -> None:
+        """Copy the selection to the clipboard."""
+        self.text.event_generate("<<Copy>>")
+
+    def cut(self) -> None:
+        """Cut the selection; only text after the prompt is removed."""
+        self.text.event_generate("<<Cut>>")
+
+    def paste(self) -> None:
+        """Paste the clipboard at the input position."""
+        self.text.event_generate("<<Paste>>")
+
+    def select_all(self) -> None:
+        """Select the whole shell contents."""
+        self.text.tag_add("sel", "1.0", "end-1c")
 
     def clear(self) -> None:
         """Clear the shell."""

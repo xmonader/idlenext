@@ -423,3 +423,34 @@ def test_ctrl_c_at_continuation_prompt_resets_pending_block(root, shell):
     paste_and_return(root, shell, "print(10 + 1)")
     assert wait_until(root, lambda: "\n11\n" in content(shell))
     assert "SyntaxError" not in content(shell)
+
+
+# Ctrl+C copies when text is selected
+
+def select_text(shell, needle):
+    idx = shell.text.search(needle, "1.0")
+    assert idx
+    shell.text.tag_add("sel", idx, f"{idx}+{len(needle)}c")
+
+
+def test_ctrl_c_with_selection_copies_and_does_not_interrupt(root, shell):
+    shell.run_selection("import time\nprint('started')\ntime.sleep(30)")
+    assert wait_until(root, lambda: "started" in content(shell))
+    select_text(shell, "started")
+    root.clipboard_clear()
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    root.update()
+    assert root.clipboard_get() == "started"
+    assert shell.is_running()
+    assert "KeyboardInterrupt" not in content(shell)
+
+
+def test_ctrl_c_without_selection_still_interrupts(root, shell):
+    shell.run_selection("import time\nprint('started')\ntime.sleep(30)")
+    assert wait_until(root, lambda: "started" in content(shell))
+    shell.text.tag_remove("sel", "1.0", "end")
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-c>")
+    assert wait_until(root, lambda: "KeyboardInterrupt" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
