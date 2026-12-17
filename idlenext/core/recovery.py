@@ -116,6 +116,24 @@ class Orphan:
         _drop_lock_file(_lock_path(self.directory, self.instance), fd)
 
 
+    def discard_files(self, done: List[Path]) -> None:
+        """Delete only the copies in ``done``; the others stay for the next start.
+
+        When none are left this is ``discard()``. Otherwise the lock is
+        released but its file stays, so a later start can claim what remains.
+        """
+        gone = set(done)
+        for path in gone:
+            _unlink(path)
+        self.files = [(p, r) for p, r in self.files if p not in gone]
+        if not self.files:
+            self.discard()
+            return
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            _unlock_fd(fd)
+
+
 def _unlink(path: Path) -> None:
     try:
         path.unlink()

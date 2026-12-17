@@ -151,7 +151,7 @@ class RecoveryManager:
         except OSError as e:
             logger.error("cannot scan recovery directory: %s", e)
             return 0
-        entries = [(o, rec) for o in orphans for _, rec in o.files]
+        entries = [(path, rec) for o in orphans for path, rec in o.files]
         if not entries:
             return 0
         names = "\n".join(f"  {os.path.basename(r['path']) if r.get('path') else 'Untitled'}"
@@ -161,35 +161,96 @@ class RecoveryManager:
             f"IdleNext did not close cleanly last time. Unsaved changes were "
             f"found in {len(entries)} file(s):\n\n{names}\n\n"
             "Restore them as modified tabs? Choosing No deletes the recovered copies.")
-        restored = 0
-        if restore:
-            for _, record in entries:
-                try:
-                    self._restore(record)
-                    restored += 1
-                except Exception:
-                    logger.exception("could not restore a recovery copy; keeping it")
-                    return restored  # keep every copy: nothing is discarded after a failure
-            self.write_copies()  # new copies exist before the old ones go away
+        if not restore:
+            for orphan in orphans:
+                orphan.discard()
+            return 0
+        placed = self._restore_all(entries)
+        self.write_copies()  # new copies exist before the old ones go away
         for orphan in orphans:
-            orphan.discard()
-        return restored
+            safe = [path for path, _ in orphan.files if self._is_safe_in_tab(placed.get(path))]
+            orphan.discard_files(safe)
+        return len(placed)
 
-    def _restore(self, record: dict) -> None:
+    def _restore_all(self, entries) -> Dict[object, tuple]:
+        """Put every distinct text into a tab; returns {copy path: (tab id, text)} for those placed.
+
+        Newest copies go first, so the newest text of a file lands in the
+        file's own tab. A copy that fails is logged and left out; the others
+        still restore.
+        """
+        ordered = sorted(entries, key=lambda e: e[1].get("saved_at") or 0, reverse=True)
+        by_text: Dict[tuple, str] = {}  # (real path, text) -> tab that already holds it
+        placed: Dict[object, tuple] = {}
+        count = 0
+        for path, record in ordered:
+            key = (os.path.realpath(record["path"]) if record.get("path") else None, record["text"])
+            try:
+                tab_id = by_text.get(key)
+                if tab_id is None or tab_id not in self._w._editors:
+                    count += 1
+                    tab_id = self._restore(record, count)
+                    by_text[key] = tab_id
+            except Exception:
+                logger.exception("could not restore a recovery copy; keeping it")
+                continue
+            placed[path] = (tab_id, record["text"])
+        return placed
+
+    def _is_safe_in_tab(self, placement) -> bool:
+        """True when the copy's text is in a tab that either has its own copy or is clean."""
+        if placement is None:
+            return False
+        tab_id, text = placement
+        editor = self._w._editors.get(tab_id)
+        if editor is None or editor.get_text() != text:
+            return False
+        return self.store.has(tab_id) or not self._w.tab_manager.is_modified(tab_id)
+
+    def _restore(self, record: dict, serial: int = 1) -> str:
+        """Open ``record`` in a tab and return its id.
+
+        The text goes into the file's own tab when that tab has no unsaved
+        edits of its own. Otherwise it gets a new untitled tab titled as a
+        recovered copy, so nothing is overwritten and saving asks for a name.
+        """
         w = self._w
         path = record.get("path")
         tab_id = w._find_tab_for_path(path) if path else None
         if tab_id is None and path and os.path.isfile(path):
             w._open_file(path, quiet=True)
             tab_id = w._find_tab_for_path(path)
-        if tab_id is None:
+        if tab_id is not None and w.tab_manager.is_modified(tab_id):
+            if w._editors[tab_id].get_text() == record["text"]:
+                return tab_id
+            return self._restore_beside(record, serial)  # that tab holds other unsaved text
+        if tab_id is None and path:  # the file is gone: recreate its tab under the same name
             w._new_file()
             tab_id = w.tab_manager.get_current_tab_id()
-            if path:
-                w._editors[tab_id].filepath = path
-                w.tab_manager.set_tab_filepath(tab_id, path)
+            w._editors[tab_id].filepath = path
+            w.tab_manager.set_tab_filepath(tab_id, path)
+        elif tab_id is None:
+            w._new_file()
+            tab_id = w.tab_manager.get_current_tab_id()
+        self._fill(tab_id, record, named=True)
+        return tab_id
+
+    def _restore_beside(self, record: dict, serial: int) -> str:
+        w = self._w
+        w._new_file()
+        tab_id = w.tab_manager.get_current_tab_id()
+        path = record.get("path")
+        if path:
+            w.tab_manager.set_tab_title(
+                tab_id, f"{os.path.basename(path)} (recovered {serial})")
+        self._fill(tab_id, record, named=False)
+        return tab_id
+
+    def _fill(self, tab_id: str, record: dict, named: bool) -> None:
+        w = self._w
         editor = w._editors[tab_id]
-        disk_text = editor._saved_text if path and os.path.isfile(path) else ""
+        path = record.get("path")
+        disk_text = editor._saved_text if named and path and os.path.isfile(path) else ""
         editor.file_encoding = record.get("encoding") or "utf-8"
         editor.file_newline = record.get("newline") or "\n"
         editor.coding_cookie = record.get("cookie")
@@ -197,7 +258,7 @@ class RecoveryManager:
         editor._saved_text = disk_text  # undoing back to the disk text is clean
         base = record.get("base_digest")
         current = getattr(editor, "disk_stamp", None)
-        if base and (current is None or current.digest != base):
+        if named and base and (current is None or current.digest != base):
             # The file changed after the copy was taken: saving must ask first
             editor.disk_stamp = FileStamp(0, -1, base)
         editor.modified = True

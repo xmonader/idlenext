@@ -366,3 +366,84 @@ class TestPlatformsWithoutFcntl:
         s.close()
         assert events[0] == ("lock", 1)
         assert events.index(("unlock", 1)) < events.index(("unlink", ".lock"))
+
+
+# Restoring several crashed windows that held the same file
+
+def leave_copy(path, text, key="tab_1"):
+    """Write a recovery copy as a crashed window would have, then drop its lock."""
+    store = RecoveryStore(recovery_dir())
+    store.write(key, {"path": str(path) if path else None, "text": text, "encoding": "utf-8",
+                      "newline": "\n", "cookie": None, "base_digest": None})
+    store.release()
+
+
+def tab_texts(win):
+    return {t: win._editors[t].get_text() for t in win.tab_manager.get_all_tab_ids()}
+
+
+@pytest.fixture
+def restoring(make_window, tmp_path, monkeypatch):
+    root, make = make_window
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    f = tmp_path / "shared.py"
+    f.write_text("base\n")
+    win = make("w.json")
+    return win, f
+
+
+def test_two_crashed_windows_of_one_file_keep_both_texts(restoring):
+    win, f = restoring
+    leave_copy(f, "base\nedit one\n")
+    leave_copy(f, "base\nedit two\n")
+    assert win._recovery.offer_restore() == 2
+    texts = tab_texts(win)
+    assert sorted(texts.values()) == ["base\nedit one\n", "base\nedit two\n"]
+    own = win._find_tab_for_path(str(f))
+    assert texts[own] == "base\nedit two\n"  # the newest copy takes the file's own tab
+    (other,) = [t for t in texts if t != own]
+    assert win.tab_manager.get_tab_filepath(other) is None  # cannot overwrite the file
+    assert "recovered" in win.tab_manager._titles[other].lower()
+    assert win.tab_manager.is_modified(own) and win.tab_manager.is_modified(other)
+    assert f.read_text() == "base\n"
+    assert all(p.name.startswith(win._recovery.store.instance) for p in copies())
+
+
+def test_identical_crashed_copies_are_merged(restoring):
+    win, f = restoring
+    leave_copy(f, "base\nsame\n")
+    leave_copy(f, "base\nsame\n")
+    leave_copy(None, "scratch\n")
+    leave_copy(None, "scratch\n")
+    win._recovery.offer_restore()
+    assert sorted(tab_texts(win).values()) == ["base\nsame\n", "scratch\n"]
+
+
+def test_restore_keeps_the_users_own_unsaved_edits(restoring):
+    win, f = restoring
+    tab, ed = open_dirty(win, f, disk="base\n", typed="mine\n")
+    leave_copy(f, "base\ntheirs one\n")
+    leave_copy(f, "base\ntheirs two\n")
+    win._recovery.offer_restore()
+    texts = tab_texts(win)
+    assert texts[tab] == "base\nmine\n"
+    assert sorted(v for t, v in texts.items() if t != tab) == ["base\ntheirs one\n", "base\ntheirs two\n"]
+    assert all(win.tab_manager.get_tab_filepath(t) is None for t in texts if t != tab)
+
+
+def test_a_copy_that_fails_to_restore_stays_on_disk(restoring, monkeypatch):
+    win, f = restoring
+    leave_copy(f, "base\ngood\n")
+    leave_copy(None, "boom\n")
+    real = win._recovery._restore
+
+    def flaky(record, *a, **k):
+        if record["text"] == "boom\n":
+            raise RuntimeError("cannot build tab")
+        return real(record, *a, **k)
+
+    monkeypatch.setattr(win._recovery, "_restore", flaky)
+    assert win._recovery.offer_restore() == 1
+    assert "base\ngood\n" in tab_texts(win).values()
+    left = RecoveryStore(recovery_dir()).claim_orphans()
+    assert [r["text"] for o in left for _, r in o.files] == ["boom\n"]
