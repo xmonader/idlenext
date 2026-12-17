@@ -18,6 +18,7 @@ from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui import design
 from idlenext.ui.design import SP_1, SP_2, SP_3, SP_4
 from idlenext.ui.minimap import Minimap, _mix
+from idlenext.ui.diagnostics_view import EditorDiagnostics
 
 
 class LineNumbers(tk.Canvas):
@@ -39,6 +40,9 @@ class LineNumbers(tk.Canvas):
         self._text_color = "#000000"
         self._error_color = "#cc0000"
         self._debug_color = "#aa7700"
+        self._warning_color = "#aa7700"
+        self._diag_errors: Set[int] = set()
+        self._diag_warnings: Set[int] = set()
         self._breakpoints: Set[int] = set()
         self._conditional: Set[int] = set()
         self._disabled: Set[int] = set()
@@ -73,6 +77,7 @@ class LineNumbers(tk.Canvas):
         self._text_color = theme.foreground
         self._error_color = tokens["error"]
         self._debug_color = tokens["warning"]
+        self._warning_color = tokens["warning"]
         self.configure(bg=self._bg_color)
         self.redraw()
 
@@ -91,6 +96,13 @@ class LineNumbers(tk.Canvas):
         self._conditional = set(conditional)
         self._disabled = set(disabled)
         self.redraw()
+
+    def set_diagnostic_lines(self, errors: Set[int], warnings: Set[int]) -> None:
+        """Mark lines that have errors or warnings (a bar by the text edge)."""
+        if errors != self._diag_errors or warnings != self._diag_warnings:
+            self._diag_errors = set(errors)
+            self._diag_warnings = set(warnings)
+            self.redraw()
 
     def set_current_line(self, line: Optional[int]) -> None:
         """Set the current execution line (for debugging)."""
@@ -152,6 +164,11 @@ class LineNumbers(tk.Canvas):
                     SP_2 - 3, cy - 5, SP_2 + 7, cy + 5,
                     fill=faint, outline=faint, tags="hover",
                 )
+
+            if line_num in self._diag_errors or line_num in self._diag_warnings:
+                color = self._error_color if line_num in self._diag_errors else self._warning_color
+                self.create_rectangle(width - 3, y, width, y + h, fill=color, outline=color,
+                                      tags="diagnostic")
 
             self.create_text(
                 width - SP_3, cy,
@@ -264,6 +281,7 @@ class CodeEditor(ttk.Frame):
             on_select=self._on_completion_select
         )
         self._calltip_popup = CalltipPopup(self.text)
+        self.diagnostics = EditorDiagnostics(self)
 
         # Snippet expansion state
         self._snippet_active = False
@@ -433,6 +451,7 @@ class CodeEditor(ttk.Frame):
                 pass
             self._completion_poll = None
         self._completer.shutdown()
+        self.diagnostics.destroy()
         try:
             self._toplevel.unbind(design.APPEARANCE_EVENT, self._appearance_bind)
         except (tk.TclError, AttributeError):
@@ -473,6 +492,7 @@ class CodeEditor(ttk.Frame):
             self.line_numbers.grid_remove()
         self._highlighter.current_line_enabled = pref("highlight_current_line")
         self._highlighter.highlight_current_line()
+        self.diagnostics.refresh()
 
     def _tab_width(self) -> int:
         width = self.settings.tab_width if self.settings else 4
@@ -498,6 +518,7 @@ class CodeEditor(ttk.Frame):
         self.minimap.set_theme(theme)
         self._highlighter.set_theme(theme)
         self._apply_find_tags()
+        self.diagnostics.apply_theme()
 
     def _apply_find_tags(self) -> None:
         """Find-highlight tags: tinted backgrounds below the selection."""
@@ -638,6 +659,7 @@ class CodeEditor(ttk.Frame):
         """Compute (start_line delta) for an insert/delete about to happen."""
         if self._suppress_lines_hook:
             return ""
+        self.diagnostics.note_edit()
         call = self.text.tk.call
         orig = self._text_orig
         try:
@@ -1045,6 +1067,7 @@ class CodeEditor(ttk.Frame):
 
         self.line_numbers.set_cursor_line(
             int(self.text.index("insert").split(".")[0]))
+        self.diagnostics.cursor_moved()
 
         # Update bracket matching
         self._highlighter.match_brackets()
@@ -1274,6 +1297,7 @@ class CodeEditor(ttk.Frame):
         # Highlight
         self._highlighter.highlight_all()
         self.line_numbers.redraw()
+        self.diagnostics.reset()
 
     def get_cursor_position(self) -> tuple:
         """Get cursor position as (line, column)."""
@@ -1303,7 +1327,10 @@ class CodeEditor(ttk.Frame):
     @filepath.setter
     def filepath(self, value: Optional[str]) -> None:
         """Set the file path."""
+        changed = value != self._filepath
         self._filepath = value
+        if changed and hasattr(self, "diagnostics"):
+            self.diagnostics.reset()
 
     @property
     def modified(self) -> bool:

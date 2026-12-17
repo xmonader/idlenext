@@ -18,6 +18,7 @@ from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
 from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
+from idlenext.ui.editor_help import EditorHelp
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.encoding_save import write_editor_text
@@ -91,6 +92,7 @@ class MainWindow(ttk.Frame):
         self._create_menu()
         self._create_layout()
         self._create_bindings()
+        self.editor_help = EditorHelp(self)
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
 
         # Apply initial theme
@@ -484,6 +486,7 @@ class MainWindow(ttk.Frame):
 
     def _stop_polling(self) -> None:
         """Cancel every pending after() callback owned by the main window."""
+        self.editor_help.shutdown()
         split_id = getattr(self, "_split_after_id", None)
         if split_id is not None:
             try:
@@ -557,6 +560,7 @@ class MainWindow(ttk.Frame):
             lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
+        self.editor_help.attach(editor)
 
         editor.focus()
 
@@ -615,6 +619,7 @@ class MainWindow(ttk.Frame):
             lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
+        self.editor_help.attach(editor)
 
         # Update breakpoints display
         self._sync_editor_breakpoints(editor)
@@ -1596,6 +1601,7 @@ class MainWindow(ttk.Frame):
             self.status_bar.set_position(line, col)
             self.status_bar.set_modified(editor.modified)
             self._refresh_file_info(editor)
+            self.editor_help.show_for(editor)
             # Update symbol browser
             self._update_symbol_browser()
 

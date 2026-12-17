@@ -23,6 +23,7 @@ DEFAULT_SETTINGS = {
     "word_wrap": False,
     "auto_indent": True,
     "auto_complete": True,
+    "live_diagnostics": True,
     "show_whitespace": False,
     "show_minimap": False,
 

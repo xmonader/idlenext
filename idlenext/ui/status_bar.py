@@ -6,7 +6,7 @@ items with an action highlight on hover.
 """
 
 import tkinter as tk
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from idlenext.core.utils import detect_python
 from idlenext.ui import design
@@ -101,6 +101,8 @@ class StatusBar(tk.Frame):
         self.message_var = tk.StringVar(master=self, value="")
         self.run_var = tk.StringVar(master=self, value="")
         self.debug_var = tk.StringVar(master=self, value="")
+        self.problems_var = tk.StringVar(master=self, value="")
+        self.problem_text_var = tk.StringVar(master=self, value="")
 
         self._hairline = tk.Frame(self, height=1, borderwidth=0,
                                   highlightthickness=0)
@@ -124,6 +126,9 @@ class StatusBar(tk.Frame):
         self.stop_label = StatusItem(row, self, fg_key="error", text="\u25A0 Stop")
         self.debug_label = StatusItem(row, self, fg_key="warning",
                                       textvariable=self.debug_var)
+        self.problems_label = StatusItem(row, self, textvariable=self.problems_var)
+        self.problem_text_label = StatusItem(row, self, fg_key="error",
+                                             textvariable=self.problem_text_var)
         self.message_icon = StatusItem(row, self, fg_key="text_muted")
         self.message_label = StatusItem(row, self, textvariable=self.message_var)
         self.message_label.configure(anchor="w")
@@ -132,14 +137,15 @@ class StatusBar(tk.Frame):
         self._items = (self.python_label, self.newline_label, self.encoding_label,
                        self.indent_label, self.position_label, self.selection_label,
                        self.modified_label, self.mode_label, self.run_label,
-                       self.stop_label, self.debug_label, self.message_icon,
-                       self.message_label)
+                       self.stop_label, self.debug_label, self.problems_label,
+                       self.problem_text_label, self.message_icon, self.message_label)
 
         # Which optional items are visible; layout is rebuilt from these flags
         # so pack order is always deterministic.
         self._visible = {self.selection_label: False, self.modified_label: False,
                          self.mode_label: False, self.run_label: False,
                          self.stop_label: False, self.debug_label: False,
+                         self.problems_label: False, self.problem_text_label: False,
                          self.message_icon: False}
         self._layout()
 
@@ -233,12 +239,12 @@ class StatusBar(tk.Frame):
             item.pack_forget()
         right = (self.python_label, self.newline_label, self.encoding_label,
                  self.indent_label, self.mode_label, self.position_label,
-                 self.modified_label, self.selection_label)
+                 self.modified_label, self.selection_label, self.problems_label)
         for item in right:
             if self._visible.get(item, True):
                 item.pack(side="right", fill="y")
         for item in (self.run_label, self.stop_label, self.debug_label,
-                     self.message_icon):
+                     self.problem_text_label, self.message_icon):
             if self._visible[item]:
                 item.pack(side="left", fill="y")
         self.message_label.pack(side="left", fill="both", expand=True)
@@ -302,3 +308,25 @@ class StatusBar(tk.Frame):
         """Show a debugging state such as 'Debugging \u2014 paused at line 4'."""
         self.debug_var.set(text or "")
         self._set_visible(self.debug_label, bool(text))
+
+    # Live error checking
+
+    def set_problems(self, counts: Optional[Tuple[int, int]],
+                     on_click: Optional[Callable[[], None]] = None) -> None:
+        """Show '(errors) (warnings)' counts, or hide the item when ``counts`` is None."""
+        if counts is None:
+            self.problems_var.set("")
+        else:
+            errors, warnings = counts
+            self.problems_var.set(f"\u2715 {errors}  \u25B2 {warnings}")
+            self.problems_label.set_fg_key(
+                "error" if errors else "warning" if warnings else "text_muted")
+            self.problems_label.set_action(on_click)
+        self._set_visible(self.problems_label, counts is not None)
+
+    def set_problem_text(self, text: Optional[str], is_error: bool = True) -> None:
+        """Show the message of the problem on the cursor's line; None hides it."""
+        self.problem_text_var.set(text or "")
+        if text:
+            self.problem_text_label.set_fg_key("error" if is_error else "warning")
+        self._set_visible(self.problem_text_label, bool(text))
