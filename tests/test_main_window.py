@@ -698,3 +698,29 @@ def test_edit_menu_acts_on_the_editor_when_it_has_focus(env):
     win._copy()
     root.update()
     assert root.clipboard_get().startswith("editor text")
+
+
+def test_sidebar_width_changed_while_hidden_applies_when_shown(make_window):
+    root, win = make_window(sidebar_width=250, shell_height=200)
+    win._sidebar_var.set(False)
+    win._toggle_sidebar()
+    root.update()
+    win.settings.set("sidebar_width", 380, save=False)
+    win._apply_theme()
+    win._sidebar_var.set(True)
+    win._toggle_sidebar()
+    root.update()
+    assert abs(win.sidebar.winfo_width() - 380) <= SIZE_TOLERANCE
+
+
+def test_shell_height_changed_while_hidden_applies_when_shown(make_window):
+    root, win = make_window(sidebar_width=250, shell_height=200)
+    win._shell_var.set(False)
+    win._toggle_shell()
+    root.update()
+    win.settings.set("shell_height", 320, save=False)
+    win._apply_theme()
+    win._shell_var.set(True)
+    win._toggle_shell()
+    root.update()
+    assert abs(win.shell_frame.winfo_height() - 320) <= SIZE_TOLERANCE

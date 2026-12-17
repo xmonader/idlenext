@@ -70,6 +70,8 @@ class MainWindow(ttk.Frame):
         # does not undo a sash the user dragged
         self._applied_panel_sizes = (self.settings.get("sidebar_width"),
                                      self.settings.get("shell_height"))
+        self._sidebar_size_stale = False
+        self._shell_size_stale = False
 
         # Initialize services
         self.breakpoint_manager = BreakpointManager(on_change=self._on_breakpoints_changed)
@@ -155,6 +157,11 @@ class MainWindow(ttk.Frame):
         saved = (self.settings.get("sidebar_width"), self.settings.get("shell_height"))
         if saved == self._applied_panel_sizes:
             return
+        # A hidden panel cannot take its new size now; remember to do it on show
+        if saved[0] != self._applied_panel_sizes[0] and str(self.sidebar) not in self.main_paned.panes():
+            self._sidebar_size_stale = True
+        if saved[1] != self._applied_panel_sizes[1] and str(self.shell_frame) not in self.center_paned.panes():
+            self._shell_size_stale = True
         self._applied_panel_sizes = saved
         self._apply_panel_sizes()
 
@@ -1224,6 +1231,7 @@ class MainWindow(ttk.Frame):
         """Toggle sidebar visibility."""
         if self._sidebar_var.get():
             self.main_paned.insert(0, self.sidebar, weight=0)
+            self._apply_stale_panel_sizes()
         else:
             self.main_paned.forget(self.sidebar)
 
@@ -1238,8 +1246,17 @@ class MainWindow(ttk.Frame):
         """Toggle shell visibility."""
         if self._shell_var.get():
             self.center_paned.add(self.shell_frame, weight=1)
+            self._apply_stale_panel_sizes()
         else:
             self.center_paned.forget(self.shell_frame)
+
+    def _apply_stale_panel_sizes(self) -> None:
+        """Give a re-shown panel the size saved while it was hidden."""
+        if not (self._sidebar_size_stale or self._shell_size_stale):
+            return
+        self._sidebar_size_stale = self._shell_size_stale = False
+        self.update_idletasks()
+        self._apply_panel_sizes()
 
     def _toggle_debug(self) -> None:
         """Toggle debug panel visibility."""
