@@ -465,8 +465,8 @@ class MainWindow(ttk.Frame):
 
         editor.focus()
 
-    def _open_file(self, filepath: Optional[str] = None) -> None:
-        """Open a file."""
+    def _open_file(self, filepath: Optional[str] = None, quiet: bool = False) -> None:
+        """Open a file. ``quiet`` (automatic restores) logs warnings instead of showing dialogs."""
         if filepath is None:
             filepath = filedialog.askopenfilename(
                 filetypes=[
@@ -489,8 +489,11 @@ class MainWindow(ttk.Frame):
         except OSError as e:
             messagebox.showerror("Error", f"Could not open file:\n{e}")
             return
-        if loaded.warning:
+        if loaded.warning and not quiet:
             messagebox.showwarning("Encoding", loaded.warning)
+        elif loaded.warning:
+            logging.getLogger(__name__).warning("%s", loaded.warning.replace("\n", " "))
+            self.status_bar.set_message(loaded.warning.split("\n")[0], 6000)
 
         # Create editor
         editor = CodeEditor(self.tab_manager, settings=self.settings)
@@ -519,8 +522,9 @@ class MainWindow(ttk.Frame):
         bp_lines = self.breakpoint_manager.get_lines_for_file(filepath)
         editor.set_breakpoints(bp_lines)
 
-        # Add to recent files
-        self._record_recent(filepath)
+        # Add to recent files (an automatic restore must not reorder them)
+        if not quiet:
+            self._record_recent(filepath)
 
         # Update symbol browser
         self._update_symbol_browser()

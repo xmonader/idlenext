@@ -180,7 +180,7 @@ class RecoveryManager:
         path = record.get("path")
         tab_id = w._find_tab_for_path(path) if path else None
         if tab_id is None and path and os.path.isfile(path):
-            w._open_file(path)
+            w._open_file(path, quiet=True)
             tab_id = w._find_tab_for_path(path)
         if tab_id is None:
             w._new_file()

@@ -91,7 +91,7 @@ class SessionManager:
                 logger.info("Session file no longer available: %s", path)
                 continue
             try:
-                w._open_file(path)
+                w._open_file(path, quiet=True)
             except Exception:
                 logger.exception("Could not restore tab for %s", path)
         active = store.active_file

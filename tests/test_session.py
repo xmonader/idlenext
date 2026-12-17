@@ -242,3 +242,31 @@ def test_active_tab_survives_quit_with_unsaved_prompt(make_window, proj, monkeyp
     quit_window(w1, monkeypatch)
     w2 = make(proj)
     assert active_path(w2) == b
+
+
+def test_restore_is_quiet_about_encoding_and_keeps_recent_order(make_window, proj, tmp_path, monkeypatch):
+    root, make = make_window
+    latin = proj / "l.py"
+    latin.write_bytes("name = 'caf\xe9'\n".encode("latin-1"))
+    a, l1 = str(proj / "a.py"), str(latin)
+    w1 = make(proj)
+    w1._open_file(a)
+    w1._open_file(l1)
+    w1._open_file(a)  # most recently used: a, then l
+    recent_before = w1.settings.get_recent_files()
+    quit_window(w1, monkeypatch)
+
+    w2 = make(proj)
+    for t in w2.tab_manager.get_all_tab_ids():
+        w2.tab_manager.remove_tab(t)
+    w2.settings.set("recent_files", list(recent_before), save=False)
+    warned = []
+    monkeypatch.setattr(messagebox, "showwarning", lambda *x, **k: warned.append(x[1]))
+    w2._session.restore()  # reopens a.py and l.py from the saved session
+    assert warned == []
+    assert w2.settings.get_recent_files() == recent_before
+    assert l1 in paths(w2)
+    # opening it by hand still warns
+    w2.tab_manager.remove_tab(w2._find_tab_for_path(l1))
+    w2._open_file(l1)
+    assert len(warned) == 1 and "not valid UTF-8" in warned[0]
