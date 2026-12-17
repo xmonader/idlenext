@@ -1,14 +1,22 @@
 """Project/workspace management for IdleNext."""
 
+import copy
 import hashlib
 import json
 import logging
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from idlenext.core.recovery import _try_lock, _unlock_fd
 from idlenext.core.utils import atomic_write_text, get_config_dir, is_python_file
 
 logger = logging.getLogger(__name__)
+
+_LOCK_WAIT_SECONDS = 10.0
+_LOCK_POLL_SECONDS = 0.02
+_Breakpoints = Dict[str, Dict[int, Dict[str, Any]]]
 
 
 class Project:
@@ -38,6 +46,7 @@ class Project:
         # when the project has not chosen (the global default applies).
         self.python_interpreter: Optional[str] = None
 
+        self._base = self._snapshot()  # what the file held when this window last read or wrote it
         if self.root_path or self._metadata_file:
             self._load_metadata()
 
@@ -60,34 +69,53 @@ class Project:
         path_hash = hashlib.sha256(str(self.root_path.resolve()).encode('utf-8')).hexdigest()[:16]
         return get_config_dir() / "projects" / f"{path_hash}.json"
 
-    def _load_metadata(self) -> None:
-        """Load project metadata from disk.
+    def _snapshot(self) -> Dict[str, Any]:
+        """The fields a save may write, copied so later edits do not alter it."""
+        return {
+            "open_files": list(self._open_files),
+            "active_file": self.active_file,
+            "expanded_dirs": set(self._expanded_dirs),
+            "breakpoints": copy.deepcopy(self._breakpoints),
+            "python_interpreter": self.python_interpreter,
+        }
+
+    def _read_fields(self) -> Optional[Dict[str, Any]]:
+        """Parse the metadata file; None when it is missing or unreadable.
 
         Reads files written by older versions too: breakpoints may be a plain
         list of line numbers or a list of {line, enabled, condition} objects.
         """
         if not self.metadata_path or not self.metadata_path.exists():
-            return
-
+            return None
         try:
             with open(self.metadata_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            open_files = [str(f) for f in data.get("open_files", [])]
-            expanded = {str(d) for d in data.get("expanded_dirs", [])}
             active = data.get("active_file")
-            active = str(active) if isinstance(active, str) else None
-            breakpoints = self._parse_breakpoints(data.get("breakpoints", {}))
             interpreter = data.get("python_interpreter")
-            interpreter = interpreter if isinstance(interpreter, str) and interpreter else None
+            return {
+                "open_files": [str(f) for f in data.get("open_files", [])],
+                "expanded_dirs": {str(d) for d in data.get("expanded_dirs", [])},
+                "active_file": str(active) if isinstance(active, str) else None,
+                "breakpoints": self._parse_breakpoints(data.get("breakpoints", {})),
+                "python_interpreter": (interpreter if isinstance(interpreter, str) and interpreter
+                                       else None),
+            }
         except (ValueError, TypeError, AttributeError, OSError) as e:
-            # Corrupt or malformed metadata: start with a clean project
+            # Corrupt or malformed metadata: it is treated as empty
             logger.warning("Ignoring unreadable project metadata %s: %s", self.metadata_path, e)
+            return None
+
+    def _load_metadata(self) -> None:
+        """Load project metadata from disk."""
+        fields = self._read_fields()
+        if fields is None:
             return
-        self._open_files = open_files
-        self._expanded_dirs = expanded
-        self.active_file = active
-        self._breakpoints = breakpoints
-        self.python_interpreter = interpreter
+        self._open_files = fields["open_files"]
+        self._expanded_dirs = fields["expanded_dirs"]
+        self.active_file = fields["active_file"]
+        self._breakpoints = fields["breakpoints"]
+        self.python_interpreter = fields["python_interpreter"]
+        self._base = self._snapshot()
 
     @staticmethod
     def _parse_breakpoints(raw: Dict[str, Any]) -> Dict[str, Dict[int, Dict[str, Any]]]:
@@ -108,23 +136,88 @@ class Project:
                 result[str(filepath)] = lines
         return result
 
+    @contextmanager
+    def _file_lock(self):
+        """Hold an exclusive lock on the metadata file's sibling lock file.
+
+        Waits for another window's save to finish. Without OS locking support
+        this does nothing. The lock file itself is left in place on purpose:
+        removing it would let two windows lock different files.
+        """
+        lock_path = self.metadata_path.with_name(self.metadata_path.name + ".lock")
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        fd = _try_lock(lock_path)
+        while fd is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"project metadata is locked by another window: {lock_path}")
+            time.sleep(_LOCK_POLL_SECONDS)
+            fd = _try_lock(lock_path)
+        try:
+            yield
+        finally:
+            _unlock_fd(fd)
+
+    @staticmethod
+    def _merge_breakpoints(base: _Breakpoints, mine: _Breakpoints,
+                           disk: _Breakpoints) -> _Breakpoints:
+        """Per file and line: this window's changes applied on top of what is on disk."""
+        merged: _Breakpoints = {}
+        for path in set(base) | set(mine) | set(disk):
+            b, m, d = base.get(path, {}), mine.get(path, {}), disk.get(path, {})
+            if m == b:
+                lines = dict(d)  # this window did not touch the file
+            else:
+                lines = {n: bp for n, bp in d.items() if n not in b or n in m}
+                for n, bp in m.items():
+                    if b.get(n) != bp:
+                        lines[n] = bp  # added here, or its condition or enabled state changed
+            if lines:
+                merged[path] = lines
+        return merged
+
+    def _merged_with(self, disk: Dict[str, Any]) -> Dict[str, Any]:
+        """The file's content after applying only the fields this window changed."""
+        base, mine = self._base, self._snapshot()
+        out = dict(disk)
+        for field in ("open_files", "active_file", "python_interpreter"):
+            if mine[field] != base[field]:
+                out[field] = mine[field]
+        added = mine["expanded_dirs"] - base["expanded_dirs"]
+        removed = base["expanded_dirs"] - mine["expanded_dirs"]
+        out["expanded_dirs"] = (disk["expanded_dirs"] | added) - removed
+        out["breakpoints"] = self._merge_breakpoints(
+            base["breakpoints"], mine["breakpoints"], disk["breakpoints"])
+        return out
+
     def save_metadata(self) -> None:
-        """Save project metadata to disk."""
+        """Save project metadata to disk.
+
+        Another window may have saved the same project since this one loaded
+        it. Under a lock the file is read again and only what this window
+        changed since it loaded or last saved is written; the rest of the
+        file stays as the other window left it. Unreadable or missing
+        metadata does not block the save: this window's state is written.
+        """
         if not self.metadata_path:
             return
 
         self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
-
-        data = {
-            "root_path": str(self.root_path) if self.root_path else None,
-            "open_files": self._open_files,
-            "active_file": self.active_file,
-            "expanded_dirs": sorted(self._expanded_dirs),
-            "breakpoints": self.get_breakpoint_state(),
-            "python_interpreter": self.python_interpreter,
-        }
-
-        atomic_write_text(self.metadata_path, json.dumps(data, indent=2))
+        with self._file_lock():
+            disk = self._read_fields()
+            fields = self._snapshot() if disk is None else self._merged_with(disk)
+            data = {
+                "root_path": str(self.root_path) if self.root_path else None,
+                "open_files": fields["open_files"],
+                "active_file": fields["active_file"],
+                "expanded_dirs": sorted(fields["expanded_dirs"]),
+                "breakpoints": {
+                    path: [{"line": n, "enabled": bp["enabled"], "condition": bp["condition"]}
+                           for n, bp in sorted(lines.items())]
+                    for path, lines in fields["breakpoints"].items()},
+                "python_interpreter": fields["python_interpreter"],
+            }
+            atomic_write_text(self.metadata_path, json.dumps(data, indent=2))
+        self._base = self._snapshot()
 
     # Session state (open tabs and breakpoints as they were left)
     def set_open_files(self, files: List[str]) -> None:

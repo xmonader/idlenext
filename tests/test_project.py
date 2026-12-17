@@ -1,5 +1,7 @@
 """Tests for project management."""
 
+import os
+
 import pytest
 from pathlib import Path
 
@@ -283,3 +285,88 @@ class TestSessionState:
         p = Project(tmp_path, metadata_file=tmp_path / "m.json")
         p.set_breakpoint_state({"/f.py": [{"line": 0}, {"line": "x"}, True, {"line": 4}]})
         assert p.get_breakpoints() == {"/f.py": {4}}
+
+
+# Two windows on one folder
+
+@pytest.fixture
+def folder(tmp_path):
+    root = tmp_path / "shared"
+    root.mkdir()
+    return str(root)
+
+
+def test_second_window_save_keeps_the_first_windows_changes(folder):
+    w1, w2 = Project(folder), Project(folder)
+    w1.python_interpreter = "/opt/py311/bin/python"
+    w1.add_breakpoint(folder + "/a.py", 3)
+    w1.save_metadata()
+    w2.set_open_files([folder + "/b.py"])
+    w2.save_metadata()
+    result = Project(folder)
+    assert result.python_interpreter == "/opt/py311/bin/python"
+    assert result.get_breakpoints() == {folder + "/a.py": {3}}
+    assert result.get_open_files() == [folder + "/b.py"]
+
+
+def test_breakpoints_merge_per_line(folder):
+    a = folder + "/a.py"
+    seed = Project(folder)
+    seed.add_breakpoint(a, 1)
+    seed.add_breakpoint(a, 2)
+    seed.save_metadata()
+    w1, w2 = Project(folder), Project(folder)
+    w1.remove_breakpoint(a, 1)
+    w1.save_metadata()
+    w2.add_breakpoint(a, 9)  # w2 never saw the removal
+    w2.save_metadata()
+    assert Project(folder).get_breakpoints() == {a: {2, 9}}
+    w1.add_breakpoint(a, 5)
+    w1.save_metadata()
+    assert Project(folder).get_breakpoints() == {a: {2, 5, 9}}
+
+
+def test_expanded_dirs_merge(folder):
+    w1, w2 = Project(folder), Project(folder)
+    w1.set_expanded("x", True)
+    w1.save_metadata()
+    w2.set_expanded("y", True)
+    w2.save_metadata()
+    assert Project(folder).expanded_dirs() == ["x", "y"]
+
+
+def test_corrupt_or_missing_metadata_does_not_block_a_save(folder):
+    w = Project(folder)
+    w.python_interpreter = "auto"
+    w.set_open_files(["/p/a.py"])
+    w.metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    w.metadata_path.write_text("{ not json")
+    w.save_metadata()
+    again = Project(folder)
+    assert again.python_interpreter == "auto" and again.get_open_files() == ["/p/a.py"]
+    w.metadata_path.unlink()
+    w.add_breakpoint("/p/a.py", 4)
+    w.save_metadata()
+    assert Project(folder).get_breakpoints() == {"/p/a.py": {4}}
+
+
+def test_simultaneous_saves_do_not_interleave(folder):
+    """Several processes save at once; every change must survive in the end."""
+    import subprocess
+    import sys
+    import textwrap
+    script = textwrap.dedent('''
+        import sys
+        from idlenext.core.project import Project
+        folder, n = sys.argv[1], int(sys.argv[2])
+        p = Project(folder)
+        for i in range(25):
+            p.add_breakpoint(f"{folder}/f{n}.py", i + 1)
+            p.save_metadata()
+    ''')
+    procs = [subprocess.Popen([sys.executable, "-c", script, folder, str(n)],
+                              env={**os.environ, "PYTHONPATH": os.getcwd()})
+             for n in range(4)]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0, 0, 0]
+    got = Project(folder).get_breakpoints()
+    assert {k: len(v) for k, v in got.items()} == {f"{folder}/f{n}.py": 25 for n in range(4)}
