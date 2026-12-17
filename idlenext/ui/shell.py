@@ -1,6 +1,7 @@
 """Python REPL shell widget."""
 
 import codecs
+import contextlib
 import io
 import json
 import os
@@ -550,6 +551,7 @@ class PythonShell(ttk.Frame):
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
         self._closed = False
+        self._unlocked_depth = 0
 
         self._run_label = ""
         self._last_state = (False, "")
@@ -651,11 +653,92 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Control-d>", self._on_eof)
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
-        self.text.bind("<Delete>", self._on_delete)
+        self.text.bind("<<Paste>>", self._on_paste)
+        self.text.bind("<ButtonRelease-2>", self._on_middle_click)
 
         # Mark where the prompt starts (can't edit before this)
         self.text.mark_set("prompt_end", "1.0")
         self.text.mark_gravity("prompt_end", "left")
+        self._install_history_guard()
+
+    # History protection: one choke point for every edit route
+
+    def _install_history_guard(self) -> None:
+        """Route every Tk-level edit of the text widget through one guard.
+
+        Tk's own class bindings (Ctrl+H, Ctrl+K, Ctrl+T, <<Cut>>, ...) and
+        any Python caller end up in the widget's insert, delete and replace
+        commands, so guarding those commands protects the history regardless
+        of how the edit was started.
+        """
+        widget = self.text
+        self._orig_cmd = widget._w + "_idlenext_orig"
+        widget.tk.call("rename", widget._w, self._orig_cmd)
+        widget.tk.createcommand(widget._w, self._guarded_command)
+        widget.bind("<Destroy>", self._drop_history_guard, add="+")
+
+    def _drop_history_guard(self, event) -> None:
+        if event.widget is self.text:
+            try:
+                self.text.tk.deletecommand(self.text._w)
+            except tk.TclError:
+                pass
+
+    @contextlib.contextmanager
+    def _unlocked(self):
+        """Let the shell itself edit the read-only history (trim, clear)."""
+        self._unlocked_depth += 1
+        try:
+            yield
+        finally:
+            self._unlocked_depth -= 1
+
+    def _tk(self, *args):
+        return self.text.tk.call(self._orig_cmd, *args)
+
+    def _before_prompt(self, index) -> bool:
+        return self.text.tk.getboolean(
+            self._tk("compare", index, "<", "prompt_end"))
+
+    @staticmethod
+    def _canonical(sub) -> str:
+        """Tk accepts unique prefixes of subcommand names; expand the ones we guard."""
+        sub = str(sub)
+        for name, shortest in (("insert", 3), ("delete", 3), ("replace", 3)):
+            if len(sub) >= shortest and name.startswith(sub):
+                return name
+        return sub
+
+    def _guarded_command(self, *args):
+        if self._unlocked_depth or not args:
+            return self._tk(*args)
+        sub = self._canonical(args[0])
+        if sub == "insert" and len(args) >= 3:
+            if self._before_prompt(args[1]):
+                return ""
+        elif sub == "replace" and len(args) >= 4:
+            if self._before_prompt(args[1]):
+                return ""
+        elif sub == "delete" and len(args) >= 2:
+            return self._guarded_delete(args[1:])
+        return self._tk(*args)
+
+    def _guarded_delete(self, indexes) -> str:
+        """Delete only the parts of each range that lie after the prompt."""
+        ranges = []
+        for i in range(0, len(indexes), 2):
+            first = str(self._tk("index", indexes[i]))
+            if i + 1 < len(indexes):
+                last = str(self._tk("index", indexes[i + 1]))
+            else:
+                last = str(self._tk("index", f"{indexes[i]}+1c"))
+            if self._before_prompt(first):
+                first = str(self._tk("index", "prompt_end"))
+            if self.text.tk.getboolean(self._tk("compare", first, "<", last)):
+                ranges += [first, last]
+        if not ranges:
+            return ""
+        return self._tk("delete", *ranges)
 
     def _on_appearance(self, _event=None) -> None:
         try:
@@ -807,7 +890,8 @@ class PythonShell(ttk.Frame):
         """Cap the widget at MAX_LINES lines."""
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > MAX_LINES:
-            self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
+            with self._unlocked():
+                self.text.delete("1.0", f"{lines - MAX_LINES + 1}.0")
 
     def _show_welcome(self) -> None:
         """Display a one-line, muted banner."""
@@ -904,28 +988,51 @@ class PythonShell(ttk.Frame):
 
     def _on_key(self, event) -> Optional[str]:
         """Handle key press."""
-        # Don't allow editing before prompt
-        if self.text.compare("insert", "<", "prompt_end"):
-            if event.keysym not in ('Left', 'Right', 'Up', 'Down', 'Home', 'End',
-                                     'Control_L', 'Control_R', 'Shift_L', 'Shift_R'):
-                self.text.mark_set("insert", "end")
-                return None
-
+        # Typing with the cursor in the history continues at the input line.
+        if event.char and (event.char.isprintable() or event.char == "\t"):
+            self._enter_input_area()
         return None
+
+    def _enter_input_area(self) -> None:
+        """Move the cursor into the editable input before text is inserted.
+
+        A selection that runs from the history into the input is replaced
+        only from the prompt on; the history part is left alone.
+        """
+        if self.text.compare("insert", ">=", "prompt_end"):
+            return
+        ranges = self.text.tag_ranges("sel")
+        if ranges and self.text.compare(str(ranges[-1]), ">", "prompt_end"):
+            self.text.delete("prompt_end", str(ranges[-1]))
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.mark_set("insert", "prompt_end")
+        else:
+            self.text.mark_set("insert", "end-1c")
+
+    def _on_paste(self, event) -> None:
+        self._enter_input_area()
+
+    def _on_middle_click(self, event) -> str:
+        """Middle-click pastes the primary selection at the input line."""
+        try:
+            moved = self.text.tk.getboolean(self.text.tk.eval(
+                "expr {[info exists ::tk::Priv(mouseMoved)] && $::tk::Priv(mouseMoved)}"))
+            data = self.text.selection_get(selection="PRIMARY")
+        except tk.TclError:
+            return "break"
+        if not moved:
+            self.text.mark_set("insert", "end-1c")
+            self.text.insert("insert", data)
+            self.text.see("insert")
+        return "break"
 
     def _on_backspace(self, event) -> Optional[str]:
-        """Handle backspace - don't delete past prompt."""
+        """Backspace stops at the prompt; a selection is deleted by Tk, and
+        the guard keeps the part above the prompt."""
+        if self.text.tag_ranges("sel"):
+            return None
         if self.text.compare("insert", "<=", "prompt_end"):
             return "break"
-        return None
-
-    def _on_delete(self, event) -> Optional[str]:
-        """Handle delete - don't delete selection past prompt."""
-        try:
-            if self.text.compare("sel.first", "<", "prompt_end"):
-                return "break"
-        except tk.TclError:
-            pass
         return None
 
     def _on_up(self, event) -> str:
@@ -1014,7 +1121,8 @@ class PythonShell(ttk.Frame):
 
     def clear(self) -> None:
         """Clear the shell."""
-        self.text.delete("1.0", "end")
+        with self._unlocked():
+            self.text.delete("1.0", "end")
         if self._running_code:
             self._lock_input()
         else:

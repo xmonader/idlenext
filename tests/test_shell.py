@@ -454,3 +454,106 @@ def test_ctrl_c_without_selection_still_interrupts(root, shell):
     shell.text.event_generate("<Control-c>")
     assert wait_until(root, lambda: "KeyboardInterrupt" in content(shell))
     assert wait_until(root, lambda: not shell.is_running())
+
+
+# History above the prompt is read-only by every route
+
+def history(shell):
+    return shell.text.get("1.0", "prompt_end")
+
+
+def arm(root, shell, typed="abc"):
+    """Focus the shell, add typed input after the prompt, return the history."""
+    shell.text.insert("end-1c", typed)
+    focus_text(root, shell)
+    return history(shell)
+
+
+def select_across_prompt(shell):
+    """Select from inside the banner through the typed input."""
+    shell.text.tag_add("sel", "1.3", "end-1c")
+    shell.text.mark_set("insert", "end-1c")
+
+
+@pytest.mark.parametrize("event", ["<BackSpace>", "<Delete>", "<<Cut>>", "<Control-x>",
+                                   "<<Clear>>"])
+def test_deleting_a_selection_over_the_prompt_only_removes_typed_text(root, shell, event):
+    before = arm(root, shell)
+    select_across_prompt(shell)
+    shell.text.event_generate(event)
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == ""
+
+
+def test_typing_over_a_selection_over_the_prompt_replaces_only_typed_text(root, shell):
+    before = arm(root, shell)
+    select_across_prompt(shell)
+    shell.text.event_generate("<KeyPress-Z>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == "Z"
+
+
+def test_keyboard_paste_over_a_selection_over_the_prompt(root, shell):
+    before = arm(root, shell)
+    root.clipboard_clear()
+    root.clipboard_append("PASTED")
+    select_across_prompt(shell)
+    shell.text.mark_set("insert", "1.5")
+    shell.text.event_generate("<<Paste>>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command() == "PASTED"
+
+
+def test_keyboard_paste_with_cursor_in_history_goes_to_the_input(root, shell):
+    before = arm(root, shell)
+    root.clipboard_clear()
+    root.clipboard_append("PASTED")
+    shell.text.mark_set("insert", "1.5")
+    shell.text.event_generate("<<Paste>>")
+    root.update()
+    assert history(shell) == before
+    assert shell._get_current_command().endswith("PASTED")
+
+
+def test_middle_click_paste_over_history_goes_to_the_input(root, shell):
+    before = arm(root, shell)
+    shell.text.tag_add("sel", "1.0", "1.6")
+    root.update()
+    x, y, _, _ = shell.text.bbox("1.8")
+    shell.text.event_generate("<ButtonPress-2>", x=x, y=y)
+    shell.text.event_generate("<ButtonRelease-2>", x=x, y=y)
+    root.update()
+    assert history(shell) == before
+    assert "Python" in shell._get_current_command()
+
+
+@pytest.mark.parametrize("event", ["<Control-h>", "<Control-k>", "<Control-d>",
+                                   "<Control-t>", "<Control-o>", "<BackSpace>",
+                                   "<Delete>"])
+@pytest.mark.parametrize("where", ["1.4", "prompt_end"])
+def test_tk_class_shortcuts_cannot_change_history(root, shell, event, where):
+    before = arm(root, shell, typed="")
+    shell.text.mark_set("insert", where)
+    shell.text.event_generate(event)
+    root.update()
+    assert history(shell) == before
+
+
+def test_guard_covers_direct_widget_commands(root, shell):
+    before = arm(root, shell)
+    shell.text.delete("1.0", "end-1c")
+    shell.text.delete("1.2")
+    shell.text.insert("1.2", "XX")
+    shell.text.replace("1.0", "1.4", "YY")
+    assert history(shell) == before
+    assert shell._get_current_command() == ""
+
+
+def test_internal_clear_and_trim_still_work(root, shell):
+    shell.text.insert("end-1c", "abc")
+    shell.clear()
+    assert "Python 3" not in content(shell)
+    assert content(shell) == ">>> "
