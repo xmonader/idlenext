@@ -436,3 +436,115 @@ def test_send_input_reaches_debuggee_and_eof(tmp_path):
     dbg.close_input()
     assert rec.finished.wait(10)
     assert "got hello" in rec.output()
+
+
+# -- helpers for the live-control tests ------------------------------------
+
+def wait_until(cond, timeout=15.0, interval=0.01):
+    """Poll cond() until it is truthy or the timeout expires; returns the last value."""
+    end = time.monotonic() + timeout
+    while True:
+        value = cond()
+        if value or time.monotonic() >= end:
+            return value
+        time.sleep(interval)
+
+
+def stop_and_wait(dbg, rec):
+    dbg.stop()
+    assert rec.finished.wait(15)
+
+
+# -- breakpoints and pause while the program runs ---------------------------
+
+LOOP = """\
+    import time
+    print("ready", flush=True)
+    n = 0
+    while True:
+        n += 1
+        time.sleep(0.2)
+"""
+
+
+def test_breakpoint_added_while_running_is_hit(tmp_path):
+    path = write(tmp_path, LOOP)
+    mgr = BreakpointManager()
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        mgr.add(path, 5)
+        assert rec.paused.wait(10), "breakpoint added at runtime never triggered"
+        assert rec.lines()[0] == 5
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_breakpoint_removed_while_running_stops_triggering(tmp_path):
+    path = write(tmp_path, LOOP.replace('"ready"', '"tick"').replace(
+        "time.sleep(0.2)", 'print("tick", flush=True)\n        time.sleep(0.1)'))
+    mgr = BreakpointManager()
+    mgr.add(path, 5)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert rec.paused.wait(10)
+        dbg.continue_execution()
+        mgr.remove(path, 5)
+        ticks = lambda: rec.output().count("tick")
+        base = ticks()
+        assert wait_until(lambda: ticks() >= base + 4), "program stalled at a removed breakpoint"
+        assert rec.lines() == [5], "removed breakpoint still triggered"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_pause_stops_busy_loop_in_function(tmp_path):
+    path = write(tmp_path, """\
+        print("ready", flush=True)
+        def spin():
+            while True:
+                pass
+        spin()
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.pause()
+        assert dbg.pause_pending
+        assert rec.paused.wait(10), "pause never stopped the busy loop"
+        ev = [e for e in rec.events if e.type == "line"][0]
+        assert ev.function == "spin" and ev.lineno in (3, 4)
+        assert not dbg.pause_pending
+        assert [f.function for f in ev.stack] == ["<module>", "spin"]
+    finally:
+        stop_and_wait(dbg, rec)
+
+
+def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
+    path = write(tmp_path, """\
+        import time
+        print("ready", flush=True)
+        time.sleep(1.5)
+        x = 1
+        y = 2
+        time.sleep(30)
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        t0 = time.monotonic()
+        dbg.pause()
+        assert dbg.pause_pending and not rec.paused.is_set()
+        assert rec.paused.wait(10)
+        assert time.monotonic() - t0 > 0.5, "paused before the sleep returned"
+        assert rec.lines()[0] in (4, 5)
+    finally:
+        stop_and_wait(dbg, rec)

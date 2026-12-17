@@ -29,6 +29,17 @@ class BreakpointManager:
         """
         self._breakpoints: Dict[str, Dict[int, Breakpoint]] = {}
         self._on_change = on_change
+        self._listeners = []
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` after every change (besides the on_change callback)."""
+        self._listeners.append(callback)
+
+    def _notify(self) -> None:
+        if self._on_change:
+            self._on_change()
+        for callback in list(self._listeners):
+            callback()
 
     def add(self, filepath: str, line: int, condition: Optional[str] = None) -> Breakpoint:
         """Add a breakpoint.
@@ -47,8 +58,7 @@ class BreakpointManager:
         bp = Breakpoint(filepath=filepath, line=line, condition=condition)
         self._breakpoints[filepath][line] = bp
 
-        if self._on_change:
-            self._on_change()
+        self._notify()
 
         return bp
 
@@ -68,8 +78,7 @@ class BreakpointManager:
                 if not self._breakpoints[filepath]:
                     del self._breakpoints[filepath]
 
-                if self._on_change:
-                    self._on_change()
+                self._notify()
                 return True
         return False
 
@@ -125,24 +134,21 @@ class BreakpointManager:
         else:
             self._breakpoints.clear()
 
-        if self._on_change:
-            self._on_change()
+        self._notify()
 
     def enable(self, filepath: str, line: int, enabled: bool = True) -> None:
         """Enable or disable a breakpoint."""
         bp = self.get(filepath, line)
         if bp:
             bp.enabled = enabled
-            if self._on_change:
-                self._on_change()
+            self._notify()
 
     def set_condition(self, filepath: str, line: int, condition: Optional[str]) -> None:
         """Set a condition on a breakpoint."""
         bp = self.get(filepath, line)
         if bp:
             bp.condition = condition
-            if self._on_change:
-                self._on_change()
+            self._notify()
 
     def increment_hit_count(self, filepath: str, line: int) -> None:
         """Increment the hit count for a breakpoint."""
@@ -226,8 +232,7 @@ class BreakpointManager:
             self._breakpoints[filepath] = moved
         else:
             del self._breakpoints[filepath]
-        if self._on_change:
-            self._on_change()
+        self._notify()
 
     def from_dict(self, data: dict) -> None:
         """Load from dictionary. Malformed entries are skipped."""
@@ -244,3 +249,4 @@ class BreakpointManager:
                 self.add(filepath, line, condition=bp_data.get('condition'))
                 if not bp_data.get('enabled', True):
                     self.enable(filepath, line, False)
+        self._notify()

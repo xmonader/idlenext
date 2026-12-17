@@ -99,6 +99,8 @@ class _Session:
         self.stdin_dead = False
         self.stdin_writer: Optional[threading.Thread] = None
         self.paused = False
+        self.pause_pending = False
+        self.initialized = False  # init command written; live updates may follow
         self.stop_requested = False
         self.finished_sent = False
         self.threads: List[threading.Thread] = []
@@ -111,6 +113,8 @@ class IdleNextDebugger:
 
     def __init__(self, breakpoint_manager=None):
         self.breakpoint_manager = breakpoint_manager
+        if breakpoint_manager is not None:
+            breakpoint_manager.add_listener(self._sync_breakpoints)
         self._event_queue = queue.Queue()
         self._on_event: Optional[Callable[[DebugEvent], None]] = None
         self._emit_lock = threading.Lock()
@@ -153,6 +157,13 @@ class IdleNextDebugger:
                 if items:
                     snap[path] = items
         return snap
+
+    def _sync_breakpoints(self) -> None:
+        """Push the current breakpoints to the child, running or paused."""
+        s = self._session
+        if s is not None and s.initialized and not s.finished_sent:
+            self._write(s, {"cmd": "breakpoints",
+                            "breakpoints": self._breakpoint_snapshot()})
 
     # -- process plumbing -------------------------------------------------
 
@@ -218,6 +229,7 @@ class IdleNextDebugger:
         if stack:
             s.last_stack = stack
             s.paused = True
+            s.pause_pending = False
         ev = DebugEvent(
             type=kind, filename=msg.get("filename", ""), lineno=msg.get("lineno", 0),
             function=msg.get("function", ""), stack=stack,
@@ -254,6 +266,7 @@ class IdleNextDebugger:
             return
         s.finished_sent = True
         s.paused = False
+        s.pause_pending = False
         if self._session is s:
             self._running = False
         if s.stop_requested:
@@ -359,6 +372,7 @@ class IdleNextDebugger:
         s.stdin_writer = threading.Thread(target=self._stdin_writer, args=(s,), daemon=True)
         s.stdin_writer.start()
         self._write(s, init)
+        s.initialized = True
         t = threading.Thread(target=self._read_events, args=(s,), daemon=True)
         s.threads.append(t)
         t.start()
@@ -409,8 +423,26 @@ class IdleNextDebugger:
         if s is None or not s.paused:
             return  # nothing is waiting for a command
         s.paused = False
-        self._write(s, {"cmd": "breakpoints", "breakpoints": self._breakpoint_snapshot()})
         self._write(s, {"cmd": cmd})
+
+    def pause(self) -> None:
+        """Ask a running program to stop at its next Python line.
+
+        A program blocked in C code (a long sleep, a blocking read) stops when
+        that call returns; until then ``pause_pending`` is True.
+        """
+        s = self._session
+        if s is None or s.paused or s.pause_pending:
+            return
+        s.pause_pending = True
+        if not self._write(s, {"cmd": "pause"}):
+            s.pause_pending = False
+
+    @property
+    def pause_pending(self) -> bool:
+        """True between pause() and the stop it asked for."""
+        s = self._session
+        return bool(s and s.pause_pending)
 
     def step(self) -> None:
         """Step to next line (into functions)."""
