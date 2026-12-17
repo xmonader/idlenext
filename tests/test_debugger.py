@@ -451,6 +451,15 @@ def wait_until(cond, timeout=15.0, interval=0.01):
         time.sleep(interval)
 
 
+def main_thread_sleeping(dbg):
+    """True while the debuggee's main thread is blocked in the kernel (Linux /proc)."""
+    try:
+        with open(f"/proc/{child_pid(dbg)}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "S"
+    except OSError:
+        return False
+
+
 def stop_and_wait(dbg, rec):
     dbg.stop()
     assert rec.finished.wait(15)
@@ -549,6 +558,31 @@ def test_pause_stops_busy_loop_in_function(tmp_path):
         stop_and_wait(dbg, rec)
 
 
+def test_pause_stops_a_busy_thread_while_main_waits_in_join(tmp_path):
+    path = write(tmp_path, """\
+        import threading, time
+        def spin():
+            time.sleep(0.3)  # main is blocked in join() by the time "ready" shows
+            print("ready", flush=True)
+            while True:
+                pass
+        t = threading.Thread(target=spin, daemon=True)
+        t.start()
+        t.join()
+    """)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    try:
+        assert wait_until(lambda: "ready" in rec.output())
+        dbg.pause()
+        assert rec.paused.wait(10), "pause did not reach the busy thread"
+        ev = [e for e in rec.events if e.type == "line"][0]
+        assert ev.function == "spin" and ev.stack[-1].function == "spin"
+    finally:
+        stop_and_wait(dbg, rec)
+
+
 def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
     path = write(tmp_path, """\
         import time
@@ -563,6 +597,7 @@ def test_pause_during_c_sleep_is_pending_until_it_returns(tmp_path):
     dbg.start_file(path)
     try:
         assert wait_until(lambda: "ready" in rec.output())
+        assert wait_until(lambda: main_thread_sleeping(dbg)), "debuggee never blocked in sleep"
         t0 = time.monotonic()
         dbg.pause()
         assert dbg.pause_pending and not rec.paused.is_set()
@@ -876,3 +911,40 @@ def test_evaluate_async_when_running_reports_an_error(tmp_path):
         assert "not paused" in ev.exception
     finally:
         stop_and_wait(dbg, rec)
+
+
+def test_step_out_reaches_caller_in_another_file_that_had_no_breakpoint(tmp_path):
+    write(tmp_path, "def f():\n    a = 1\n    return a\n", name="helper.py")
+    main = write(tmp_path, "import helper\nvalue = helper.f()\nprint(value)\n", name="main.py")
+    mgr = BreakpointManager()
+    mgr.add(str(tmp_path / "helper.py"), 3)
+    dbg = IdleNextDebugger(mgr)
+    rec = Recorder(dbg, on_line=lambda ev: dbg.step_out())
+    dbg.start_file(main)
+    assert rec.finished.wait(15)
+    stops = [(os.path.basename(e.filename), e.lineno) for e in rec.events if e.type == "line"]
+    assert stops == [("helper.py", 3), ("main.py", 3)], stops
+
+
+def test_untraced_program_runs_close_to_full_speed(tmp_path):
+    """No breakpoints, no stepping: the debuggee must not pay for a line trace."""
+    body = """\
+        import time
+        def f(x):
+            return x + 1
+        t = time.perf_counter()
+        n = 0
+        for i in range(200000):
+            n = f(n)
+        print(time.perf_counter() - t)
+    """
+    path = write(tmp_path, body)
+    dbg = IdleNextDebugger(BreakpointManager())
+    rec = Recorder(dbg, on_line=None)
+    dbg.start_file(path)
+    assert rec.finished.wait(60)
+    traced = float(rec.output())
+    plain = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                           check=True).stdout
+    # Per-line tracing costs 10x or more; per-call dispatch only is within a few times.
+    assert traced < max(float(plain) * 6, 0.25), (traced, float(plain))

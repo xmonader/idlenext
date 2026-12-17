@@ -226,6 +226,20 @@ class _Debuggee(bdb.Bdb):
             return False  # stepping stays in user code; breakpoints use break_here
         return self._pause_req or self._command_stop(frame)
 
+    def global_trace(self, frame, event, arg):
+        """Trace function installed with sys.settrace; the interpreter calls it per new frame.
+
+        While nothing needs line events (no stepping, no pause request, no
+        breakpoint in this frame's file) the frame is left untraced, so a
+        program running free costs one cheap call per function call instead of
+        one Python callback per line. Frames that are already running get their
+        local trace from _arm_frames when that changes.
+        """
+        if (self._pause_req or self._step_thread is not None
+                or (self._bp_files and self._abs(frame.f_code.co_filename) in self._bp_files)):
+            return self.trace_dispatch(frame, event, arg)
+        return None
+
     def set_continue(self):
         # bdb's version removes the trace function when there are no
         # breakpoints, which makes later breakpoints and pause requests useless.
@@ -280,6 +294,7 @@ class _Debuggee(bdb.Bdb):
                 except queue.Empty:
                     break
             self._paused_frames = [f for f, _ in entries]
+            self._arm_frames()  # so step out/over can stop in callers that were never traced
             try:
                 top, lineno = entries[-1]
                 msg = {"type": kind, "filename": top.f_code.co_filename,
@@ -378,8 +393,9 @@ class _Debuggee(bdb.Bdb):
 
     def run_script(self, compiled, globs, stop_on_entry):
         self.reset()
+        self.botframe = sys._getframe()  # bdb's "first call" logic is not needed
         self._step_thread = threading.get_ident() if stop_on_entry else None
-        sys.settrace(self.trace_dispatch)
+        sys.settrace(self.global_trace)
         try:
             exec(compiled, globs)
         finally:
@@ -471,7 +487,7 @@ def main():
     reader.start()
     dbg._internal.update((watcher.ident, reader.ident))
     # Started after our own threads, so only the script's threads are traced.
-    threading.settrace(dbg.trace_dispatch)
+    threading.settrace(dbg.global_trace)
     threading.excepthook = dbg.thread_excepthook
 
     status = 0

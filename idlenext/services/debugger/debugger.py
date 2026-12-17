@@ -5,6 +5,10 @@ os._exit(), crashes, blocking C calls or runaway loops cannot take the IDE
 down. Control and events travel as JSON lines over two dedicated pipes; the
 debuggee's own stdout/stderr come back as 'output' events.
 
+Breakpoint changes and pause requests reach a running program, scripts may use
+threads, and only one thread at a time is paused toward the IDE; the rules are
+in the docstring of ``_child.py``.
+
 Event callbacks are invoked from background reader threads (never the Tk main
 thread); consumers must marshal to the UI thread themselves. Calls to the
 callback are serialized.
