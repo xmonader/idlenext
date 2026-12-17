@@ -38,8 +38,11 @@ import json
 import os
 import queue
 import reprlib
+import site
 import sys
+import sysconfig
 import threading
+import time
 import tokenize
 import traceback
 
@@ -56,6 +59,11 @@ _BDB = os.path.abspath(bdb.__file__)
 _cmd_in = None
 _evt_out = None
 _evt_lock = threading.Lock()
+
+# Computed before main() puts the script's folder first on sys.path, so a
+# user's own site.py or sysconfig.py can never be imported in its place. Every
+# module the child needs is imported at the top of this file for the same reason.
+_LIBRARY_ROOTS = ()
 
 _RESUME = ("continue", "step", "next", "return")
 
@@ -99,8 +107,6 @@ def _vars(mapping, skip_callable, skip_dunder):
 
 def _library_roots():
     """Directories holding the standard library and installed packages."""
-    import site
-    import sysconfig
     found = set()
     for key in ("stdlib", "platstdlib", "purelib", "platlib"):
         path = sysconfig.get_paths().get(key)
@@ -134,7 +140,7 @@ class _Debuggee(bdb.Bdb):
         self._resume_q = queue.Queue()
         self._paused_frames = None  # frames of the current pause, outermost first
         self._internal = set()  # idents of our own threads; never traced
-        self._roots = _library_roots()
+        self._roots = _LIBRARY_ROOTS
         self._path_cache = {}
         self._lib_cache = {}
 
@@ -426,7 +432,6 @@ def _watch_parent():
     ppid = os.getppid()
 
     def loop():
-        import time
         while True:
             time.sleep(1.0)
             if os.getppid() != ppid:
@@ -473,7 +478,8 @@ def _wait_for_threads():
 
 
 def main():
-    global _cmd_in, _evt_out
+    global _cmd_in, _evt_out, _LIBRARY_ROOTS
+    _LIBRARY_ROOTS = _library_roots()
     _cmd_in = os.fdopen(int(sys.argv[1]), "r", encoding="utf-8")
     _evt_out = os.fdopen(int(sys.argv[2]), "w", encoding="utf-8")
     watcher = _watch_parent()
