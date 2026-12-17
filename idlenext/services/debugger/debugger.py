@@ -66,6 +66,7 @@ class DebugEvent:
       'evaluated' result of evaluate_async: ``expression``, ``text`` (the value)
                   or ``exception`` (why it failed)
       'output'    debuggee output: ``stream`` ('stdout'|'stderr') and ``text``
+      'resumed'   Continue or a step command was sent; the program runs again
       'stopped'   the user stopped the session
       'finished'  the debuggee process is gone (always the last event);
                   ``exit_code`` is its exit status, None if the user stopped it
@@ -436,6 +437,7 @@ class IdleNextDebugger:
         if s is None or not s.paused:
             return  # nothing is waiting for a command
         s.paused = False
+        self._emit(DebugEvent(type="resumed"))  # before the command: orders ahead of the next stop
         self._write(s, {"cmd": cmd})
 
     def pause(self) -> None:

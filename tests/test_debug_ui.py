@@ -129,3 +129,46 @@ def test_clicking_a_stack_frame_opens_its_file_line_and_variables(env, tmp_path)
     select_stack_row(win, 0)
     assert current(win) == ("helper.py", 3)
     assert local_names(win) == ["a"]
+
+
+def menu_entries(win, title):
+    """label -> accelerator for a top-level menu of the menubar."""
+    bar = win.menubar
+    for i in range(bar.index("end") + 1):
+        if bar.type(i) == "cascade" and bar.entrycget(i, "label") == title:
+            menu = bar.nametowidget(bar.entrycget(i, "menu"))
+            return {menu.entrycget(j, "label"): menu.entrycget(j, "accelerator")
+                    for j in range(menu.index("end") + 1) if menu.type(j) == "command"}
+    raise AssertionError("no menu " + title)
+
+
+def shell_text(win):
+    return win.shell.text.get("1.0", "end-1c")
+
+
+def test_pause_is_in_menu_palette_and_has_a_key(env):
+    _, win = env
+    assert menu_entries(win, "Debug")["Pause"] == "F6"
+    assert any(c.name == "Pause debugging" for c in win._get_all_commands())
+    assert win.parent.bind("<F6>")
+
+
+def test_pause_button_stops_a_busy_program(env, tmp_path):
+    root, win = env
+    path = make(tmp_path, "busy.py",
+                "def spin():\n    print('ready', flush=True)\n    while True:\n        pass\nspin()\n")
+    win._open_file(path)
+    win._start_debug()
+    panel = win.debug_panel
+    pump(root, lambda: "ready" in shell_text(win), what="program output")
+    assert str(panel.btn_pause.cget("state")) == "normal"
+    panel.btn_pause.invoke()
+    assert "Pausing" in panel.status_label.cget("text")
+    assert str(panel.btn_pause.cget("state")) == "disabled"
+    pump(root, lambda: panel._state == "paused", what="pause")
+    assert current(win)[0] == "busy.py" and current(win)[1] in (3, 4)
+    assert str(panel.btn_pause.cget("state")) == "disabled"
+    assert str(panel.btn_continue.cget("state")) == "normal"
+    win._debug_continue()
+    pump(root, lambda: panel._state == "running", what="running again")
+    assert str(panel.btn_pause.cget("state")) == "normal"

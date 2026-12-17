@@ -23,6 +23,8 @@ class DebugPanel(ttk.Frame):
         self._on_step_out: Optional[Callable[[], None]] = None
         self._on_continue: Optional[Callable[[], None]] = None
         self._on_stop: Optional[Callable[[], None]] = None
+        self._on_pause: Optional[Callable[[], None]] = None
+        self._pause_pending = False
         self._on_stack_select: Optional[Callable[[int], None]] = None
         self._stack: List[StackFrame] = []
         self._state = "stopped"
@@ -71,6 +73,8 @@ class DebugPanel(ttk.Frame):
         controls.pack(fill="x", padx=design.SP_2, pady=(design.SP_2, 0))
         self.btn_continue = self._tool_button(
             controls, "\u25B6", "Continue (F5)", self._on_continue_click)
+        self.btn_pause = self._tool_button(
+            controls, "\u2016", "Pause (F6)", self._on_pause_click)
         self.btn_step_over = self._tool_button(
             controls, "\u21B7", "Step over (F10)", self._on_step_over_click)
         self.btn_step = self._tool_button(
@@ -159,6 +163,10 @@ class DebugPanel(ttk.Frame):
             state: 'stopped', 'running', 'paused'
         """
         self._state = state
+        if state != "running":
+            self._pause_pending = False
+        self.btn_pause.configure(
+            state="normal" if state == "running" and not self._pause_pending else "disabled")
         if state == "stopped":
             self.btn_continue.configure(state="disabled")
             self.btn_step.configure(state="disabled")
@@ -185,6 +193,10 @@ class DebugPanel(ttk.Frame):
     def _on_continue_click(self) -> None:
         if self._on_continue:
             self._on_continue()
+
+    def _on_pause_click(self) -> None:
+        if self._on_pause:
+            self._on_pause()
 
     def _on_step_click(self) -> None:
         if self._on_step:
@@ -227,8 +239,10 @@ class DebugPanel(ttk.Frame):
 
     def set_callbacks(self, on_step: Callable = None, on_step_over: Callable = None,
                       on_step_out: Callable = None, on_continue: Callable = None,
-                      on_stop: Callable = None, on_stack_select: Callable = None) -> None:
+                      on_stop: Callable = None, on_stack_select: Callable = None,
+                      on_pause: Callable = None) -> None:
         """Set debug action callbacks."""
+        self._on_pause = on_pause
         self._on_step = on_step
         self._on_step_over = on_step_over
         self._on_step_out = on_step_out
@@ -267,6 +281,9 @@ class DebugPanel(ttk.Frame):
         elif event.type == 'output':
             pass  # routed to the shell panel by the owner
 
+        elif event.type == 'resumed':
+            self._set_state("running")
+
         elif event.type == 'finished':
             self._set_state("stopped")
             self.status_label.configure(text="Execution finished")
@@ -276,6 +293,14 @@ class DebugPanel(ttk.Frame):
             self._set_state("stopped")
             self.status_label.configure(text="Debugging stopped")
             self._clear_views()
+
+    def set_pause_pending(self) -> None:
+        """A pause was requested but the program has not reached a Python line yet."""
+        if self._state == "running":
+            self._pause_pending = True
+            self.btn_pause.configure(state="disabled")
+            self.status_label.configure(
+                text="Pausing\u2026 (waiting for the program to run Python code)")
 
     def on_debug_start(self) -> None:
         """Called when debugging starts."""
