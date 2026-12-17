@@ -77,6 +77,7 @@ class Completer:
         self._jedi_available = JEDI_AVAILABLE
         self._project = None  # Jedi project for codebase context
         self._project_path: Optional[str] = None
+        self._project_changed = False  # set by set_project_path, cleared by lookups
         # Projects/environments are expensive to build; cache per root dir.
         self._project_cache: Dict[str, object] = {}
         self._env_generation = 0
@@ -106,16 +107,10 @@ class Completer:
         if not self._jedi_available:
             return
 
-        with self._jedi_lock:
-            if path and os.path.isdir(path):
-                self._project_path = path
-                try:
-                    self._project = self._new_project(path)
-                except Exception:
-                    self._project = None
-            else:
-                self._project_path = None
-                self._project = None
+        # Called on the Tk thread: never wait for a running lookup here. The next
+        # lookup builds the Jedi project, under the lock.
+        self._project_path = path if path and os.path.isdir(path) else None
+        self._project_changed = True
 
     def _get_project_for_file(self, filepath: Optional[str]):
         """Get a Jedi project for the given file.
@@ -156,17 +151,21 @@ class Completer:
                             added_sys_path=env.added_sys_path)
 
     def _follow_environment(self) -> None:
-        """Rebuild cached Jedi projects after the selected environment changed."""
+        """Rebuild Jedi projects after the project folder or environment changed."""
         generation, _ = completion_environment.current()
-        if generation == self._env_generation:
+        if generation == self._env_generation and not self._project_changed:
             return
+        # Cleared before the path is read: a change made meanwhile is seen next time
+        self._project_changed = False
+        path = self._project_path
         self._env_generation = generation
         self._project_cache.clear()
-        if self._project_path:
+        self._project = None
+        if path:
             try:
-                self._project = self._new_project(self._project_path)
+                self._project = self._new_project(path)
             except Exception:
-                self._project = None
+                logger.warning("Could not set up completion for %s", path, exc_info=True)
 
     @staticmethod
     def _find_project_root(directory: str) -> Optional[str]:
