@@ -485,6 +485,9 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Key>", self._on_key_press)
         self.text.bind("<Return>", self._on_return)
         self.text.bind("<Tab>", self._on_tab)
+        self.text.bind("<Shift-Tab>", self._on_dedent_key)
+        self.text.bind("<ISO_Left_Tab>", self._on_dedent_key)
+        self.text.bind("<Control-slash>", self._on_toggle_comment_key)
         install_shortcut_tag(self.text)
         # No app meaning; keep Tk's delete-char / kill-line out of the editor.
         self.text.bind("<Control-d>", lambda e: "break")
@@ -800,6 +803,16 @@ class CodeEditor(ttk.Frame):
 
         return "break"
 
+    def _on_dedent_key(self, event) -> Optional[str]:
+        if event.state & 0x4:
+            return None  # Ctrl+Shift+Tab belongs to the tab switcher
+        self.dedent_selection()
+        return "break"
+
+    def _on_toggle_comment_key(self, event) -> str:
+        self.toggle_comment()
+        return "break"
+
     def _try_expand_snippet(self) -> bool:
         """Try to expand a snippet at the current cursor position.
 
@@ -1106,21 +1119,54 @@ class CodeEditor(ttk.Frame):
         self.text.tag_remove("sel", "1.0", "end")
         self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
 
-    def dedent_selection(self) -> None:
-        """Dedent selected lines."""
+    def _affected_lines(self) -> tuple:
+        """Lines a line command acts on: the selection, else the cursor line."""
         rng = self._selected_line_range()
-        if rng is None:
-            return
-        start_line, end_line = rng
+        if rng is not None:
+            return rng
+        line = int(self.text.index("insert").split('.')[0])
+        return line, line
+
+    def dedent_selection(self) -> None:
+        """Dedent the selected lines, or the cursor line with no selection."""
+        start_line, end_line = self._affected_lines()
         tab_width = self._tab_width()
 
         with self._undo_group():
             for line_num in range(start_line, end_line + 1):
                 line = self.text.get(f"{line_num}.0", f"{line_num}.end")
                 if line.startswith('\t'):
-                    self.text.delete(f"{line_num}.0", f"{line_num}.1")
-                elif line.startswith(' ' * tab_width):
-                    self.text.delete(f"{line_num}.0", f"{line_num}.{tab_width}")
+                    remove = 1
+                else:
+                    spaces = len(line) - len(line.lstrip(' '))
+                    remove = min(spaces, tab_width)
+                if remove:
+                    self.text.delete(f"{line_num}.0", f"{line_num}.{remove}")
+
+    def toggle_comment(self) -> None:
+        """Comment the selected lines, or uncomment them if all are commented."""
+        start_line, end_line = self._affected_lines()
+        had_selection = bool(self.text.tag_ranges("sel"))
+        lines = {n: self.text.get(f"{n}.0", f"{n}.end")
+                 for n in range(start_line, end_line + 1)}
+        code = {n: t for n, t in lines.items() if t.strip()}
+        if not code:
+            return
+        uncomment = all(t.lstrip().startswith('#') for t in code.values())
+        column = min(len(t) - len(t.lstrip()) for t in code.values())
+
+        with self._undo_group():
+            for n, text in code.items():
+                if uncomment:
+                    indent = len(text) - len(text.lstrip())
+                    drop = 2 if text[indent:indent + 2] == "# " else 1
+                    self.text.delete(f"{n}.{indent}", f"{n}.{indent + drop}")
+                else:
+                    self.text.insert(f"{n}.{column}", "# ")
+
+        if had_selection:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
 
     # Public API
 

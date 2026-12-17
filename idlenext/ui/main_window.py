@@ -145,7 +145,8 @@ class MainWindow(ttk.Frame):
         edit_menu.add_command(label="Find references", command=self._find_references, accelerator="Shift+F12")
         edit_menu.add_separator()
         edit_menu.add_command(label="Indent", command=self._indent, accelerator="Tab")
-        edit_menu.add_command(label="Dedent", command=self._dedent)
+        edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
+        edit_menu.add_command(label="Toggle comment", command=self._toggle_comment, accelerator="Ctrl+/")
 
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -348,6 +349,7 @@ class MainWindow(ttk.Frame):
         self._bind_app("<Control-a>", self._on_select_all_key, passthrough=True)
         self._bind_app("<Control-y>", self._on_redo_key)
         self._bind_app("<Control-Shift-Z>", self._on_redo_key)
+        self._bind_app("<Control-slash>", self._on_toggle_comment_key)
         self._bind_app("<Control-f>", lambda e: self._show_find())
         self._bind_app("<Control-h>", lambda e: self._show_replace())
         self._bind_app("<Control-g>", lambda e: self._show_goto())
@@ -751,6 +753,12 @@ class MainWindow(ttk.Frame):
             self._redo()
         return "break"
 
+    def _on_toggle_comment_key(self, event) -> str:
+        focus = self.parent.focus_get()
+        if focus is not None and str(focus).startswith(str(self.tab_manager)):
+            self._toggle_comment()
+        return "break"
+
     def _on_select_all_key(self, event) -> Optional[str]:
         """Ctrl+A selects the editor text (Tk's X11 default is line-start)."""
         focus = self.parent.focus_get()
@@ -885,6 +893,11 @@ class MainWindow(ttk.Frame):
         editor = self._get_current_editor()
         if editor:
             editor.dedent_selection()
+
+    def _toggle_comment(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.toggle_comment()
 
     def _show_find(self) -> None:
         """Show find dialog."""
@@ -1515,6 +1528,7 @@ class MainWindow(ttk.Frame):
             Command("Copy", "Copy selection", "Ctrl+C", self._copy, "Edit"),
             Command("Paste", "Paste from clipboard", "Ctrl+V", self._paste, "Edit"),
             Command("Select all", "Select all text", "Ctrl+A", self._select_all, "Edit"),
+            Command("Toggle comment", "Comment or uncomment the selected lines", "Ctrl+/", self._toggle_comment, "Edit"),
             Command("Find\u2026", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
             Command("Replace\u2026", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
             Command("Find in files\u2026", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),

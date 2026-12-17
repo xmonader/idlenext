@@ -130,3 +130,14 @@ def test_shell_shortcuts_do_not_edit_shell_text(env, monkeypatch, seq, method):
     press(root, st, seq)
     assert calls == [method]
     assert st.get("1.0", "end") == before
+
+
+def test_menu_toggle_comment_comments_the_current_line(env):
+    root, win = env
+    ed = win._get_current_editor()
+    ed.set_text("x = 1\n")
+    focus(root, ed.text)
+    press(root, ed.text, "<Control-slash>")
+    assert ed.get_text() == "# x = 1\n"
+    win._toggle_comment()
+    assert ed.get_text() == "x = 1\n"

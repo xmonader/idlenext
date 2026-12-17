@@ -191,12 +191,12 @@ def test_menu_accelerators_match_real_bindings(env):
         "Ctrl+Shift+F": "<Control-Shift-F>", "Ctrl+Shift+O": "<Control-Shift-O>",
         "Ctrl+Shift+P": "<Control-Shift-P>", "Ctrl+Shift+R": "<Control-Shift-R>",
         "Ctrl+Tab": "<Control-Tab>", "Ctrl+Shift+Tab": "<Control-Shift-Tab>",
-        "Ctrl+A": "<Control-a>", "Ctrl+Y": "<Control-y>", "F5": "<F5>", "F9": "<F9>", "F10": "<F10>",
+        "Ctrl+A": "<Control-a>", "Ctrl+Y": "<Control-y>", "Ctrl+/": "<Control-slash>", "F5": "<F5>", "F9": "<F9>", "F10": "<F10>",
         "F11": "<F11>", "F12": "<F12>", "Shift+F5": "<Shift-F5>", "Shift+F11": "<Shift-F11>",
         "Shift+F12": "<Shift-F12>",
     }
     menubar = win.menubar
-    native = {"Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Tab"}  # Tk Text class bindings
+    native = {"Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Tab", "Shift+Tab"}  # Tk Text class bindings
     for sub in _submenus(menubar):
         for label, accel in _menu_entries(sub):
             if not accel or accel in native:
