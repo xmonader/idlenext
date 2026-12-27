@@ -638,7 +638,46 @@ def test_guard_commands_removed_on_destroy(root):
     assert not root.tk.call("info", "commands", name + "_idlenext_guard")
 
 
-def test_banner_does_not_promise_ctrl_d_to_end_input(root, shell):
+def test_banner_names_ctrl_c_and_ctrl_d(root, shell):
     banner = content(shell).splitlines()[0]
     assert "Ctrl+C to interrupt" in banner
-    assert "Ctrl+D" not in banner, banner
+    assert "Ctrl+D to end input" in banner, banner
+
+
+def press_ctrl_d(root, shell):
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-d>")
+    root.update()
+
+
+def test_ctrl_d_ends_stdin_read_and_the_shell_keeps_working(root, shell):
+    shell.run_selection("import sys\ndata = sys.stdin.read()\nprint('read', repr(data))")
+    assert wait_until(root, lambda: shell.is_running())
+    type_line(shell, "hello")
+    press_ctrl_d(root, shell)
+    assert wait_until(root, lambda: "read 'hello\\n'" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
+    shell.run_selection("print('again', input())")
+    assert wait_until(root, lambda: shell.is_running())
+    type_line(shell, "next")
+    assert wait_until(root, lambda: "again next" in content(shell))
+
+
+def test_ctrl_d_makes_input_raise_eoferror_once(root, shell):
+    shell.run_selection("try:\n    input()\nexcept EOFError:\n    print('got eof')")
+    assert wait_until(root, lambda: shell.is_running())
+    press_ctrl_d(root, shell)
+    assert wait_until(root, lambda: "got eof" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
+    shell.run_selection("print('line', input())")
+    assert wait_until(root, lambda: shell.is_running())
+    type_line(shell, "ok")
+    assert wait_until(root, lambda: "line ok" in content(shell))
+
+
+def test_ctrl_d_at_an_idle_prompt_sends_nothing_to_the_next_input(root, shell):
+    press_ctrl_d(root, shell)
+    shell.run_selection("print('line', input())")
+    assert wait_until(root, lambda: shell.is_running())
+    type_line(shell, "ok")
+    assert wait_until(root, lambda: "line ok" in content(shell))

@@ -181,6 +181,58 @@ class _Stream:
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
 
+_EOF_LINE = "\x1eIDLENEXT-EOF\x1e\n"
+
+class _Stdin:
+    # The IDE feeds stdin whole lines. Ctrl+D sends _EOF_LINE, which ends one
+    # read like a terminal's end of file; the pipe stays open for the next.
+    encoding = "utf-8"
+    errors = "replace"
+    closed = False
+    def __init__(self, raw):
+        self._raw = io.TextIOWrapper(raw, encoding="utf-8", errors="replace",
+                                     newline="\n")
+        self._buf = ""
+    def readline(self, size=-1):
+        if not self._buf:
+            line = self._raw.readline()
+            if line == _EOF_LINE:
+                line = ""
+            self._buf = line
+        if size is None or size < 0:
+            size = len(self._buf)
+        out, self._buf = self._buf[:size], self._buf[size:]
+        return out
+    def read(self, size=-1):
+        parts, want = [], (None if size is None or size < 0 else size)
+        while want is None or want > 0:
+            piece = self.readline(-1 if want is None else want)
+            if not piece:
+                break
+            parts.append(piece)
+            if want is not None:
+                want -= len(piece)
+        return "".join(parts)
+    def readlines(self, hint=-1):
+        return list(self)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    def readable(self):
+        return True
+    def fileno(self):
+        raise io.UnsupportedOperation("fileno")
+
+sys.stdin = _Stdin(sys.stdin.buffer)
+
 def _connect():
     port = int(os.environ.pop("IDLENEXT_CMD_PORT"))
     token = os.environ.pop("IDLENEXT_CMD_TOKEN")
@@ -352,6 +404,9 @@ while True:
     if more is not None:
         _emit("done", bool(more))
 """
+
+
+_EOF_MARK = "\x1eIDLENEXT-EOF\x1e\n"
 
 
 def _child_env(extra: Optional[dict] = None,
@@ -552,6 +607,10 @@ class _Proc:
             return True
         except (OSError, ValueError):
             return False
+
+    def send_eof(self) -> bool:
+        """End one stdin read of the worker (Ctrl+D). The pipe stays open."""
+        return self.send(_EOF_MARK)
 
     def close_stdin(self) -> None:
         try:
@@ -1068,7 +1127,7 @@ class PythonShell(ttk.Frame):
             name, self._shown_version = interp.label(), interp.version or ()
         except ip.InterpreterMissing:
             name = "Python interpreter not found"
-        self._write(f"{name} \u00b7 Ctrl+C to interrupt\n", "system")
+        self._write(f"{name} \u00b7 Ctrl+C to interrupt, Ctrl+D to end input\n", "system")
         self._show_prompt()
 
     def _show_prompt(self, continuation: bool = False) -> None:
@@ -1256,9 +1315,19 @@ class PythonShell(ttk.Frame):
         return "break"
 
     def _on_eof(self, event) -> Optional[str]:
-        """Handle Ctrl+D: close the stdin of an external process (the debuggee)."""
+        """Handle Ctrl+D: end the input of the running program.
+
+        The debuggee's stdin is closed; the shell's own worker gets one end
+        of file on its stdin and keeps running. Nothing is sent while the
+        worker is idle, or the end of file would hit the next read.
+        """
         if self._stdin_target is not None:
             self._stdin_target[1]()
+            return "break"
+        if self._worker_busy and self._worker is not None:
+            self._worker.send_eof()
+            self._write("\n")
+            self._lock_input()
             return "break"
         return None
 
