@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {
     # Shell settings
     "shell_font_family": "Monospace",
     "shell_font_size": 11,
+    "shell_squeeze_lines": 50,  # an output burst this long becomes a button
 
     # Recent files
     "recent_files": [],

@@ -190,7 +190,7 @@ def test_flood_output_is_bounded_and_ui_stays_responsive(root, shell, tmp_path):
     assert ticks > 10  # event loop kept turning while output streamed
     lines = int(shell.text.index("end-1c").split(".")[0])
     assert lines <= MAX_LINES + 5
-    assert f"line {MAX_LINES * 3 - 1}" in content(shell)
+    assert f"line {MAX_LINES * 3 - 1}" in shell.full_text()
 
 
 def test_reset_clears_state(root, shell):
@@ -636,3 +636,9 @@ def test_guard_commands_removed_on_destroy(root):
     s.destroy()
     assert not root.tk.call("info", "commands", name)
     assert not root.tk.call("info", "commands", name + "_idlenext_guard")
+
+
+def test_banner_does_not_promise_ctrl_d_to_end_input(root, shell):
+    banner = content(shell).splitlines()[0]
+    assert "Ctrl+C to interrupt" in banner
+    assert "Ctrl+D" not in banner, banner

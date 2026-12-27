@@ -71,3 +71,17 @@ def test_enter_applies_and_closes(root, tmp_path):
     d.fontsize_var.set("15")
     d.theme_combo.event_generate("<Return>")
     assert st.get("font_size") == 15 and not d.winfo_exists()
+
+
+def test_squeeze_threshold_is_a_validated_preference(root, tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui.dialogs import preferences as prefs
+    st = Settings(config_file=tmp_path / "s.json")
+    assert st.get("shell_squeeze_lines") == 50
+    d = prefs.PreferencesDialog(root, st)
+    d.squeeze_var.set("3")
+    assert d._apply() is False and "Squeeze" in d.error_var.get()
+    d.squeeze_var.set("120")
+    assert d._apply() is True
+    assert st.get("shell_squeeze_lines") == 120
+    d.destroy()

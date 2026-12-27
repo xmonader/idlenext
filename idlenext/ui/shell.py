@@ -22,6 +22,7 @@ from typing import Optional, Callable, List
 from idlenext.core import interpreters as ip
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
+from idlenext.ui.shell_squeeze import DEFAULT_THRESHOLD, Squeezer
 
 
 class OutputRedirector:
@@ -131,6 +132,10 @@ MAX_LINES = 20000
 # Output is pumped to Tk in slices of at most this many seconds so a program
 # that prints without end cannot freeze the UI.
 _PUMP_BUDGET = 0.02
+
+# ... and of at most this many characters, so one slice never has to insert,
+# count and squeeze an unbounded amount of text.
+_PUMP_CHARS = 1 << 18
 
 # REPL worker: runs in a separate interpreter so user code can never hang or
 # crash the IDE. Commands arrive as one JSON object per line on a private
@@ -715,6 +720,14 @@ class PythonShell(ttk.Frame):
                            lambda e: self.text.configure(cursor="hand2"))
         self.text.tag_bind("action", "<Leave>",
                            lambda e: self.text.configure(cursor="xterm"))
+        self.squeezer = Squeezer(self.text, self._write, self._unlocked, self._squeeze_threshold)
+
+    def _squeeze_threshold(self) -> int:
+        """Lines of one output burst from which it is squeezed (a preference)."""
+        try:
+            return max(int(self.settings.get("shell_squeeze_lines")), 1)
+        except (AttributeError, TypeError, ValueError):
+            return DEFAULT_THRESHOLD
 
     # History protection: one choke point for every edit route
 
@@ -869,6 +882,7 @@ class PythonShell(ttk.Frame):
         self.text.tag_configure("system", foreground=t["text_muted"])
         self.text.tag_configure("input", foreground=t["text"])
         self.text.tag_configure("action", foreground=t["accent_text"], underline=True)
+        self.squeezer.restyle()
 
     # Process lifecycle
 
@@ -966,11 +980,12 @@ class PythonShell(ttk.Frame):
         if self._closed:
             return
         deadline = time.monotonic() + _PUMP_BUDGET
+        taken = 0
         chunks: List[tuple] = []
         more_pending = False
         proc = self._worker
         while proc is not None:
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or taken >= _PUMP_CHARS:
                 more_pending = not proc.q.empty()
                 break
             try:
@@ -978,6 +993,7 @@ class PythonShell(ttk.Frame):
             except queue.Empty:
                 break
             if kind in ("stdout", "stderr"):
+                taken += len(payload)
                 if chunks and chunks[-1][0] == kind:
                     chunks[-1][1].append(payload)
                 else:
@@ -1041,8 +1057,7 @@ class PythonShell(ttk.Frame):
             name, self._shown_version = interp.label(), interp.version or ()
         except ip.InterpreterMissing:
             name = "Python interpreter not found"
-        self._write(f"{name} \u00b7 Ctrl+C to interrupt, "
-                    "Ctrl+D to end input\n", "system")
+        self._write(f"{name} \u00b7 Ctrl+C to interrupt\n", "system")
         self._show_prompt()
 
     def _show_prompt(self, continuation: bool = False) -> None:
@@ -1069,8 +1084,15 @@ class PythonShell(ttk.Frame):
         self.text.see("end")
 
     def _write_output(self, text: str, tag: str) -> None:
-        """Write child output and keep the typing position after it."""
-        self._write(text, tag)
+        """Write child output and keep the typing position after it.
+
+        A large burst of stdout becomes a squeezed block; stderr never does.
+        """
+        if tag == "stdout":
+            self.squeezer.write_stdout(text)
+        else:
+            self._write(text, tag)
+        self.text.see("end")
         self._lock_input()
 
     def _get_current_command(self) -> str:
@@ -1253,6 +1275,10 @@ class PythonShell(ttk.Frame):
         """Paste the clipboard at the input position."""
         self.text.event_generate("<<Paste>>")
 
+    def full_text(self) -> str:
+        """Shell contents with every squeezed block written out in full."""
+        return self.squeezer.full_text()
+
     def select_all(self) -> None:
         """Select the whole shell contents."""
         self.text.tag_add("sel", "1.0", "end-1c")
@@ -1261,6 +1287,7 @@ class PythonShell(ttk.Frame):
         """Clear the shell."""
         with self._unlocked():
             self.text.delete("1.0", "end")
+        self.squeezer.reset()
         if self._running_code:
             self._lock_input()
         else:

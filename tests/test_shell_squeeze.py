@@ -1,0 +1,174 @@
+"""Large shell output is squeezed into one expandable label."""
+
+import os
+import time
+import tkinter as tk
+
+import pytest
+
+from idlenext.core.settings import Settings
+from idlenext.ui.shell import PythonShell
+
+PRINT_500 = "for i in range(500):\n    print('line', i)\n"
+EXPECTED_500 = "".join(f"line {i}\n" for i in range(500))
+
+
+@pytest.fixture
+def root():
+    try:
+        r = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    r.geometry('900x600+0+0')
+    r.update()
+    yield r
+    r.destroy()
+
+
+@pytest.fixture
+def shell(root, tmp_path):
+    s = PythonShell(root, settings=Settings(tmp_path / "settings.json"))
+    s.pack(fill='both', expand=True)
+    r_ = s.winfo_toplevel()
+    r_.update()
+    yield s
+    s.shutdown()
+
+
+def pump(root, cond, timeout=20.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        root.update()
+        if cond():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def run(root, shell, code):
+    shell.run_code(code, show_code=False)
+    assert pump(root, lambda: not shell.is_running())
+    root.update()
+
+
+def buttons(shell):
+    return [shell.text.nametowidget(n) for n in shell.text.window_names()]
+
+
+def shown(shell):
+    return shell.text.get("1.0", "end-1c")
+
+
+def test_500_line_print_becomes_one_squeezed_block(root, shell):
+    run(root, shell, PRINT_500)
+    assert "line 250" not in shown(shell), "the output was not squeezed"
+    [button] = buttons(shell)
+    assert button.cget("text") == "Squeezed text (500 lines)"
+
+
+def test_expanding_restores_the_exact_text(root, shell):
+    run(root, shell, PRINT_500)
+    [button] = buttons(shell)
+    for ev in ("<ButtonPress-1>", "<ButtonRelease-1>", "<ButtonPress-1>"):
+        button.event_generate(ev, x=3, y=3)
+    root.update()
+    assert buttons(shell) == []
+    assert EXPECTED_500 in shown(shell)
+    assert shell.full_text() == shown(shell)
+
+
+def test_copy_gives_the_exact_text(root, shell):
+    run(root, shell, PRINT_500)
+    [button] = buttons(shell)
+    root.clipboard_clear()
+    button.event_generate("<Button-2>")
+    root.update()
+    assert root.clipboard_get() == EXPECTED_500
+
+
+def test_context_menu_offers_copy_and_view_in_window(root, shell):
+    run(root, shell, PRINT_500)
+    [button] = buttons(shell)
+    from idlenext.ui import shell_squeeze
+    squeezer = shell.squeezer
+    block = squeezer.blocks[0]
+    top = squeezer.view(block)
+    view = top.view_text
+    assert view.get("1.0", "end-1c") == EXPECTED_500
+    view.focus_force()
+    root.update()
+    view.event_generate("<Key-x>")
+    view.insert("1.0", "typed")
+    assert view.get("1.0", "end-1c") == EXPECTED_500
+    top.destroy()
+    assert shell_squeeze.label_for(1) == "Squeezed text (1 line)"
+    assert button.winfo_exists()
+
+
+def test_stderr_is_never_squeezed(root, shell):
+    run(root, shell, "import sys\nfor i in range(500):\n    print('err', i, file=sys.stderr)\n")
+    assert buttons(shell) == []
+    assert "err 0\n" in shown(shell) and "err 499\n" in shown(shell)
+
+
+def test_short_output_is_left_alone(root, shell):
+    run(root, shell, "for i in range(20):\n    print('line', i)\n")
+    assert buttons(shell) == []
+    assert "line 19" in shown(shell)
+
+
+def test_threshold_is_a_preference(root, tmp_path):
+    settings = Settings(tmp_path / "settings.json")
+    settings.set("shell_squeeze_lines", 10, save=False)
+    s = PythonShell(root, settings=settings)
+    s.pack()
+    try:
+        run(root, s, "for i in range(30):\n    print(i)\n")
+        assert len(buttons(s)) == 1
+    finally:
+        s.shutdown()
+
+
+def test_long_wrapped_lines_count_as_many_lines(root, shell):
+    # 3 lines of 400 characters wrap to far more than 50 display lines at 80 columns.
+    run(root, shell, "for i in range(3):\n    print('w' * 8000)\n")
+    [button] = buttons(shell)
+    assert "lines)" in button.cget("text")
+
+
+def test_endless_print_loop_is_bounded_and_the_window_stays_responsive(
+        root, shell, tmp_path, monkeypatch):
+    from idlenext.ui import shell_squeeze
+    # Small limits so the drop path is reached within the test's few seconds.
+    monkeypatch.setattr(shell_squeeze, "BLOCK_MAX_CHARS", 100_000)
+    monkeypatch.setattr(shell_squeeze, "MAX_BLOCKS", 5)
+    MAX_BLOCKS = 5
+    script = tmp_path / "flood.py"
+    script.write_text("while True:\n    print('x' * 80)\n")
+
+    def rss_mb():
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e6
+
+    before = rss_mb()
+    shell.run_file(str(script))
+    gaps, last, end = [], time.monotonic(), time.monotonic() + 8
+    while time.monotonic() < end:
+        root.update()
+        now = time.monotonic()
+        gaps.append(now - last)
+        last = now
+        time.sleep(0.005)
+    grown = rss_mb() - before
+    count = len(buttons(shell))
+    note = "Older output was dropped" in shown(shell)
+    print(f"rss_growth={grown:.0f}MB worst_gap={max(gaps) * 1000:.0f}ms "
+          f"ticks={len(gaps)} blocks={count} note={note}")
+    shell.stop()
+    assert pump(root, lambda: not shell.is_running(), 20)
+    assert count <= MAX_BLOCKS
+    assert note, "dropped output must be announced"
+    assert grown < 200
+    assert max(gaps) < 1.0
+    slow = sum(1 for g in gaps if g > 0.1)
+    assert slow <= len(gaps) // 6
