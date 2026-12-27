@@ -114,12 +114,12 @@ def test_run_file_cwd_interpreter_and_exit(root, shell, tmp_path):
         sys.exit(5)
     """), encoding="utf-8")
     shell.run_file(str(script))
-    assert wait_until(root, lambda: "exit code 5" in content(shell))
+    assert wait_until(root, lambda: "exited with code 5" in content(shell))
     out = content(shell)
     assert str(tmp_path) in out
     assert sys.executable in out
     assert "é" in out
-    assert shell._script is None
+    assert wait_until(root, lambda: not shell.is_running())
 
 
 def test_run_file_stdin_roundtrip(root, shell, tmp_path):
@@ -137,12 +137,12 @@ def test_rerun_kills_previous_process(root, shell, tmp_path):
     script.write_text("import time\nwhile True: time.sleep(0.1)\n",
                       encoding="utf-8")
     shell.run_file(str(script))
-    first = shell._script
+    first = shell._worker
     shell.run_file(str(script))
     assert first.popen.poll() is not None
-    assert shell._script is not first
+    assert shell._worker is not first
     shell.stop()
-    assert shell._script is None
+    assert shell._worker is None
 
 
 def test_shutdown_kills_processes_and_joins_threads(root, tmp_path):
@@ -150,12 +150,10 @@ def test_shutdown_kills_processes_and_joins_threads(root, tmp_path):
     script = tmp_path / "loop.py"
     script.write_text("while True: pass\n", encoding="utf-8")
     s.run_file(str(script))
-    s.run_selection("1")
-    proc, worker = s._script, s._worker
+    worker = s._worker
     s.shutdown()
-    for p in (proc, worker):
-        assert p.popen.poll() is not None
-        assert not p._watcher.is_alive()
+    assert worker.popen.poll() is not None
+    assert not worker._watcher.is_alive()
     s.destroy()
 
 
@@ -165,7 +163,7 @@ def test_destroy_kills_child_and_cancels_pump(root, tmp_path):
     script = tmp_path / "loop.py"
     script.write_text("while True: pass\n", encoding="utf-8")
     s.run_file(str(script))
-    proc = s._script
+    proc = s._worker
     s.destroy()
     assert proc.popen.poll() is not None
     root.update()  # a stale after() callback would raise here

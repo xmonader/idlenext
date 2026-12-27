@@ -39,6 +39,7 @@ from idlenext.core import interpreters as ip
 from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
 from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
+from idlenext.ui.dialogs.run_arguments import ask_run_arguments
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -255,6 +256,7 @@ class MainWindow(ttk.Frame):
         self._shell_var = tk.BooleanVar(master=self, value=True)
         view_menu.add_checkbutton(label="Show shell", variable=self._shell_var,
                                    command=self._toggle_shell)
+        self._run_arguments: Dict[str, str] = {}  # file -> last typed arguments
         self._debug_var = tk.BooleanVar(master=self, value=False)
         view_menu.add_checkbutton(label="Show debug panel", variable=self._debug_var,
                                    command=self._toggle_debug)
@@ -279,6 +281,8 @@ class MainWindow(ttk.Frame):
         run_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Run", menu=run_menu)
         run_menu.add_command(label="Run file", command=self._run_file, accelerator="F5")
+        run_menu.add_command(label="Run with arguments\u2026",
+                             command=lambda: self._run_file(ask_args=True))
         run_menu.add_command(label="Run selection", command=self._run_selection)
         run_menu.add_separator()
         run_menu.add_command(label="Stop execution", command=self._stop_run)
@@ -1311,8 +1315,8 @@ class MainWindow(ttk.Frame):
 
     # Run operations
 
-    def _run_file(self) -> None:
-        """Run the current file in the shell."""
+    def _run_file(self, ask_args: bool = False) -> None:
+        """Run the current file in the shell, asking for arguments if wanted."""
         editor = self._get_current_editor()
         if not editor:
             return
@@ -1323,7 +1327,13 @@ class MainWindow(ttk.Frame):
                 return
 
         if editor.filepath:
-            self.shell.run_file(editor.filepath)
+            args: List[str] = []
+            if ask_args:
+                asked = ask_run_arguments(self.parent, editor.filepath, self._run_arguments)
+                if asked is None:
+                    return
+                args = asked
+            self.shell.run_file(editor.filepath, args)
             self.shell.focus()
         else:
             self.status_bar.set_message("Save the file before running it", 3000)
@@ -1819,6 +1829,8 @@ class MainWindow(ttk.Frame):
 
             # Run commands
             Command("Run file", "Run current file", "F5", self._run_file, "Run"),
+            Command("Run with arguments\u2026", "Run current file with command-line arguments", "",
+                    lambda: self._run_file(ask_args=True), "Run"),
             Command("Run selection", "Run selected code", "", self._run_selection, "Run"),
             Command("Stop execution", "Kill the running program", "", self._stop_run, "Run"),
             Command("Clear shell", "Clear the shell output", "", self._clear_shell, "Run"),
