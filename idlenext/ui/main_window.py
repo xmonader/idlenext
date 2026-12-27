@@ -237,6 +237,8 @@ class MainWindow(ttk.Frame):
         format_menu.add_command(label="Tabify region", command=self._tabify_region)
         format_menu.add_command(label="Untabify region", command=self._untabify_region)
         format_menu.add_separator()
+        format_menu.add_command(label="Format paragraph", command=self._format_paragraph)
+        format_menu.add_separator()
         format_menu.add_command(label="Toggle tabs", command=self._toggle_tabs)
         format_menu.add_command(label="New indent width\u2026", command=self._change_indent_width)
 
@@ -1096,6 +1098,11 @@ class MainWindow(ttk.Frame):
         if editor:
             editor.untabify_region()
 
+    def _format_paragraph(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.format_paragraph()
+
     def _toggle_tabs(self) -> None:
         self.settings.set("use_tabs", not self.settings.get("use_tabs", False))
         self._show_indent_setting()
@@ -1850,6 +1857,7 @@ class MainWindow(ttk.Frame):
                     self._strip_trailing_whitespace, "Format"),
             Command("Tabify region", "Convert leading spaces to tabs", "", self._tabify_region, "Format"),
             Command("Untabify region", "Expand tabs to spaces", "", self._untabify_region, "Format"),
+            Command("Format paragraph", "Reflow the paragraph or comment block at the cursor", "", self._format_paragraph, "Format"),
             Command("Toggle tabs", "Indent with tabs or spaces", "", self._toggle_tabs, "Format"),
             Command("New indent width\u2026", "Change the indent width", "", self._change_indent_width, "Format"),
 

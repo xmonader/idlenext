@@ -11,7 +11,9 @@ from typing import Optional, Callable, Set, List, Dict, Tuple
 
 from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
-from idlenext.core.formatting import strip_trailing_whitespace, tabify_lines, untabify_lines
+from idlenext.core.formatting import (
+    FORMAT_WIDTH, format_block, paragraph_span, strip_trailing_whitespace, tabify_lines, untabify_lines,
+)
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -1351,6 +1353,31 @@ class CodeEditor(ttk.Frame):
         """Expand tabs to spaces, using the tab width setting."""
         width = self._tab_width()
         self.transform_lines(lambda lines: untabify_lines(lines, width))
+
+    def format_paragraph(self) -> None:
+        """Reflow the selected lines, or the paragraph at the cursor, to FORMAT_WIDTH.
+
+        The paragraph is one undo step. The cursor moves to its first line when
+        the text changes, as in IDLE.
+        """
+        lines = self.text.get("1.0", "end-1c").split("\n")
+        if self.text.tag_ranges("sel"):
+            first, last = self._selected_line_range()
+            start, end = first - 1, last
+        else:
+            span = paragraph_span(lines, int(self.text.index("insert").split('.')[0]) - 1)
+            if span is None:
+                return
+            start, end = span
+        old = lines[start:end]
+        new = format_block(old, FORMAT_WIDTH)
+        if new == old:
+            return
+        with self._undo_group():
+            self.text.delete(f"{start + 1}.0", f"{end}.end")
+            self.text.insert(f"{start + 1}.0", "\n".join(new))
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.mark_set("insert", f"{start + 1}.0")
 
     # Public API
 

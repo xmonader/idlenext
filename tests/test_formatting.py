@@ -92,3 +92,63 @@ def test_editor_untabify_expands_selected_lines_only(ed):
     ed.untabify_region()
     assert ed.get_text() == "    one\n    two\n\tthree\n"
     assert ed.text.tag_ranges("sel"), "selection should survive the command"
+
+
+from idlenext.core.formatting import format_block, paragraph_span  # noqa: E402
+
+
+def test_paragraph_reflows_to_the_limit():
+    assert format_block(["alpha beta gamma delta epsilon"], 12) == [
+        "alpha beta", "gamma delta", "epsilon"]
+
+
+def test_paragraph_keeps_its_indent_on_every_line():
+    assert format_block(["    one two three four"], 12) == [
+        "    one two", "    three", "    four"]
+
+
+def test_comment_block_keeps_its_comment_marker():
+    assert format_block(["# alpha beta gamma delta epsilon"], 12) == [
+        "# alpha beta gamma", "# delta epsilon"]
+
+
+def test_paragraph_span_stops_at_blank_lines():
+    lines = ["a", "b", "", "c"]
+    assert paragraph_span(lines, 0) == (0, 2)
+    assert paragraph_span(lines, 1) == (0, 2)
+
+
+def test_paragraph_span_from_a_blank_line_finds_the_next_paragraph():
+    assert paragraph_span(["a", "", "c", "d"], 1) == (2, 4)
+
+
+def test_paragraph_span_is_none_when_only_blank_lines_follow():
+    assert paragraph_span(["a", "", ""], 1) is None
+
+
+def test_comment_span_stops_when_the_marker_changes():
+    assert paragraph_span(["# a", "# b", "x = 1"], 0) == (0, 2)
+
+
+def test_format_block_leaves_the_following_paragraph_alone():
+    assert format_block(["a b c d e", "", "f g h"], 5) == ["a b c", "d e", "", "f g h"]
+
+
+def test_format_block_stops_at_a_code_line_after_a_comment():
+    assert format_block(["# a b c d e", "x = 1"], 6) == ["# a b c d e", "x = 1"]
+
+
+def test_editor_format_paragraph_reflows_cursor_paragraph_as_one_undo_step(ed):
+    original = ("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda "
+                "mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega end\n"
+                "\nnext paragraph stays\n")
+    ed.set_text(original)
+    ed.text.edit_reset()
+    ed.text.mark_set("insert", "1.3")
+    ed.format_paragraph()
+    lines = ed.get_text().split("\n")
+    assert all(len(line) <= 72 for line in lines)
+    assert ed.get_text().split() == original.split()
+    assert ed.get_text().endswith("\n\nnext paragraph stays\n")
+    ed.undo()
+    assert ed.get_text() == original

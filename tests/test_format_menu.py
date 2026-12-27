@@ -86,3 +86,13 @@ def test_new_indent_width_cancel_keeps_the_width(env, monkeypatch):
     monkeypatch.setattr(simpledialog, "askinteger", lambda *a, **k: None)
     invoke_menu(win, "New indent width\u2026")
     assert win.settings.tab_width == 4
+
+
+def test_format_menu_format_paragraph_entry_reflows(env):
+    root, win = env
+    ed = win._get_current_editor()
+    ed.set_text("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\n")
+    ed.text.edit_reset()
+    invoke_menu(win, "Format paragraph")
+    assert all(len(line) <= 72 for line in ed.get_text().split("\n"))
+    assert "\n" in ed.get_text().rstrip("\n")
