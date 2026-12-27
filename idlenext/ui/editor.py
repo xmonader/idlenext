@@ -11,6 +11,10 @@ from typing import Optional, Callable, Set, List, Dict, Tuple
 
 from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
+from idlenext.core.formatting import (
+    FORMAT_WIDTH, comment_lines, format_block, paragraph_span, strip_trailing_whitespace,
+    tabify_lines, uncomment_lines, untabify_lines,
+)
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -1325,6 +1329,86 @@ class CodeEditor(ttk.Frame):
         if had_selection:
             self.text.tag_remove("sel", "1.0", "end")
             self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
+
+    def strip_trailing_whitespace(self) -> None:
+        """Remove trailing spaces and tabs from every line as one undo step.
+
+        Only the trailing characters are deleted, so line numbers and the
+        cursor's line do not change.
+        """
+        last = int(self.text.index("end-1c").split('.')[0])
+        with self._undo_group():
+            for n in range(1, last + 1):
+                body = self.text.get(f"{n}.0", f"{n}.end")
+                stripped = strip_trailing_whitespace([body])[0]
+                if stripped != body:
+                    self.text.delete(f"{n}.{len(stripped)}", f"{n}.end")
+
+    def transform_lines(self, transform: Callable[[List[str]], List[str]]) -> None:
+        """Rewrite the selected lines, or the cursor line, through a line transform.
+
+        Only lines whose text changes are edited. The cursor keeps its line and
+        column (clamped to the line length), and the selection is restored.
+        """
+        start, end = self._affected_lines()
+        had_selection = bool(self.text.tag_ranges("sel"))
+        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
+        old = [self.text.get(f"{n}.0", f"{n}.end") for n in range(start, end + 1)]
+        new = transform(old)
+        with self._undo_group():
+            for offset, (before, after) in enumerate(zip(old, new, strict=True)):
+                if before != after:
+                    n = start + offset
+                    self.text.delete(f"{n}.0", f"{n}.end")
+                    self.text.insert(f"{n}.0", after)
+        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
+        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        if had_selection:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", f"{start}.0", f"{end}.end")
+
+    def tabify_region(self) -> None:
+        """Turn leading spaces into tabs, using the tab width setting."""
+        width = self._tab_width()
+        self.transform_lines(lambda lines: tabify_lines(lines, width))
+
+    def untabify_region(self) -> None:
+        """Expand tabs to spaces, using the tab width setting."""
+        width = self._tab_width()
+        self.transform_lines(lambda lines: untabify_lines(lines, width))
+
+    def comment_region(self) -> None:
+        """Comment out the selected lines, or the cursor line, with '# '."""
+        self.transform_lines(comment_lines)
+
+    def uncomment_region(self) -> None:
+        """Remove one comment marker from the selected lines, or the cursor line."""
+        self.transform_lines(uncomment_lines)
+
+    def format_paragraph(self) -> None:
+        """Reflow the selected lines, or the paragraph at the cursor, to FORMAT_WIDTH.
+
+        The paragraph is one undo step. The cursor moves to its first line when
+        the text changes, as in IDLE.
+        """
+        lines = self.text.get("1.0", "end-1c").split("\n")
+        if self.text.tag_ranges("sel"):
+            first, last = self._selected_line_range()
+            start, end = first - 1, last
+        else:
+            span = paragraph_span(lines, int(self.text.index("insert").split('.')[0]) - 1)
+            if span is None:
+                return
+            start, end = span
+        old = lines[start:end]
+        new = format_block(old, FORMAT_WIDTH)
+        if new == old:
+            return
+        with self._undo_group():
+            self.text.delete(f"{start + 1}.0", f"{end}.end")
+            self.text.insert(f"{start + 1}.0", "\n".join(new))
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.mark_set("insert", f"{start + 1}.0")
 
     # Public API
 
