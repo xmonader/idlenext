@@ -1041,8 +1041,7 @@ class PythonShell(ttk.Frame):
             name, self._shown_version = interp.label(), interp.version or ()
         except ip.InterpreterMissing:
             name = "Python interpreter not found"
-        self._write(f"{name} \u00b7 Ctrl+C to interrupt, "
-                    "Ctrl+D to end input\n", "system")
+        self._write(f"{name} \u00b7 Ctrl+C to interrupt\n", "system")
         self._show_prompt()
 
     def _show_prompt(self, continuation: bool = False) -> None:

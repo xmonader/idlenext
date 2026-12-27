@@ -52,7 +52,7 @@ python -m idlenext
   with the file's directory as working directory. The file is saved first if modified.
 - **Run Selection**: runs the selected text in the shell's child process.
 - **Stop Execution** (Run menu) kills the running Run File or Run Selection process.
-- Shell input goes to the child; Ctrl+D ends input (exits the REPL).
+- Shell input goes to the child; Ctrl+C interrupts running code. Ctrl+D only closes the input of a program being debugged.
 
 User code never runs inside the IDE process.
 

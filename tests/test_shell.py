@@ -636,3 +636,9 @@ def test_guard_commands_removed_on_destroy(root):
     s.destroy()
     assert not root.tk.call("info", "commands", name)
     assert not root.tk.call("info", "commands", name + "_idlenext_guard")
+
+
+def test_banner_does_not_promise_ctrl_d_to_end_input(root, shell):
+    banner = content(shell).splitlines()[0]
+    assert "Ctrl+C to interrupt" in banner
+    assert "Ctrl+D" not in banner, banner
