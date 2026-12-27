@@ -20,6 +20,7 @@ from tkinter import ttk
 from typing import Optional, Callable, List
 
 from idlenext.core import interpreters as ip
+from idlenext.core.textio import read_text_file
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
 from idlenext.ui.shell_squeeze import DEFAULT_THRESHOLD, Squeezer
@@ -279,24 +280,34 @@ def _run(cmd):
         console.runcode(obj)
         return False
     if kind == "runfile":
-        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]])
+        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]],
+                         cmd.get("encoding"))
     if kind == "resetbuffer":
         console.resetbuffer()
         return None
     return False
 
-def _run_file(path, argv):
+def _run_file(path, argv, encoding=None):
     # Like `python path` inside this process: argv, working directory and
     # sys.path as the script expects, then run it in the __main__ namespace
     # so its variables stay at the prompt. The console's runcode strips this
     # module's frames from a traceback.
     folder = os.path.dirname(path)
     try:
-        with tokenize.open(path) as f:
-            source = f.read()
+        # The IDE passes the encoding its editor detected, so a file it
+        # opened and saved (even as Latin-1) runs as the editor shows it.
+        if encoding:
+            with open(path, encoding=encoding, newline=None) as f:
+                source = f.read()
+        else:
+            with tokenize.open(path) as f:
+                source = f.read()
         os.chdir(folder)
     except OSError as e:
         _emit("stderr", "Cannot run %s: %s\n" % (path, e))
+        return False
+    except (UnicodeError, LookupError, SyntaxError) as e:
+        _emit("stderr", "SyntaxError: cannot decode %s: %s\n" % (path, e))
         return False
     try:
         obj = compile(source, path, "exec")
@@ -1337,7 +1348,11 @@ class PythonShell(ttk.Frame):
         self._write(f"\n= RESTART: {path} =\n", "system")
         self._lock_input()
         self._run_label = os.path.basename(path)
-        self._send_command({"cmd": "runfile", "path": path,
+        try:
+            encoding = read_text_file(path).encoding
+        except OSError:
+            encoding = None
+        self._send_command({"cmd": "runfile", "path": path, "encoding": encoding,
                             "argv": [path] + list(args or [])})
 
     def run_selection(self, source: str) -> None:

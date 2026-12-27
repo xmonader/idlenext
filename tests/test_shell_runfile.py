@@ -157,3 +157,40 @@ def test_running_while_busy_replaces_the_running_script(root, shell, tmp_path):
 
 def test_there_is_no_separate_script_process(shell):
     assert not hasattr(shell, "_script")
+
+
+def test_latin1_file_without_cookie_runs_like_the_editor_reads_it(root, shell, tmp_path):
+    # The editor opens a non-UTF-8 file as Latin-1 and saves it back that way,
+    # so Run File must read it the same way.
+    path = tmp_path / "lat.py"
+    path.write_bytes(b'x = "caf\xe9"\nprint(x)\n')
+    shell.run_file(str(path))
+    assert finished(root, shell)
+    out = content(shell)
+    assert "caf\u00e9" in out
+    assert "Interpreter exited" not in out
+    type_line(shell, "1+1")
+    assert wait_until(root, lambda: "\n2\n" in content(shell))
+
+
+def test_unknown_coding_cookie_is_a_one_line_error_and_the_shell_survives(root, shell, tmp_path):
+    path = tmp_path / "nope.py"
+    path.write_bytes(b"# -*- coding: nope -*-\nprint('ran')\n")
+    shell.run_file(str(path))
+    assert finished(root, shell)
+    out = content(shell)
+    assert "tokenize" not in out
+    assert "Interpreter exited" not in out
+    type_line(shell, "1+1")
+    assert wait_until(root, lambda: "\n2\n" in content(shell))
+
+
+def test_undecodable_declared_encoding_is_reported_without_killing_the_worker(root, shell, tmp_path):
+    path = tmp_path / "bad.py"
+    path.write_bytes(b"# -*- coding: ascii -*-\nx = '\xc3\xa9'\n")
+    shell.run_file(str(path))
+    assert finished(root, shell)
+    out = content(shell)
+    assert "Traceback" not in out and "Interpreter exited" not in out
+    type_line(shell, "2+2")
+    assert wait_until(root, lambda: "\n4\n" in content(shell))
