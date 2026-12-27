@@ -593,11 +593,13 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Tab>", self._on_tab)
         self.text.bind("<Shift-Tab>", self._on_dedent_key)
         self.text.bind("<ISO_Left_Tab>", self._on_dedent_key)
-        self.text.bind("<Control-slash>", self._on_toggle_comment_key)
+        self._comment_sequences: List[str] = []
+        self.set_comment_keys(["<Control-slash>"])
         install_shortcut_tag(self.text)
-        # No app meaning; keep Tk's delete-char / kill-line out of the editor.
-        self.text.bind("<Control-d>", lambda e: "break")
-        self.text.bind("<Control-k>", lambda e: "break")
+        # No editor meaning; keep Tk's delete-char / kill-line out of the editor,
+        # unless the user gave the key to an app command (that runs on the shortcut tag).
+        self.text.bind("<Control-d>", self._swallow_unless_app_key("<Control-d>"))
+        self.text.bind("<Control-k>", self._swallow_unless_app_key("<Control-k>"))
         self.text.bind("<BackSpace>", self._on_backspace)
 
         # Cursor movement
@@ -945,6 +947,20 @@ class CodeEditor(ttk.Frame):
     def _on_toggle_comment_key(self, event) -> str:
         self.toggle_comment()
         return "break"
+
+    def set_comment_keys(self, sequences: List[str]) -> None:
+        """Bind the Tk ``sequences`` to Toggle comment, replacing the previous ones."""
+        for seq in self._comment_sequences:
+            self.text.bind(seq, "")
+        for seq in sequences:
+            self.text.bind(seq, self._on_toggle_comment_key)
+        self._comment_sequences = list(sequences)
+
+    def _swallow_unless_app_key(self, seq: str):
+        """A handler that stops key ``seq`` unless an app shortcut owns it."""
+        def handler(event):
+            return None if self.text.bind_class(APP_SHORTCUT_TAG, seq) else "break"
+        return handler
 
     def _try_expand_snippet(self) -> bool:
         """Try to expand a snippet at the current cursor position.

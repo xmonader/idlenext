@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from idlenext.core.keymap import KeyMap
 from idlenext.core.utils import atomic_write_text, get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,9 @@ DEFAULT_SETTINGS = {
     # Auto-save
     "auto_save": False,
     "auto_save_interval": 60,  # seconds
+
+    # Keyboard shortcuts the user changed: command id -> key, e.g. {"toggle_comment": "Ctrl+Shift+K"}
+    "key_bindings": {},
 }
 
 
@@ -77,7 +81,15 @@ class Settings:
             config_file = get_config_dir() / "settings.json"
         self.config_file = config_file
         self._settings: Dict[str, Any] = copy.deepcopy(DEFAULT_SETTINGS)
+        self._keymap: Optional[KeyMap] = None
         self._load()
+
+    @property
+    def keymap(self) -> KeyMap:
+        """The keyboard shortcuts, shared by every window that uses these settings."""
+        if self._keymap is None:
+            self._keymap = KeyMap(self)
+        return self._keymap
 
     @staticmethod
     def _valid_type(key: str, value: Any) -> bool:
@@ -168,6 +180,8 @@ class Settings:
         elif key in DEFAULT_SETTINGS:
             self._settings[key] = copy.deepcopy(DEFAULT_SETTINGS[key])
         self.save()
+        if self._keymap is not None and key in (None, KeyMap.SETTING):
+            self._keymap.reload()
 
     def add_recent_file(self, filepath: str) -> None:
         """Add a file to the recent files list."""

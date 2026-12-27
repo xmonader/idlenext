@@ -282,6 +282,8 @@ class TabManager(ttk.Frame):
         self._on_tab_changed = on_tab_changed
         self._on_tab_close_request = on_tab_close_request
         self._on_new_tab_request = on_new_tab_request
+        self._cycle_keys = (["<Control-Tab>"],
+                            ["<Control-Shift-Tab>", "<Control-ISO_Left_Tab>"])
 
         self._bar = _TabBar(self)
         self._bar.configure(height=self._bar.bar_height())
@@ -520,9 +522,21 @@ class TabManager(ttk.Frame):
                 self.select_next(step)
                 return "break"
             return handler
-        text.bind("<Control-Tab>", cycle(1))
-        text.bind("<Control-Shift-Tab>", cycle(-1))
-        text.bind("<Control-ISO_Left_Tab>", cycle(-1))
+        for step, sequences in ((1, self._cycle_keys[0]), (-1, self._cycle_keys[1])):
+            for seq in sequences:
+                text.bind(seq, cycle(step))
+
+    def set_cycle_keys(self, next_keys: List[str], previous_keys: List[str]) -> None:
+        """Rebind next-tab and previous-tab to the Tk sequences given, in every open tab."""
+        old = self._cycle_keys
+        self._cycle_keys = (list(next_keys), list(previous_keys))
+        for frame in self._tabs.values():
+            text = getattr(frame, "text", None)
+            if text is None:
+                continue
+            for seq in old[0] + old[1]:
+                text.bind(seq, "")
+            self._install_tab_keys(frame)
 
     def select_next(self, step: int = 1) -> None:
         """Select the next (or previous, ``step=-1``) tab, wrapping around."""

@@ -6,9 +6,12 @@ The menus, the command palette, the F1 window and the key bindings all read
 the table through ``KeyMap``, so a key is defined in exactly one place.
 """
 
+import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,11 @@ COMMANDS: Tuple[KeyCommand, ...] = (
     KeyCommand("toggle_breakpoint", "Toggle breakpoint", "Debug", "F9"),
 
     KeyCommand("shortcuts", "Keyboard shortcuts", "Help", "F1"),
+
+    # Keys the editor and the shell handle themselves. Listed so they count as taken.
+    KeyCommand("complete", "Code completion", "Editor", "Ctrl+Space", fixed=True),
+    KeyCommand("shell_eof", "Shell: end of input", "Shell", "Ctrl+D", fixed=True),
+    KeyCommand("shell_clear", "Shell: clear", "Shell", "Ctrl+L", fixed=True),
 )
 
 BY_ID: Dict[str, KeyCommand] = {c.id: c for c in COMMANDS}
@@ -186,7 +194,31 @@ def tk_sequences(text: str) -> List[str]:
 
 
 class KeyMap:
-    """The effective keys: the table's defaults, read by menus, palette, F1 and the bindings."""
+    """The effective keys: the table's defaults with the user's overrides on top.
+
+    Overrides map a command id to a display key and are stored in settings under
+    ``key_bindings``; only keys that differ from the default are kept. A
+    ``KeyMap`` built without settings is a detached copy, used to stage edits in
+    a dialog before they are applied.
+    """
+
+    SETTING = "key_bindings"
+
+    def __init__(self, settings=None, overrides: Optional[Dict[str, str]] = None):
+        self._settings = settings
+        self._overrides: Dict[str, str] = {}
+        self._listeners: List[Callable[[], None]] = []
+        if overrides is not None:
+            self._overrides = self._clean(overrides)
+        elif settings is not None:
+            self._overrides = self._clean(settings.get(self.SETTING) or {})
+            settings.set(self.SETTING, dict(self._overrides), save=False)
+
+    # -- reading ----------------------------------------------------------
+    @property
+    def overrides(self) -> Dict[str, str]:
+        """A copy of the user's overrides (command id -> display key)."""
+        return dict(self._overrides)
 
     def commands(self) -> Tuple[KeyCommand, ...]:
         return COMMANDS
@@ -194,8 +226,17 @@ class KeyMap:
     def command(self, command_id: str) -> KeyCommand:
         return BY_ID[command_id]
 
+    def is_default(self, command_id: str) -> bool:
+        return command_id not in self._overrides
+
     def keys(self, command_id: str) -> List[str]:
-        """Every display key bound to the command: the shown key first, then extras."""
+        """Every display key bound to the command: the shown key first.
+
+        An overridden command has just its new key; the table's extra keys go
+        with the default.
+        """
+        if command_id in self._overrides:
+            return [self._overrides[command_id]]
         command = BY_ID[command_id]
         return [k for k in (command.default, *command.extra) if k]
 
@@ -207,3 +248,154 @@ class KeyMap:
     def sequences(self, command_id: str) -> List[str]:
         """The Tk event patterns that run the command."""
         return [seq for key in self.keys(command_id) for seq in tk_sequences(key)]
+
+    # -- checking a new key -------------------------------------------------
+    def problem(self, command_id: str, text: str) -> Optional[str]:
+        """Why ``text`` cannot be assigned to the command, or None if it can.
+
+        Does not look at other commands: see ``conflict`` for that.
+        """
+        command = BY_ID.get(command_id)
+        if command is None:
+            return f"Unknown command {command_id!r}."
+        if command.fixed:
+            return f"{command.label} uses a built-in editing key and cannot be changed."
+        try:
+            mods, key = parse_key(text)
+        except ValueError as e:
+            return str(e)
+        if "Ctrl" not in mods and "Alt" not in mods and not is_function_key(key):
+            return (f"{format_key(mods, key)} is needed for typing. "
+                    "Add Ctrl or Alt, or use a function key (F1 to F24).")
+        return None
+
+    def conflict(self, command_id: str, text: str) -> Optional[str]:
+        """The id of another command that already fires on ``text``, or None."""
+        wanted = set(tk_sequences(text))
+        for command in COMMANDS:
+            if command.id != command_id and wanted & set(self.sequences(command.id)):
+                return command.id
+        return None
+
+    # -- changing -----------------------------------------------------------
+    def assign(self, command_id: str, text: str, swap: bool = False) -> None:
+        """Give the command a new key. Raises ValueError if it cannot be assigned.
+
+        If another command uses the key, ``swap=True`` hands it this command's
+        current key; otherwise the call raises ValueError. A command that is
+        built in (fixed) can never give its key up.
+        """
+        error = self.problem(command_id, text)
+        if error:
+            raise ValueError(error)
+        text = normalize_key(text)
+        other = self.conflict(command_id, text)
+        new = dict(self._overrides)
+        if other is not None:
+            if not swap:
+                raise ValueError(f"{text} is already used by {BY_ID[other].label}.")
+            if BY_ID[other].fixed:
+                raise ValueError(f"{text} is a built-in editing key ({BY_ID[other].label}).")
+            new[other] = self.display(command_id)
+        new[command_id] = text
+        self._commit(self._clean(new, strict=True))
+
+    def reset(self, command_id: str) -> None:
+        """Put the command back on its default key."""
+        if command_id in self._overrides:
+            new = dict(self._overrides)
+            del new[command_id]
+            self._commit(self._clean(new, strict=True))
+
+    def reset_all(self) -> None:
+        self._commit({})
+
+    def replace(self, overrides: Dict[str, str]) -> None:
+        """Make ``overrides`` the user's keys (bad entries are dropped with a warning)."""
+        self._commit(self._clean(overrides))
+
+    def reload(self) -> None:
+        """Re-read the overrides from settings (after settings were reset or loaded)."""
+        if self._settings is not None:
+            self._commit(self._clean(self._settings.get(self.SETTING) or {}))
+
+    def sanitize(self, accepts: Callable[[str], bool]) -> bool:
+        """Drop overrides whose Tk patterns ``accepts`` rejects. Returns True if any was dropped."""
+        keep = {}
+        for command_id, text in self._overrides.items():
+            if all(accepts(seq) for seq in tk_sequences(text)):
+                keep[command_id] = text
+            else:
+                logger.warning("Ignoring key %r for %s: Tk rejects it", text, command_id)
+        if len(keep) == len(self._overrides):
+            return False
+        self._commit(self._clean(keep))
+        return True
+
+    # -- listeners ----------------------------------------------------------
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` after every change. Returns a function that unsubscribes."""
+        self._listeners.append(callback)
+
+        def unsubscribe() -> None:
+            if callback in self._listeners:
+                self._listeners.remove(callback)
+        return unsubscribe
+
+    # -- internals ----------------------------------------------------------
+    def _commit(self, overrides: Dict[str, str]) -> None:
+        changed = overrides != self._overrides
+        self._overrides = overrides
+        if self._settings is not None:
+            self._settings.set(self.SETTING, dict(overrides), save=False)
+        if changed:
+            for callback in list(self._listeners):
+                callback()
+
+    def _clean(self, raw, strict: bool = False) -> Dict[str, str]:
+        """Valid overrides from ``raw``: unknown ids, bad keys and clashes are dropped with a warning.
+
+        Overrides equal to the default are dropped silently. When several
+        commands end up on one key, the overridden ones lose and go back to
+        their defaults. ``strict`` is for edits already checked by ``assign``.
+        """
+        if not isinstance(raw, dict):
+            logger.warning("Ignoring key bindings: expected an object, got %s", type(raw).__name__)
+            return {}
+        good: Dict[str, str] = {}
+        for command_id, text in raw.items():
+            command = BY_ID.get(command_id)
+            if command is None:
+                logger.warning("Ignoring key for unknown command %r", command_id)
+                continue
+            if not isinstance(text, str):
+                logger.warning("Ignoring key for %s: %r is not text", command_id, text)
+                continue
+            error = self.problem(command_id, text)
+            if error:
+                logger.warning("Ignoring key %r for %s: %s", text, command_id, error)
+                continue
+            text = normalize_key(text)
+            if text != command.default:
+                good[command_id] = text
+        if not strict:
+            good = self._drop_clashes(good)
+        return good
+
+    @staticmethod
+    def _drop_clashes(good: Dict[str, str]) -> Dict[str, str]:
+        while True:
+            owners: Dict[str, List[str]] = {}
+            for command in COMMANDS:
+                keys = [good[command.id]] if command.id in good else [
+                    k for k in (command.default, *command.extra) if k]
+                for key in keys:
+                    for seq in tk_sequences(key):
+                        owners.setdefault(seq, []).append(command.id)
+            losers = {cid for ids in owners.values() if len(ids) > 1
+                      for cid in ids if cid in good}
+            if not losers:
+                return good
+            for cid in sorted(losers):
+                logger.warning("Ignoring key %r for %s: another command uses it", good[cid], cid)
+                del good[cid]

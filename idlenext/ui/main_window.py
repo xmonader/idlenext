@@ -9,7 +9,6 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from typing import Callable, Optional, Dict, List, Tuple
 
-from idlenext.core.keymap import KeyMap
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.core.filestamp import stamp_path
@@ -65,8 +64,10 @@ class MainWindow(ttk.Frame):
 
         self.parent = parent
         self.settings = settings
-        self.keymap = KeyMap()
+        self.keymap = settings.keymap
+        self.keymap.sanitize(self._tk_accepts_sequence)  # saved keys Tk rejects are dropped
         self._key_menu_entries: Dict[str, List[Tuple[tk.Menu, int]]] = {}
+        self._bound_sequences: List[str] = []
         self.project: Optional[Project] = None
         self._project_path: Optional[str] = None  # For Jedi completion context
         self._editors: Dict[str, CodeEditor] = {}  # tab_id -> editor
@@ -110,6 +111,7 @@ class MainWindow(ttk.Frame):
         self._create_menu()
         self._create_layout()
         self._create_bindings()
+        self._unsubscribe_keys = self.keymap.subscribe(self._on_keys_changed)
         self.editor_help = EditorHelp(self)
         self.navigation = CodeNavigation(self)
         self.interpreter.attach()
@@ -447,6 +449,7 @@ class MainWindow(ttk.Frame):
             on_open_folder=self._open_folder,
             on_open_recent=self._open_file,
             recent_provider=self._existing_recent_files,
+            key_text=self.keymap.display,
         )
         self.tab_manager.set_empty_widget(self.welcome)
 
@@ -541,8 +544,21 @@ class MainWindow(ttk.Frame):
             "step_out": (lambda e: self._debug_step_out(), False),
         }
 
-    def _create_bindings(self) -> None:
-        """Bind every key command in the key table."""
+    def _tk_accepts_sequence(self, seq: str) -> bool:
+        """True if Tk accepts ``seq`` as an event pattern."""
+        try:
+            self.parent.bind_class("IdleNextKeyProbe", seq, lambda e: None)
+            self.parent.bind_class("IdleNextKeyProbe", seq, "")
+        except tk.TclError:
+            return False
+        return True
+
+    def _bind_keys(self) -> None:
+        """Bind every key command in the key table (after unbinding what was bound before)."""
+        for seq in self._bound_sequences:
+            self.parent.bind(seq, "")
+            self.parent.bind_class(APP_SHORTCUT_TAG, seq, "")
+        self._bound_sequences = []
         handlers = self._key_handlers()
         for command in self.keymap.commands():
             if command.fixed:
@@ -550,6 +566,37 @@ class MainWindow(ttk.Frame):
             func, passthrough = handlers[command.id]
             for seq in self.keymap.sequences(command.id):
                 self._bind_app(seq, func, passthrough=passthrough)
+                self._bound_sequences.append(seq)
+        self._bind_editor_keys()
+
+    def _bind_editor_keys(self) -> None:
+        """Hand the keys that live on the editor text widgets to every open editor and tab."""
+        comment = self.keymap.sequences("toggle_comment")
+        for editor in self._editors.values():
+            editor.set_comment_keys(comment)
+        self.tab_manager.set_cycle_keys(self.keymap.sequences("next_tab"),
+                                        self.keymap.sequences("previous_tab"))
+
+    def _update_menu_accelerators(self) -> None:
+        """Show the current key of each command next to its menu entries."""
+        for key_id, entries in self._key_menu_entries.items():
+            for menu, index in entries:
+                menu.entryconfigure(index, accelerator=self.keymap.display(key_id))
+
+    def _on_keys_changed(self) -> None:
+        """The keymap changed (Preferences, reset): rebind, relabel the menus, refresh the hints."""
+        try:
+            if self.keymap.sanitize(self._tk_accepts_sequence):
+                return  # it changed again and notified; that call applies the result
+            self._bind_keys()
+            self._update_menu_accelerators()
+            self.welcome.refresh()
+        except tk.TclError:
+            logging.getLogger(__name__).warning("Could not apply the changed keys", exc_info=True)
+
+    def _create_bindings(self) -> None:
+        """Bind the key table, and the few keys that are not rebindable."""
+        self._bind_keys()
 
         self._tag_shell_shortcuts()
         self._shell_focused = False
@@ -616,6 +663,7 @@ class MainWindow(ttk.Frame):
 
     def _on_window_destroy(self, event) -> None:
         if event.widget is self:
+            self._unsubscribe_keys()
             self._stop_polling()
 
     def _stop_polling(self) -> None:
@@ -687,6 +735,7 @@ class MainWindow(ttk.Frame):
         editor.show_minimap(self._minimap_var.get())
         tab_id = self.tab_manager.add_tab(editor)
         self._editors[tab_id] = editor
+        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
 
         # Set project path for code completion
         if self._project_path:
@@ -749,6 +798,7 @@ class MainWindow(ttk.Frame):
 
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
         self._editors[tab_id] = editor
+        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
 
         # Set project path for code completion (auto-detect from file if not set)
         if self._project_path:
