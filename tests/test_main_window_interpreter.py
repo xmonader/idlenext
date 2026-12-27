@@ -64,7 +64,7 @@ def test_run_file_uses_the_project_venv(env, venv_project):
     win._set_project(str(venv_project))
     win._open_file(str(venv_project / "main.py"))
     win._run_file()
-    assert wait_until(root, lambda: "Process finished" in shell_text(win))
+    assert wait_until(root, lambda: "ran in mw-venv" in shell_text(win))
     assert "ran in mw-venv" in shell_text(win)
 
 

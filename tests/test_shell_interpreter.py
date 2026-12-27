@@ -80,7 +80,7 @@ def test_run_file_runs_in_the_project_venv(root, venv, tmp_path):
     shell = make_shell(root, ip.resolve(ip.AUTO, str(base)))
     try:
         shell.run_file(str(script))
-        assert wait_until(root, lambda: "Process finished" in content(shell))
+        assert wait_until(root, lambda: "ran in shell-venv" in content(shell))
         assert "ran in shell-venv" in content(shell)
     finally:
         shell.shutdown()
@@ -171,7 +171,7 @@ def test_missing_interpreter_gives_message_and_action_not_traceback(root, tmp_pa
         text = content(shell)
         assert "no longer exists" in text and "Choose interpreter" in text
         assert "Traceback" not in text and "should not run" not in text
-        assert shell._worker is None and shell._script is None
+        assert shell._worker is None
         shell._on_action_click(None)
         assert chosen == [True]
     finally:

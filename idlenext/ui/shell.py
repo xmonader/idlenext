@@ -143,7 +143,7 @@ _ENV_PORT = "IDLENEXT_CMD_PORT"
 _ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
 
 _WORKER_SRC = r"""
-import ast, code, io, json, os, socket, sys, threading
+import ast, builtins, code, io, json, os, socket, sys, threading, tokenize, types
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
@@ -196,8 +196,12 @@ class _Console(code.InteractiveConsole):
         self.failed = True
         super().showsyntaxerror(*args, **kwargs)
 
-console = _Console({"__name__": "__main__", "__doc__": None},
-                   filename="<shell>")
+# User code runs in a real __main__ module, so pickle, dataclasses and
+# multiprocessing find its classes where they expect them.
+_main = types.ModuleType("__main__")
+_main.__builtins__ = builtins
+sys.modules["__main__"] = _main
+console = _Console(_main.__dict__, filename="<shell>")
 
 _CONTINUATION = ("else", "elif", "except", "finally")
 
@@ -269,9 +273,44 @@ def _run(cmd):
             return False
         console.runcode(obj)
         return False
+    if kind == "runfile":
+        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]])
     if kind == "resetbuffer":
         console.resetbuffer()
         return None
+    return False
+
+def _run_file(path, argv):
+    # Like `python path` inside this process: argv, working directory and
+    # sys.path as the script expects, then run it in the __main__ namespace
+    # so its variables stay at the prompt. The console's runcode strips this
+    # module's frames from a traceback.
+    folder = os.path.dirname(path)
+    try:
+        with tokenize.open(path) as f:
+            source = f.read()
+        os.chdir(folder)
+    except OSError as e:
+        _emit("stderr", "Cannot run %s: %s\n" % (path, e))
+        return False
+    try:
+        obj = compile(source, path, "exec")
+    except (SyntaxError, ValueError, OverflowError):
+        console.showsyntaxerror(path)
+        return False
+    sys.argv = list(argv)
+    if folder in sys.path:
+        sys.path.remove(folder)
+    sys.path.insert(0, folder)
+    console.locals["__file__"] = path
+    try:
+        console.runcode(obj)
+    except SystemExit as e:
+        code = e.code
+        if code is not None and not isinstance(code, int):
+            _emit("stderr", "%s\n" % (code,))
+            code = 1
+        _emit("stderr", "[Script exited with code %d]\n" % (code or 0))
     return False
 
 while True:
@@ -316,10 +355,9 @@ class _Proc:
     Reader threads never touch Tk; the owner drains ``q`` from the Tk thread.
     """
 
-    def __init__(self, argv: List[str], cwd: Optional[str], framed: bool,
+    def __init__(self, argv: List[str], cwd: Optional[str],
                  command_channel: bool = False,
                  interp: Optional[ip.Interpreter] = None):
-        self.framed = framed
         self.q: "queue.Queue" = queue.Queue(maxsize=2000)
         self.dead = threading.Event()
         self._cmd_lock = threading.Lock()
@@ -350,7 +388,7 @@ class _Proc:
             threading.Thread(target=self._accept_commands,
                              args=(listener, token), daemon=True).start()
         self._readers = [
-            threading.Thread(target=self._read_stdout, daemon=True),
+            threading.Thread(target=self._read_frames, daemon=True),
             threading.Thread(target=self._read_raw,
                              args=(self.popen.stderr, "stderr"), daemon=True),
         ]
@@ -439,12 +477,6 @@ class _Proc:
                 return
             except queue.Full:
                 continue
-
-    def _read_stdout(self) -> None:
-        if self.framed:
-            self._read_frames()
-        else:
-            self._read_raw(self.popen.stdout, "stdout")
 
     def _read_raw(self, stream, kind: str) -> None:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -541,8 +573,8 @@ class PythonShell(ttk.Frame):
     """Interactive Python shell widget.
 
     All user code runs in child interpreters, never inside the IDE process:
-    a persistent REPL worker (typed input, Run Selection) and a fresh process
-    per Run File.
+    one REPL worker (typed input, Run Selection, Run File). Run File restarts
+    it first, then runs the file inside it so its variables stay available.
     """
 
     _GHOST = "PanelGhost.TButton"
@@ -556,7 +588,6 @@ class PythonShell(ttk.Frame):
         self._current_command = ""
         self._worker: Optional[_Proc] = None
         self._worker_busy = False
-        self._script: Optional[_Proc] = None
         # External stdin owner (the debuggee): (send(text) -> bool, close())
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
@@ -585,7 +616,7 @@ class PythonShell(ttk.Frame):
 
     @property
     def _running_code(self) -> bool:
-        return self._worker_busy or self._script is not None
+        return self._worker_busy
 
     def is_running(self) -> bool:
         """True while user code is executing."""
@@ -603,7 +634,7 @@ class PythonShell(ttk.Frame):
         if self._closed:
             return
         running = self._running_code
-        label = self._run_label if self._script is not None else ""
+        label = self._run_label if running else ""
         if not running:
             self._run_label = ""
         changed = (running, label) != self._last_state
@@ -854,8 +885,8 @@ class PythonShell(ttk.Frame):
             except tk.TclError:
                 pass
             self._pump_id = None
-        procs = [p for p in (self._worker, self._script) if p is not None]
-        self._worker = self._script = None
+        procs = [self._worker] if self._worker is not None else []
+        self._worker = None
         self._worker_busy = False
         for p in procs:
             p.kill()
@@ -863,12 +894,8 @@ class PythonShell(ttk.Frame):
             p.join()
 
     def stop(self) -> None:
-        """Stop the running Run File process and any running REPL code."""
+        """Stop the running script or REPL code (kills the interpreter)."""
         stopped = False
-        if self._script is not None:
-            self._script.kill()
-            self._script = None
-            stopped = True
         if self._worker_busy and self._worker is not None:
             self._worker.kill()
             self._worker = None
@@ -915,7 +942,7 @@ class PythonShell(ttk.Frame):
         self._worker_path = interp.path
         try:
             self._worker = _Proc([interp.path, "-u", "-c", _WORKER_SRC],
-                                 cwd=None, framed=True, command_channel=True,
+                                 cwd=None, command_channel=True,
                                  interp=interp)
         except OSError as e:
             self._worker = None
@@ -941,24 +968,22 @@ class PythonShell(ttk.Frame):
         deadline = time.monotonic() + _PUMP_BUDGET
         chunks: List[tuple] = []
         more_pending = False
-        for proc in (self._worker, self._script):
-            if proc is None:
-                continue
-            while True:
-                if time.monotonic() >= deadline:
-                    more_pending = more_pending or not proc.q.empty()
-                    break
-                try:
-                    kind, payload = proc.q.get_nowait()
-                except queue.Empty:
-                    break
-                if kind in ("stdout", "stderr"):
-                    if chunks and chunks[-1][0] == kind and chunks[-1][2] is proc:
-                        chunks[-1][1].append(payload)
-                    else:
-                        chunks.append((kind, [payload], proc))
+        proc = self._worker
+        while proc is not None:
+            if time.monotonic() >= deadline:
+                more_pending = not proc.q.empty()
+                break
+            try:
+                kind, payload = proc.q.get_nowait()
+            except queue.Empty:
+                break
+            if kind in ("stdout", "stderr"):
+                if chunks and chunks[-1][0] == kind:
+                    chunks[-1][1].append(payload)
                 else:
-                    chunks.append((kind, payload, proc))
+                    chunks.append((kind, [payload], proc))
+            else:
+                chunks.append((kind, payload, proc))
 
         for kind, payload, proc in chunks:
             if kind in ("stdout", "stderr"):
@@ -966,8 +991,7 @@ class PythonShell(ttk.Frame):
             elif kind == "done":
                 if proc is self._worker:
                     self._worker_busy = False
-                    if not self._script:
-                        self._show_prompt(continuation=bool(payload))
+                    self._show_prompt(continuation=bool(payload))
             elif kind == "ready":
                 if proc is self._worker:
                     self._on_worker_ready(payload)
@@ -978,7 +1002,7 @@ class PythonShell(ttk.Frame):
 
         if more_pending:
             self._schedule_pump(1)
-        elif self._worker is not None or self._script is not None:
+        elif self._worker is not None:
             self._schedule_pump()
 
     def _on_worker_ready(self, payload) -> None:
@@ -995,19 +1019,12 @@ class PythonShell(ttk.Frame):
             self.on_worker_ready(self._worker_path, actual)
 
     def _on_proc_exit(self, proc: _Proc, rc) -> None:
-        if proc is self._script:
-            self._script = None
-            self._write(f"\n[Process finished with exit code {rc}]\n", "system")
-            if not self._worker_busy:
-                self._show_prompt()
-        elif proc is self._worker:
+        if proc is self._worker:
             self._worker = None
-            was_busy = self._worker_busy
             self._worker_busy = False
             self._write(f"\n[Interpreter exited with code {rc}; "
                         f"it restarts on the next command]\n", "system")
-            if was_busy or not self._script:
-                self._show_prompt()
+            self._show_prompt()
 
     def _trim(self) -> None:
         """Cap the widget at MAX_LINES lines."""
@@ -1075,10 +1092,8 @@ class PythonShell(ttk.Frame):
                 self._write("[stdin closed]\n", "stderr")
                 self._lock_input()
             return "break"
-        target = self._script if self._script is not None else (
-            self._worker if self._worker_busy else None)
-        if target is not None:
-            target.send(command + "\n")
+        if self._worker_busy and self._worker is not None:
+            self._worker.send(command + "\n")
             return "break"
 
         # Add to history if non-empty
@@ -1198,8 +1213,6 @@ class PythonShell(ttk.Frame):
         cancel the input line."""
         if self.text.tag_ranges("sel"):
             self.copy()
-        elif self._script is not None:
-            self._script.interrupt()
         elif self._worker_busy and self._worker is not None:
             self._worker.interrupt()
         else:
@@ -1210,12 +1223,9 @@ class PythonShell(ttk.Frame):
         return "break"
 
     def _on_eof(self, event) -> Optional[str]:
-        """Handle Ctrl+D: close stdin of a running script."""
+        """Handle Ctrl+D: close the stdin of an external process (the debuggee)."""
         if self._stdin_target is not None:
             self._stdin_target[1]()
-            return "break"
-        if self._script is not None:
-            self._script.close_stdin()
             return "break"
         return None
 
@@ -1273,42 +1283,35 @@ class PythonShell(ttk.Frame):
         self._send_command({"cmd": "exec", "source": code,
                             "filename": "<shell>"})
 
-    def run_file(self, filepath: str) -> None:
-        """Run a Python file in a fresh interpreter process.
+    def run_file(self, filepath: str, args: Optional[List[str]] = None) -> None:
+        """Run a Python file in a restarted shell interpreter, like IDLE's F5.
 
-        The file's directory is the working directory. A previous Run File
-        process is killed first.
+        The interpreter restarts first (fresh state, a "RESTART" line names the
+        file), then the file runs in it as ``__main__`` with ``sys.argv`` set
+        to ``[path, *args]``, its folder as working directory and first on
+        ``sys.path``. Afterwards the script's variables are at the prompt.
 
         Args:
             filepath: Path to the Python file
+            args: Command-line arguments after the script name
         """
         path = os.path.abspath(filepath)
-        if self._script is not None:
-            self._script.kill()
-            self._script = None
         if not os.path.isfile(path):
             self._write(f"Error: file not found: {path}\n", "stderr")
             self._show_prompt()
             return
-
-        interp = self._resolve_interpreter()
-        if interp is None:
+        if self._worker is not None:
+            self._worker.kill()
+            self._worker = None
+        self._worker_busy = False
+        if self._ensure_worker() is None:
             self._show_prompt()
             return
-        self._write(f"# Running {os.path.basename(path)}\n", "system")
+        self._write(f"\n= RESTART: {path} =\n", "system")
         self._lock_input()
-        try:
-            self._script = _Proc([interp.path, "-u", path],
-                                 cwd=os.path.dirname(path), framed=False,
-                                 interp=interp)
-        except OSError as e:
-            self._script = None
-            self._write(f"Error: could not start interpreter: {e}\n", "stderr")
-            self._show_prompt()
-            return
         self._run_label = os.path.basename(path)
-        self._schedule_pump()
-        self._sync_running()
+        self._send_command({"cmd": "runfile", "path": path,
+                            "argv": [path] + list(args or [])})
 
     def run_selection(self, source: str) -> None:
         """Run selected code in the shell."""
@@ -1356,9 +1359,6 @@ class PythonShell(ttk.Frame):
 
     def reset(self) -> None:
         """Reset the interpreter state (kills the worker and any script)."""
-        if self._script is not None:
-            self._script.kill()
-            self._script = None
         if self._worker is not None:
             self._worker.kill()
             self._worker = None
