@@ -234,6 +234,8 @@ class MainWindow(ttk.Frame):
         format_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Format", menu=format_menu)
         format_menu.add_command(label="Strip trailing whitespace", command=self._strip_trailing_whitespace)
+        format_menu.add_command(label="Tabify region", command=self._tabify_region)
+        format_menu.add_command(label="Untabify region", command=self._untabify_region)
 
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -1081,6 +1083,16 @@ class MainWindow(ttk.Frame):
         if editor:
             editor.strip_trailing_whitespace()
 
+    def _tabify_region(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.tabify_region()
+
+    def _untabify_region(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.untabify_region()
+
     def _show_find(self) -> None:
         """Show find dialog."""
         editor = self._get_current_editor()
@@ -1817,6 +1829,8 @@ class MainWindow(ttk.Frame):
             Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
             Command("Strip trailing whitespace", "Remove spaces and tabs at line ends", "",
                     self._strip_trailing_whitespace, "Format"),
+            Command("Tabify region", "Convert leading spaces to tabs", "", self._tabify_region, "Format"),
+            Command("Untabify region", "Expand tabs to spaces", "", self._untabify_region, "Format"),
 
             # View commands
             Command("Toggle sidebar", "Show/hide file sidebar", "",

@@ -50,3 +50,45 @@ def test_editor_strip_is_one_undo_step(ed):
     ed.strip_trailing_whitespace()
     ed.undo()
     assert ed.get_text() == "x = 1   \ny\t\nz = 3  \n"
+
+
+from idlenext.core.formatting import tabify_lines, untabify_lines  # noqa: E402
+
+
+def test_tabify_converts_leading_spaces_to_tabs():
+    assert tabify_lines(["        x = 1\n"], 4) == ["\t\tx = 1\n"]
+
+
+def test_tabify_keeps_leftover_spaces_after_the_tabs():
+    assert tabify_lines(["      x\n"], 4) == ["\t  x\n"]
+
+
+def test_tabify_leaves_inner_whitespace_alone():
+    assert tabify_lines(["a        b\n"], 4) == ["a        b\n"]
+
+
+def test_untabify_expands_tabs_to_the_next_stop():
+    assert untabify_lines(["\tx\n", "a\tb\n"], 4) == ["    x\n", "a   b\n"]
+
+
+def test_tab_width_round_trip_on_indentation():
+    original = ["    if x:\n", "        y()\n"]
+    assert untabify_lines(tabify_lines(original, 4), 4) == original
+
+
+def test_editor_tabify_uses_the_tab_width_setting_and_is_one_undo_step(ed):
+    ed.set_text("def f():\n        return 1\n")
+    ed.text.edit_reset()
+    ed.text.mark_set("insert", "2.9")
+    ed.tabify_region()
+    assert ed.get_text() == "def f():\n\t\treturn 1\n"
+    ed.undo()
+    assert ed.get_text() == "def f():\n        return 1\n"
+
+
+def test_editor_untabify_expands_selected_lines_only(ed):
+    ed.set_text("\tone\n\ttwo\n\tthree\n")
+    ed.text.tag_add("sel", "1.0", "2.end")
+    ed.untabify_region()
+    assert ed.get_text() == "    one\n    two\n\tthree\n"
+    assert ed.text.tag_ranges("sel"), "selection should survive the command"

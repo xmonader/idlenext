@@ -48,3 +48,14 @@ def test_format_menu_strip_trailing_whitespace_is_one_undo_step(env):
     assert ed.get_text() == "x = 1\ny\n"
     win._undo()
     assert ed.get_text() == "x = 1   \ny\t\n"
+
+
+def test_format_menu_tabify_and_untabify_entries_exist(env):
+    root, win = env
+    ed = win._get_current_editor()
+    ed.set_text("        x\n")
+    ed.text.edit_reset()
+    invoke_menu(win, "Tabify region")
+    assert ed.get_text() == "\t\tx\n"
+    invoke_menu(win, "Untabify region")
+    assert ed.get_text() == "        x\n"

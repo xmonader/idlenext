@@ -11,7 +11,7 @@ from typing import Optional, Callable, Set, List, Dict, Tuple
 
 from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
-from idlenext.core.formatting import strip_trailing_whitespace
+from idlenext.core.formatting import strip_trailing_whitespace, tabify_lines, untabify_lines
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -1318,6 +1318,39 @@ class CodeEditor(ttk.Frame):
                 stripped = strip_trailing_whitespace([body])[0]
                 if stripped != body:
                     self.text.delete(f"{n}.{len(stripped)}", f"{n}.end")
+
+    def transform_lines(self, transform: Callable[[List[str]], List[str]]) -> None:
+        """Rewrite the selected lines, or the cursor line, through a line transform.
+
+        Only lines whose text changes are edited. The cursor keeps its line and
+        column (clamped to the line length), and the selection is restored.
+        """
+        start, end = self._affected_lines()
+        had_selection = bool(self.text.tag_ranges("sel"))
+        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
+        old = [self.text.get(f"{n}.0", f"{n}.end") for n in range(start, end + 1)]
+        new = transform(old)
+        with self._undo_group():
+            for offset, (before, after) in enumerate(zip(old, new, strict=True)):
+                if before != after:
+                    n = start + offset
+                    self.text.delete(f"{n}.0", f"{n}.end")
+                    self.text.insert(f"{n}.0", after)
+        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
+        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        if had_selection:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", f"{start}.0", f"{end}.end")
+
+    def tabify_region(self) -> None:
+        """Turn leading spaces into tabs, using the tab width setting."""
+        width = self._tab_width()
+        self.transform_lines(lambda lines: tabify_lines(lines, width))
+
+    def untabify_region(self) -> None:
+        """Expand tabs to spaces, using the tab width setting."""
+        width = self._tab_width()
+        self.transform_lines(lambda lines: untabify_lines(lines, width))
 
     # Public API
 
