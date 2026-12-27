@@ -1,0 +1,85 @@
+"""The key table: parsing, Tk sequences and agreement with the main window's handlers."""
+
+import tkinter as tk
+
+import pytest
+
+from idlenext.core import keymap
+from idlenext.core.keymap import COMMANDS, KeyMap, normalize_key, parse_key, tk_sequences
+from idlenext.core.settings import Settings
+from idlenext.ui.main_window import MainWindow
+
+
+def test_ids_are_unique_and_defaults_parse():
+    ids = [c.id for c in COMMANDS]
+    assert len(ids) == len(set(ids))
+    for c in COMMANDS:
+        for key in (c.default, *c.extra):
+            if key:
+                assert normalize_key(key) == key, (c.id, key)
+
+
+def test_default_keys_do_not_collide_except_the_shared_ones():
+    seen = {}
+    for c in COMMANDS:
+        for seq in KeyMap().sequences(c.id):
+            assert seq not in seen, f"{seq} used by {seen[seq]} and {c.id}"
+            seen[seq] = c.id
+
+
+@pytest.mark.parametrize("text,seqs", [
+    ("Ctrl+N", ["<Control-n>"]),
+    ("Ctrl+Shift+S", ["<Control-Shift-S>"]),
+    ("Ctrl+/", ["<Control-slash>"]),
+    ("Ctrl+=", ["<Control-equal>", "<Control-plus>"]),
+    ("Ctrl+-", ["<Control-minus>"]),
+    ("Ctrl+0", ["<Control-0>"]),
+    ("F5", ["<F5>"]),
+    ("Shift+F12", ["<Shift-F12>"]),
+    ("Ctrl+Shift+Tab", ["<Control-Shift-Tab>", "<Control-ISO_Left_Tab>"]),
+    ("alt+ctrl+k", ["<Control-Alt-k>"]),
+    ("Ctrl++", ["<Control-plus>"]),
+    ("Ctrl+Space", ["<Control-space>"]),
+    ("Ctrl+PageUp", ["<Control-Prior>"]),
+])
+def test_tk_sequences(text, seqs):
+    assert tk_sequences(text) == seqs
+
+
+@pytest.mark.parametrize("text,canonical", [
+    ("ctrl+shift+k", "Ctrl+Shift+K"),
+    ("Shift+Ctrl+K", "Ctrl+Shift+K"),
+    ("control+f5", "Ctrl+F5"),
+    ("Ctrl+space", "Ctrl+Space"),
+    ("Ctrl++", "Ctrl++"),
+])
+def test_normalize_key(text, canonical):
+    assert normalize_key(text) == canonical
+
+
+@pytest.mark.parametrize("text", ["", "   ", "Ctrl+", "Hyper+K", "Ctrl+Shift+ K K"])
+def test_parse_key_rejects_malformed(text):
+    with pytest.raises(ValueError):
+        parse_key(text)
+
+
+def test_defaults_report_display_and_extras():
+    km = KeyMap()
+    assert km.display("toggle_comment") == "Ctrl+/"
+    assert km.keys("redo") == ["Ctrl+Y", "Ctrl+Shift+Z"]
+    assert km.sequences("redo") == ["<Control-y>", "<Control-Shift-Z>"]
+
+
+def test_every_bindable_command_has_a_handler_and_no_handler_is_orphaned(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    win = MainWindow(root, Settings(tmp_path / "s.json"))
+    try:
+        handlers = set(win._key_handlers())
+        bindable = {c.id for c in keymap.COMMANDS if not c.fixed}
+        assert handlers == bindable
+    finally:
+        win.shell.shutdown()
+        root.destroy()

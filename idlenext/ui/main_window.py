@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from typing import Callable, Optional, Dict, List, Tuple
 
+from idlenext.core.keymap import KeyMap
 from idlenext.core.settings import Settings
 from idlenext.core.project import Project
 from idlenext.core.filestamp import stamp_path
@@ -64,6 +65,8 @@ class MainWindow(ttk.Frame):
 
         self.parent = parent
         self.settings = settings
+        self.keymap = KeyMap()
+        self._key_menu_entries: Dict[str, List[Tuple[tk.Menu, int]]] = {}
         self.project: Optional[Project] = None
         self._project_path: Optional[str] = None  # For Jedi completion context
         self._editors: Dict[str, CodeEditor] = {}  # tab_id -> editor
@@ -192,8 +195,10 @@ class MainWindow(ttk.Frame):
         # File menu
         file_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="File", menu=file_menu)
-        file_menu.add_command(label="New file", command=self._new_file, accelerator="Ctrl+N")
-        file_menu.add_command(label="Open file\u2026", command=self._open_file, accelerator="Ctrl+O")
+        self._add_key_command(file_menu, "New file", self._new_file,
+                              "new_file")
+        self._add_key_command(file_menu, "Open file\u2026", self._open_file,
+                              "open_file")
         file_menu.add_command(label="Open folder\u2026", command=self._open_folder)
 
         # Recent files submenu
@@ -202,38 +207,58 @@ class MainWindow(ttk.Frame):
         self._update_recent_menu()
 
         file_menu.add_separator()
-        file_menu.add_command(label="Save", command=self._save_file, accelerator="Ctrl+S")
-        file_menu.add_command(label="Save as\u2026", command=self._save_file_as, accelerator="Ctrl+Shift+S")
+        self._add_key_command(file_menu, "Save", self._save_file,
+                              "save")
+        self._add_key_command(file_menu, "Save as\u2026", self._save_file_as,
+                              "save_as")
         file_menu.add_command(label="Save all", command=self._save_all)
         file_menu.add_separator()
-        file_menu.add_command(label="Close tab", command=self._close_tab, accelerator="Ctrl+W")
+        self._add_key_command(file_menu, "Close tab", self._close_tab,
+                              "close_tab")
         file_menu.add_separator()
-        file_menu.add_command(label="Quit", command=self._exit, accelerator="Ctrl+Q")
+        self._add_key_command(file_menu, "Quit", self._exit,
+                              "quit")
 
         # Edit menu
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Edit", menu=edit_menu)
-        edit_menu.add_command(label="Undo", command=self._undo, accelerator="Ctrl+Z")
-        edit_menu.add_command(label="Redo", command=self._redo, accelerator="Ctrl+Y")
+        self._add_key_command(edit_menu, "Undo", self._undo,
+                              "undo")
+        self._add_key_command(edit_menu, "Redo", self._redo,
+                              "redo")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Cut", command=self._cut, accelerator="Ctrl+X")
-        edit_menu.add_command(label="Copy", command=self._copy, accelerator="Ctrl+C")
-        edit_menu.add_command(label="Paste", command=self._paste, accelerator="Ctrl+V")
+        self._add_key_command(edit_menu, "Cut", self._cut,
+                              "cut")
+        self._add_key_command(edit_menu, "Copy", self._copy,
+                              "copy")
+        self._add_key_command(edit_menu, "Paste", self._paste,
+                              "paste")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Select all", command=self._select_all, accelerator="Ctrl+A")
+        self._add_key_command(edit_menu, "Select all", self._select_all,
+                              "select_all")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Find\u2026", command=self._show_find, accelerator="Ctrl+F")
-        edit_menu.add_command(label="Replace\u2026", command=self._show_replace, accelerator="Ctrl+H")
-        edit_menu.add_command(label="Find in files\u2026", command=self._show_search_in_files, accelerator="Ctrl+Shift+F")
-        edit_menu.add_command(label="Go to line\u2026", command=self._show_goto, accelerator="Ctrl+G")
-        edit_menu.add_command(label="Go to symbol\u2026", command=self._show_symbol_search, accelerator="Ctrl+Shift+O")
+        self._add_key_command(edit_menu, "Find\u2026", self._show_find,
+                              "find")
+        self._add_key_command(edit_menu, "Replace\u2026", self._show_replace,
+                              "replace")
+        self._add_key_command(edit_menu, "Find in files\u2026", self._show_search_in_files,
+                              "find_in_files")
+        self._add_key_command(edit_menu, "Go to line\u2026", self._show_goto,
+                              "goto_line")
+        self._add_key_command(edit_menu, "Go to symbol\u2026", self._show_symbol_search,
+                              "goto_symbol")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Go to definition", command=self._goto_definition, accelerator="F12")
-        edit_menu.add_command(label="Find references", command=self._find_references, accelerator="Shift+F12")
+        self._add_key_command(edit_menu, "Go to definition", self._goto_definition,
+                              "goto_definition")
+        self._add_key_command(edit_menu, "Find references", self._find_references,
+                              "find_references")
         edit_menu.add_separator()
-        edit_menu.add_command(label="Indent", command=self._indent, accelerator="Tab")
-        edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
-        edit_menu.add_command(label="Toggle comment", command=self._toggle_comment, accelerator="Ctrl+/")
+        self._add_key_command(edit_menu, "Indent", self._indent,
+                              "indent")
+        self._add_key_command(edit_menu, "Dedent", self._dedent,
+                              "dedent")
+        self._add_key_command(edit_menu, "Toggle comment", self._toggle_comment,
+                              "toggle_comment")
 
         # Format menu
         format_menu = tk.Menu(self.menubar, tearoff=0)
@@ -287,27 +312,36 @@ class MainWindow(ttk.Frame):
         view_menu.add_checkbutton(label="Code context", variable=self._code_context_var,
                                    command=self._toggle_code_context)
         view_menu.add_separator()
-        view_menu.add_command(label="Zen mode", command=self._toggle_zen_mode, accelerator="F11")
-        view_menu.add_command(label="Command palette\u2026", command=self._show_command_palette, accelerator="Ctrl+Shift+P")
+        self._add_key_command(view_menu, "Zen mode", self._toggle_zen_mode,
+                              "zen_or_step_into")
+        self._add_key_command(view_menu, "Command palette\u2026", self._show_command_palette,
+                              "command_palette")
         view_menu.add_separator()
-        view_menu.add_command(label="Next tab", command=lambda: self._cycle_tab(1), accelerator="Ctrl+Tab")
-        view_menu.add_command(label="Previous tab", command=lambda: self._cycle_tab(-1), accelerator="Ctrl+Shift+Tab")
+        self._add_key_command(view_menu, "Next tab", lambda: self._cycle_tab(1),
+                              "next_tab")
+        self._add_key_command(view_menu, "Previous tab", lambda: self._cycle_tab(-1),
+                              "previous_tab")
         view_menu.add_separator()
-        view_menu.add_command(label="Zoom in", command=self._zoom_in, accelerator="Ctrl+=")
-        view_menu.add_command(label="Zoom out", command=self._zoom_out, accelerator="Ctrl+-")
-        view_menu.add_command(label="Reset zoom", command=self._zoom_reset, accelerator="Ctrl+0")
+        self._add_key_command(view_menu, "Zoom in", self._zoom_in,
+                              "zoom_in")
+        self._add_key_command(view_menu, "Zoom out", self._zoom_out,
+                              "zoom_out")
+        self._add_key_command(view_menu, "Reset zoom", self._zoom_reset,
+                              "zoom_reset")
         view_menu.add_separator()
         view_menu.add_command(label="Preferences\u2026", command=self._show_preferences)
 
         # Tools menu
         tools_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Tools", menu=tools_menu)
-        tools_menu.add_command(label="Regex tester\u2026", command=self._show_regex_tester, accelerator="Ctrl+Shift+R")
+        self._add_key_command(tools_menu, "Regex tester\u2026", self._show_regex_tester,
+                              "regex_tester")
 
         # Run menu
         run_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Run", menu=run_menu)
-        run_menu.add_command(label="Run file", command=self._run_file, accelerator="F5")
+        self._add_key_command(run_menu, "Run file", self._run_file,
+                              "run_or_debug")
         run_menu.add_command(label="Run with arguments\u2026",
                              command=lambda: self._run_file(ask_args=True))
         run_menu.add_command(label="Run selection", command=self._run_selection)
@@ -323,21 +357,29 @@ class MainWindow(ttk.Frame):
         debug_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Debug", menu=debug_menu)
         debug_menu.add_command(label="Start debugging", command=self._start_debug)
-        debug_menu.add_command(label="Stop debugging", command=self._stop_debug, accelerator="Shift+F5")
+        self._add_key_command(debug_menu, "Stop debugging", self._stop_debug,
+                              "stop_debug")
         debug_menu.add_separator()
-        debug_menu.add_command(label="Step into", command=self._debug_step, accelerator="F11")
-        debug_menu.add_command(label="Step over", command=self._debug_step_over, accelerator="F10")
-        debug_menu.add_command(label="Step out", command=self._debug_step_out, accelerator="Shift+F11")
-        debug_menu.add_command(label="Continue", command=self._debug_continue, accelerator="F5")
-        debug_menu.add_command(label="Pause", command=self._debug_pause, accelerator="F6")
+        self._add_key_command(debug_menu, "Step into", self._debug_step,
+                              "zen_or_step_into")
+        self._add_key_command(debug_menu, "Step over", self._debug_step_over,
+                              "step_over")
+        self._add_key_command(debug_menu, "Step out", self._debug_step_out,
+                              "step_out")
+        self._add_key_command(debug_menu, "Continue", self._debug_continue,
+                              "run_or_debug")
+        self._add_key_command(debug_menu, "Pause", self._debug_pause,
+                              "pause")
         debug_menu.add_separator()
-        debug_menu.add_command(label="Toggle breakpoint", command=self._toggle_breakpoint, accelerator="F9")
+        self._add_key_command(debug_menu, "Toggle breakpoint", self._toggle_breakpoint,
+                              "toggle_breakpoint")
         debug_menu.add_command(label="Clear all breakpoints", command=self._clear_breakpoints)
 
         # Help menu
         help_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Help", menu=help_menu)
-        help_menu.add_command(label="Keyboard shortcuts\u2026", command=self._show_shortcuts, accelerator="F1")
+        self._add_key_command(help_menu, "Keyboard shortcuts\u2026", self._show_shortcuts,
+                              "shortcuts")
         help_menu.add_command(label="About IdleNext\u2026", command=self._show_about)
 
     def _create_layout(self) -> None:
@@ -436,6 +478,11 @@ class MainWindow(ttk.Frame):
         # Packed last so the status bar keeps its space when the window is short
         self.main_paned.pack(fill="both", expand=True)
 
+    def _add_key_command(self, menu: tk.Menu, label: str, command, key_id: str) -> None:
+        """Add a menu command whose accelerator text is the key table's key for ``key_id``."""
+        menu.add_command(label=label, command=command, accelerator=self.keymap.display(key_id))
+        self._key_menu_entries.setdefault(key_id, []).append((menu, menu.index("end")))
+
     def _bind_app(self, seq: str, func, passthrough: bool = False) -> None:
         """Bind an app shortcut on the toplevel and on the editor/shell tag.
 
@@ -454,56 +501,62 @@ class MainWindow(ttk.Frame):
     def _tag_shell_shortcuts(self) -> None:
         install_shortcut_tag(self.shell.text)
 
-    def _create_bindings(self) -> None:
-        """Create keyboard bindings."""
-        # File operations
-        self._bind_app("<Control-n>", lambda e: self._new_file())
-        self._bind_app("<Control-o>", lambda e: self._open_file())
-        self._bind_app("<Control-s>", lambda e: self._save_file())
-        self._bind_app("<Control-Shift-S>", lambda e: self._save_file_as())
-        self._bind_app("<Control-w>", lambda e: self._close_tab())
-        self._bind_app("<Control-q>", lambda e: self._exit())
-        self._bind_app("<Control-Tab>", lambda e: self._cycle_tab(1))
-        self._bind_app("<Control-Shift-Tab>", lambda e: self._cycle_tab(-1))
-        self._bind_app("<Control-ISO_Left_Tab>", lambda e: self._cycle_tab(-1))
+    def _key_handlers(self) -> Dict[str, Tuple[Callable, bool]]:
+        """Key command id -> (handler taking the key event, whether the event passes through).
 
-        # Edit operations
-        self._bind_app("<Control-a>", self._on_select_all_key, passthrough=True)
-        self._bind_app("<Control-y>", self._on_redo_key)
-        self._bind_app("<Control-Shift-Z>", self._on_redo_key)
-        self._bind_app("<Control-slash>", self._on_toggle_comment_key)
-        self._bind_app("<Control-f>", lambda e: self._show_find())
-        self._bind_app("<Control-h>", lambda e: self._show_replace())
-        self._bind_app("<Control-g>", lambda e: self._show_goto())
-        self._bind_app("<Control-Shift-O>", lambda e: self._show_symbol_search())
-        self._bind_app("<Control-Shift-R>", lambda e: self._show_regex_tester())
-        self._bind_app("<Control-Shift-F>", lambda e: self._show_search_in_files())
-        self._bind_app("<Control-Shift-P>", lambda e: self._show_command_palette())
-        self._bind_app("<Control-equal>", lambda e: self._zoom_in())
-        self._bind_app("<Control-plus>", lambda e: self._zoom_in())
-        self._bind_app("<Control-minus>", lambda e: self._zoom_out())
-        self._bind_app("<Control-0>", lambda e: self._zoom_reset())
+        The handlers look their method up when the key is pressed, so replacing
+        a method (as tests do) takes effect without rebinding.
+        """
+        return {
+            "new_file": (lambda e: self._new_file(), False),
+            "open_file": (lambda e: self._open_file(), False),
+            "save": (lambda e: self._save_file(), False),
+            "save_as": (lambda e: self._save_file_as(), False),
+            "close_tab": (lambda e: self._close_tab(), False),
+            "quit": (lambda e: self._exit(), False),
+            "next_tab": (lambda e: self._cycle_tab(1), False),
+            "previous_tab": (lambda e: self._cycle_tab(-1), False),
+            "select_all": (lambda e: self._on_select_all_key(e), True),
+            "redo": (lambda e: self._on_redo_key(e), False),
+            "toggle_comment": (lambda e: self._on_toggle_comment_key(e), False),
+            "find": (lambda e: self._show_find(), False),
+            "replace": (lambda e: self._show_replace(), False),
+            "goto_line": (lambda e: self._show_goto(), False),
+            "goto_symbol": (lambda e: self._show_symbol_search(), False),
+            "regex_tester": (lambda e: self._show_regex_tester(), False),
+            "find_in_files": (lambda e: self._show_search_in_files(), False),
+            "command_palette": (lambda e: self._show_command_palette(), False),
+            "zoom_in": (lambda e: self._zoom_in(), False),
+            "zoom_out": (lambda e: self._zoom_out(), False),
+            "zoom_reset": (lambda e: self._zoom_reset(), False),
+            "goto_definition": (lambda e: self._goto_definition(), False),
+            "find_references": (lambda e: self._find_references(), False),
+            "zen_or_step_into": (lambda e: self._on_f11(), False),
+            "shortcuts": (lambda e: self._show_shortcuts(), False),
+            "run_or_debug": (lambda e: self._run_or_debug(), False),
+            "stop_debug": (lambda e: self._stop_debug(), False),
+            "toggle_breakpoint": (lambda e: self._toggle_breakpoint(), False),
+            "step_over": (lambda e: self._debug_step_over(), False),
+            "pause": (lambda e: self._debug_pause(), False),
+            "step_out": (lambda e: self._debug_step_out(), False),
+        }
+
+    def _create_bindings(self) -> None:
+        """Bind every key command in the key table."""
+        handlers = self._key_handlers()
+        for command in self.keymap.commands():
+            if command.fixed:
+                continue  # Tk's Text widget handles it
+            func, passthrough = handlers[command.id]
+            for seq in self.keymap.sequences(command.id):
+                self._bind_app(seq, func, passthrough=passthrough)
 
         self._tag_shell_shortcuts()
         self._shell_focused = False
         self.parent.bind_all("<FocusIn>", self._track_shell_focus, add="+")
 
-        # Navigation
-        self.parent.bind("<F12>", lambda e: self._goto_definition())
-        self.parent.bind("<Shift-F12>", lambda e: self._find_references())
-
-        # View
-        self.parent.bind("<F11>", lambda e: self._on_f11())
-        self.parent.bind("<F1>", lambda e: self._show_shortcuts())
+        # Leaving zen mode is not a rebindable command
         self.parent.bind("<Escape>", lambda e: self._exit_zen_mode_if_active())
-
-        # Run/Debug
-        self.parent.bind("<F5>", lambda e: self._run_or_debug())
-        self.parent.bind("<Shift-F5>", lambda e: self._stop_debug())
-        self.parent.bind("<F9>", lambda e: self._toggle_breakpoint())
-        self.parent.bind("<F10>", lambda e: self._debug_step_over())
-        self.parent.bind("<F6>", lambda e: self._debug_pause())
-        self.parent.bind("<Shift-F11>", lambda e: self._debug_step_out())
 
     def _apply_theme(self) -> None:
         """Apply the current theme to all components."""
@@ -1902,29 +1955,29 @@ class MainWindow(ttk.Frame):
         """Get all available commands for the palette."""
         return [
             # File commands
-            Command("New file", "Create a new file", "Ctrl+N", self._new_file, "File"),
-            Command("Open file\u2026", "Open a file", "Ctrl+O", self._open_file, "File"),
+            Command("New file", "Create a new file", self.keymap.display("new_file"), self._new_file, "File"),
+            Command("Open file\u2026", "Open a file", self.keymap.display("open_file"), self._open_file, "File"),
             Command("Open folder\u2026", "Open a folder as project", "", self._open_folder, "File"),
-            Command("Save", "Save current file", "Ctrl+S", self._save_file, "File"),
-            Command("Save as\u2026", "Save file with new name", "Ctrl+Shift+S", self._save_file_as, "File"),
+            Command("Save", "Save current file", self.keymap.display("save"), self._save_file, "File"),
+            Command("Save as\u2026", "Save file with new name", self.keymap.display("save_as"), self._save_file_as, "File"),
             Command("Save all", "Save all open files", "", self._save_all, "File"),
-            Command("Close tab", "Close current tab", "Ctrl+W", self._close_tab, "File"),
+            Command("Close tab", "Close current tab", self.keymap.display("close_tab"), self._close_tab, "File"),
 
             # Edit commands
-            Command("Undo", "Undo last change", "Ctrl+Z", self._undo, "Edit"),
-            Command("Redo", "Redo last undone change", "Ctrl+Y", self._redo, "Edit"),
-            Command("Cut", "Cut selection", "Ctrl+X", self._cut, "Edit"),
-            Command("Copy", "Copy selection", "Ctrl+C", self._copy, "Edit"),
-            Command("Paste", "Paste from clipboard", "Ctrl+V", self._paste, "Edit"),
-            Command("Select all", "Select all text", "Ctrl+A", self._select_all, "Edit"),
-            Command("Toggle comment", "Comment or uncomment the selected lines", "Ctrl+/", self._toggle_comment, "Edit"),
-            Command("Find\u2026", "Find text in file", "Ctrl+F", self._show_find, "Edit"),
-            Command("Replace\u2026", "Find and replace text", "Ctrl+H", self._show_replace, "Edit"),
-            Command("Find in files\u2026", "Search across all files", "Ctrl+Shift+F", self._show_search_in_files, "Edit"),
-            Command("Go to line\u2026", "Jump to a line number", "Ctrl+G", self._show_goto, "Edit"),
-            Command("Go to symbol\u2026", "Jump to a symbol", "Ctrl+Shift+O", self._show_symbol_search, "Edit"),
-            Command("Go to definition", "Jump to symbol definition", "F12", self._goto_definition, "Edit"),
-            Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
+            Command("Undo", "Undo last change", self.keymap.display("undo"), self._undo, "Edit"),
+            Command("Redo", "Redo last undone change", self.keymap.display("redo"), self._redo, "Edit"),
+            Command("Cut", "Cut selection", self.keymap.display("cut"), self._cut, "Edit"),
+            Command("Copy", "Copy selection", self.keymap.display("copy"), self._copy, "Edit"),
+            Command("Paste", "Paste from clipboard", self.keymap.display("paste"), self._paste, "Edit"),
+            Command("Select all", "Select all text", self.keymap.display("select_all"), self._select_all, "Edit"),
+            Command("Toggle comment", "Comment or uncomment the selected lines", self.keymap.display("toggle_comment"), self._toggle_comment, "Edit"),
+            Command("Find\u2026", "Find text in file", self.keymap.display("find"), self._show_find, "Edit"),
+            Command("Replace\u2026", "Find and replace text", self.keymap.display("replace"), self._show_replace, "Edit"),
+            Command("Find in files\u2026", "Search across all files", self.keymap.display("find_in_files"), self._show_search_in_files, "Edit"),
+            Command("Go to line\u2026", "Jump to a line number", self.keymap.display("goto_line"), self._show_goto, "Edit"),
+            Command("Go to symbol\u2026", "Jump to a symbol", self.keymap.display("goto_symbol"), self._show_symbol_search, "Edit"),
+            Command("Go to definition", "Jump to symbol definition", self.keymap.display("goto_definition"), self._goto_definition, "Edit"),
+            Command("Find references", "Find all references", self.keymap.display("find_references"), self._find_references, "Edit"),
             Command("Strip trailing whitespace", "Remove spaces and tabs at line ends", "",
                     self._strip_trailing_whitespace, "Format"),
             Command("Tabify region", "Convert leading spaces to tabs", "", self._tabify_region, "Format"),
@@ -1948,10 +2001,10 @@ class MainWindow(ttk.Frame):
                     self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
             Command("Toggle code context", "Show the enclosing block headers above the editor", "",
                     self._palette_toggle(self._code_context_var, self._toggle_code_context), "View"),
-            Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
-            Command("Zoom in", "Make the editor font bigger", "Ctrl+=", self._zoom_in, "View"),
-            Command("Zoom out", "Make the editor font smaller", "Ctrl+-", self._zoom_out, "View"),
-            Command("Reset zoom", "Reset the editor font to the default size", "Ctrl+0", self._zoom_reset, "View"),
+            Command("Zen mode", "Toggle distraction-free mode", self.keymap.display("zen_or_step_into"), self._toggle_zen_mode, "View"),
+            Command("Zoom in", "Make the editor font bigger", self.keymap.display("zoom_in"), self._zoom_in, "View"),
+            Command("Zoom out", "Make the editor font smaller", self.keymap.display("zoom_out"), self._zoom_out, "View"),
+            Command("Reset zoom", "Reset the editor font to the default size", self.keymap.display("zoom_reset"), self._zoom_reset, "View"),
             Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
             # Theme commands
@@ -1962,7 +2015,7 @@ class MainWindow(ttk.Frame):
             Command("Theme: Solarized dark", "Switch to Solarized Dark", "", lambda: self._set_theme("solarized_dark"), "Theme"),
 
             # Run commands
-            Command("Run file", "Run current file", "F5", self._run_file, "Run"),
+            Command("Run file", "Run current file", self.keymap.display("run_or_debug"), self._run_file, "Run"),
             Command("Run with arguments\u2026", "Run current file with command-line arguments", "",
                     lambda: self._run_file(ask_args=True), "Run"),
             Command("Run selection", "Run selected code", "", self._run_selection, "Run"),
@@ -1973,20 +2026,20 @@ class MainWindow(ttk.Frame):
                     lambda: self.interpreter.show_picker(), "Run"),
 
             # Debug commands
-            Command("Start debugging", "Start debugging session", "F5", self._start_debug, "Debug"),
-            Command("Stop debugging", "Stop debugging", "Shift+F5", self._stop_debug, "Debug"),
-            Command("Pause debugging", "Stop the running program at its next line", "F6", self._debug_pause, "Debug"),
-            Command("Step into", "Step into function", "F11", self._debug_step, "Debug"),
-            Command("Step over", "Step over current line", "F10", self._debug_step_over, "Debug"),
-            Command("Step out", "Step out of function", "Shift+F11", self._debug_step_out, "Debug"),
-            Command("Toggle breakpoint", "Toggle breakpoint on current line", "F9", self._toggle_breakpoint, "Debug"),
+            Command("Start debugging", "Start debugging session", self.keymap.display("run_or_debug"), self._start_debug, "Debug"),
+            Command("Stop debugging", "Stop debugging", self.keymap.display("stop_debug"), self._stop_debug, "Debug"),
+            Command("Pause debugging", "Stop the running program at its next line", self.keymap.display("pause"), self._debug_pause, "Debug"),
+            Command("Step into", "Step into function", self.keymap.display("zen_or_step_into"), self._debug_step, "Debug"),
+            Command("Step over", "Step over current line", self.keymap.display("step_over"), self._debug_step_over, "Debug"),
+            Command("Step out", "Step out of function", self.keymap.display("step_out"), self._debug_step_out, "Debug"),
+            Command("Toggle breakpoint", "Toggle breakpoint on current line", self.keymap.display("toggle_breakpoint"), self._toggle_breakpoint, "Debug"),
             Command("Clear breakpoints", "Remove all breakpoints", "", self._clear_breakpoints, "Debug"),
 
             # Tools
-            Command("Regex tester\u2026", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
+            Command("Regex tester\u2026", "Open regex testing tool", self.keymap.display("regex_tester"), self._show_regex_tester, "Tools"),
 
             # Help
-            Command("Keyboard shortcuts\u2026", "Show every keyboard shortcut", "F1", self._show_shortcuts, "Help"),
+            Command("Keyboard shortcuts\u2026", "Show every keyboard shortcut", self.keymap.display("shortcuts"), self._show_shortcuts, "Help"),
             Command("About IdleNext\u2026", "About IdleNext", "", self._show_about, "Help"),
         ]
 
