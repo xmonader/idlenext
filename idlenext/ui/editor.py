@@ -11,6 +11,7 @@ from typing import Optional, Callable, Set, List, Dict, Tuple
 
 from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
+from idlenext.core.formatting import strip_trailing_whitespace
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import Completer, Completion
@@ -1303,6 +1304,20 @@ class CodeEditor(ttk.Frame):
         if had_selection:
             self.text.tag_remove("sel", "1.0", "end")
             self.text.tag_add("sel", f"{start_line}.0", f"{end_line}.end")
+
+    def strip_trailing_whitespace(self) -> None:
+        """Remove trailing spaces and tabs from every line as one undo step.
+
+        Only the trailing characters are deleted, so line numbers and the
+        cursor's line do not change.
+        """
+        last = int(self.text.index("end-1c").split('.')[0])
+        with self._undo_group():
+            for n in range(1, last + 1):
+                body = self.text.get(f"{n}.0", f"{n}.end")
+                stripped = strip_trailing_whitespace([body])[0]
+                if stripped != body:
+                    self.text.delete(f"{n}.{len(stripped)}", f"{n}.end")
 
     # Public API
 

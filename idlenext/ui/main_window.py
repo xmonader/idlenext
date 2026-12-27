@@ -230,6 +230,11 @@ class MainWindow(ttk.Frame):
         edit_menu.add_command(label="Dedent", command=self._dedent, accelerator="Shift+Tab")
         edit_menu.add_command(label="Toggle comment", command=self._toggle_comment, accelerator="Ctrl+/")
 
+        # Format menu
+        format_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Format", menu=format_menu)
+        format_menu.add_command(label="Strip trailing whitespace", command=self._strip_trailing_whitespace)
+
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="View", menu=view_menu)
@@ -1071,6 +1076,11 @@ class MainWindow(ttk.Frame):
         if editor:
             editor.toggle_comment()
 
+    def _strip_trailing_whitespace(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.strip_trailing_whitespace()
+
     def _show_find(self) -> None:
         """Show find dialog."""
         editor = self._get_current_editor()
@@ -1805,6 +1815,8 @@ class MainWindow(ttk.Frame):
             Command("Go to symbol\u2026", "Jump to a symbol", "Ctrl+Shift+O", self._show_symbol_search, "Edit"),
             Command("Go to definition", "Jump to symbol definition", "F12", self._goto_definition, "Edit"),
             Command("Find references", "Find all references", "Shift+F12", self._find_references, "Edit"),
+            Command("Strip trailing whitespace", "Remove spaces and tabs at line ends", "",
+                    self._strip_trailing_whitespace, "Format"),
 
             # View commands
             Command("Toggle sidebar", "Show/hide file sidebar", "",
