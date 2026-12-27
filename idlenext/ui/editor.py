@@ -527,6 +527,16 @@ class CodeEditor(ttk.Frame):
         self._highlighter.current_line_enabled = pref("highlight_current_line")
         self._highlighter.highlight_current_line()
         self.diagnostics.refresh()
+        self.apply_tab_stops()
+
+    def apply_tab_stops(self) -> None:
+        """Draw a tab as tab_width columns of the current font.
+
+        The Text widget measures tab stops in pixels, so this runs again when
+        the width setting or the font size changes.
+        """
+        font = tkfont.Font(font=self.text.cget("font"))
+        self.text.configure(tabs=(font.measure("0") * self._tab_width(),))
 
     def _tab_width(self) -> int:
         width = self.settings.tab_width if self.settings else 4

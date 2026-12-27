@@ -1174,6 +1174,8 @@ class MainWindow(ttk.Frame):
         if width is None:
             return
         self.settings.set("tab_width", width)
+        for editor in self._editors.values():
+            editor.apply_tab_stops()
         self._show_indent_setting()
 
     def _show_indent_setting(self) -> None:
