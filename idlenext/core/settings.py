@@ -26,6 +26,8 @@ DEFAULT_SETTINGS = {
     "live_diagnostics": True,
     "show_whitespace": False,
     "show_minimap": False,
+    "show_code_context": False,
+    "code_context_max_lines": 10,
 
     # Theme
     "theme": "light",

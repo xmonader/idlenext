@@ -263,6 +263,10 @@ class MainWindow(ttk.Frame):
         self._minimap_var = tk.BooleanVar(master=self, value=self.settings.get("show_minimap"))
         view_menu.add_checkbutton(label="Show minimap", variable=self._minimap_var,
                                    command=self._toggle_minimap)
+        self._code_context_var = tk.BooleanVar(
+            master=self, value=bool(self.settings.get("show_code_context")))
+        view_menu.add_checkbutton(label="Code context", variable=self._code_context_var,
+                                   command=self._toggle_code_context)
         view_menu.add_separator()
         view_menu.add_command(label="Zen mode", command=self._toggle_zen_mode, accelerator="F11")
         view_menu.add_command(label="Command palette\u2026", command=self._show_command_palette, accelerator="Ctrl+Shift+P")
@@ -1817,6 +1821,8 @@ class MainWindow(ttk.Frame):
                     self._palette_toggle(self._debug_var, self._toggle_debug), "View"),
             Command("Toggle minimap", "Show/hide code minimap", "",
                     self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
+            Command("Toggle code context", "Show the enclosing block headers above the editor", "",
+                    self._palette_toggle(self._code_context_var, self._toggle_code_context), "View"),
             Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
             Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
@@ -1951,6 +1957,13 @@ class MainWindow(ttk.Frame):
             self._exit_zen_mode()
 
     # Minimap
+
+    def _toggle_code_context(self) -> None:
+        """Show/hide the code context bar in every editor, and remember the choice."""
+        show = self._code_context_var.get()
+        self.settings.set("show_code_context", show)
+        for editor in self._editors.values():
+            editor.show_code_context(show)
 
     def _toggle_minimap(self) -> None:
         """Toggle minimap visibility."""
