@@ -6,7 +6,7 @@ import queue
 import re
 import time
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from typing import Callable, Optional, Dict, List, Tuple
 
 from idlenext.core.settings import Settings
@@ -236,6 +236,9 @@ class MainWindow(ttk.Frame):
         format_menu.add_command(label="Strip trailing whitespace", command=self._strip_trailing_whitespace)
         format_menu.add_command(label="Tabify region", command=self._tabify_region)
         format_menu.add_command(label="Untabify region", command=self._untabify_region)
+        format_menu.add_separator()
+        format_menu.add_command(label="Toggle tabs", command=self._toggle_tabs)
+        format_menu.add_command(label="New indent width\u2026", command=self._change_indent_width)
 
         # View menu
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -1093,6 +1096,22 @@ class MainWindow(ttk.Frame):
         if editor:
             editor.untabify_region()
 
+    def _toggle_tabs(self) -> None:
+        self.settings.set("use_tabs", not self.settings.get("use_tabs", False))
+        self._show_indent_setting()
+
+    def _change_indent_width(self) -> None:
+        width = simpledialog.askinteger(
+            "Indent width", "New indent width (2-16)", parent=self,
+            initialvalue=self.settings.tab_width, minvalue=2, maxvalue=16)
+        if width is None:
+            return
+        self.settings.set("tab_width", width)
+        self._show_indent_setting()
+
+    def _show_indent_setting(self) -> None:
+        self.status_bar.set_indent(bool(self.settings.get("use_tabs", False)), self.settings.tab_width)
+
     def _show_find(self) -> None:
         """Show find dialog."""
         editor = self._get_current_editor()
@@ -1831,6 +1850,8 @@ class MainWindow(ttk.Frame):
                     self._strip_trailing_whitespace, "Format"),
             Command("Tabify region", "Convert leading spaces to tabs", "", self._tabify_region, "Format"),
             Command("Untabify region", "Expand tabs to spaces", "", self._untabify_region, "Format"),
+            Command("Toggle tabs", "Indent with tabs or spaces", "", self._toggle_tabs, "Format"),
+            Command("New indent width\u2026", "Change the indent width", "", self._change_indent_width, "Format"),
 
             # View commands
             Command("Toggle sidebar", "Show/hide file sidebar", "",

@@ -59,3 +59,30 @@ def test_format_menu_tabify_and_untabify_entries_exist(env):
     assert ed.get_text() == "\t\tx\n"
     invoke_menu(win, "Untabify region")
     assert ed.get_text() == "        x\n"
+
+
+def test_toggle_tabs_flips_the_setting_and_the_status_bar(env):
+    root, win = env
+    invoke_menu(win, "Toggle tabs")
+    assert win.settings.get("use_tabs") is True
+    assert win.status_bar.indent_var.get() == "Tabs: 4"
+    invoke_menu(win, "Toggle tabs")
+    assert win.settings.get("use_tabs") is False
+    assert win.status_bar.indent_var.get() == "Spaces: 4"
+
+
+def test_new_indent_width_sets_tab_width_and_status_bar(env, monkeypatch):
+    from tkinter import simpledialog
+    root, win = env
+    monkeypatch.setattr(simpledialog, "askinteger", lambda *a, **k: 2)
+    invoke_menu(win, "New indent width\u2026")
+    assert win.settings.tab_width == 2
+    assert win.status_bar.indent_var.get() == "Spaces: 2"
+
+
+def test_new_indent_width_cancel_keeps_the_width(env, monkeypatch):
+    from tkinter import simpledialog
+    root, win = env
+    monkeypatch.setattr(simpledialog, "askinteger", lambda *a, **k: None)
+    invoke_menu(win, "New indent width\u2026")
+    assert win.settings.tab_width == 4
