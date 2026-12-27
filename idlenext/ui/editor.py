@@ -9,6 +9,7 @@ from tkinter import ttk
 from contextlib import contextmanager
 from typing import Optional, Callable, Set, List, Dict, Tuple
 
+from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
@@ -131,7 +132,7 @@ class LineNumbers(tk.Canvas):
         first_line = int(self.text_widget.index("@0,0").split('.')[0])
         last_line = int(self.text_widget.index(
             f"@0,{self.text_widget.winfo_height()}").split('.')[0])
-        total_lines = int(self.text_widget.index('end-1c').split('.')[0])
+        total_lines = int(self.text_widget.index('end').split('.')[0]) - 1
 
         width = self._gutter_width(total_lines)
         if width != self._width:
@@ -258,6 +259,9 @@ class CodeEditor(ttk.Frame):
         self._on_cursor_move: Optional[Callable[[int, int], None]] = None
         self._on_lines_changed: Optional[Callable[[int, int], None]] = None
         self._suppress_lines_hook = False
+        # Why the heavy features are off for this text (None: all on); see core/large_file.py
+        self.plain_reason: Optional[str] = None
+        self._minimap_wanted = False
 
         # Get theme
         theme_name = settings.theme if settings else "light"
@@ -403,7 +407,10 @@ class CodeEditor(ttk.Frame):
         self.line_numbers.redraw()
 
     def show_minimap(self, show: bool = True) -> None:
-        """Show or hide the minimap."""
+        """Show or hide the minimap (it stays hidden while the text is large)."""
+        self._minimap_wanted = show
+        if show and self.plain_reason:
+            return
         if show and not self._minimap_visible:
             self.minimap.grid(row=0, column=2, sticky="ns")
             self._minimap_visible = True
@@ -598,7 +605,12 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<MouseWheel>", self._on_mousewheel)
         self.text.bind("<Button-4>", self._on_mousewheel)
         self.text.bind("<Button-5>", self._on_mousewheel)
-        self.text.bind("<Configure>", lambda e: self.line_numbers.redraw())
+        self.text.bind("<Configure>", self._on_text_configure)
+
+    def _on_text_configure(self, event) -> None:
+        self.line_numbers.redraw()
+        if self.plain_reason:
+            self._highlighter.schedule_highlight()  # the window grew: colour the new lines
 
     def _install_lines_proxy(self) -> None:
         """Intercept Tk text insert/delete to report line-count changes.
@@ -1149,6 +1161,8 @@ class CodeEditor(ttk.Frame):
         auto_on = self.settings.get("auto_complete", True) if self.settings else False
         if not (explicit or auto_on or self._completion_popup.is_visible()):
             return ""
+        if self.plain_reason:
+            return ""
 
         pos = self.text.index("insert")
         line, col = map(int, pos.split('.'))  # line is 1-based, col is 0-based (what Jedi needs)
@@ -1304,6 +1318,7 @@ class CodeEditor(ttk.Frame):
     def set_text(self, content: str, keep_cursor: bool = False) -> None:
         """Set text content; the cursor goes to the top unless keep_cursor."""
         self._cancel_snippet()
+        self._set_plain_mode(plain_mode_reason(content))
         self._suppress_lines_hook = True
         # The insert mark has right gravity: inserting at "1.0" would drag it
         # to the end of the new text, so it is repositioned explicitly.
@@ -1328,6 +1343,16 @@ class CodeEditor(ttk.Frame):
         self._highlighter.highlight_all()
         self.line_numbers.redraw()
         self.diagnostics.reset()
+
+    def _set_plain_mode(self, reason: Optional[str]) -> None:
+        """Switch the size-dependent features off (reason) or back on (None)."""
+        self.plain_reason = reason
+        self._highlighter.window_only = bool(reason)
+        if reason:
+            self.minimap.grid_remove()
+            self._minimap_visible = False
+        else:
+            self.show_minimap(self._minimap_wanted)
 
     @property
     def edit_version(self) -> int:

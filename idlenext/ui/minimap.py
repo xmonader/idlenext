@@ -122,8 +122,13 @@ class Minimap(tk.Canvas):
             self._pending_update = None
         super().destroy()
 
+    # Longest stretch of a line that is read: more than fits in the strip anyway
+    MAX_LINE_CHARS = 400
+
     def _line_text(self, line: int) -> str:
-        return self.text_widget.get(f"{line}.0", f"{line}.end")
+        """The start of a line, cut so a huge line costs no more than a short one."""
+        text = self.text_widget.get(f"{line}.0", f"{line}.0+{self.MAX_LINE_CHARS}c")
+        return text.split("\n", 1)[0]
 
     def update(self) -> None:
         """Redraw the minimap now (prefer schedule_update for frequent calls).

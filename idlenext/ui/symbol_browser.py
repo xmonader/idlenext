@@ -352,6 +352,7 @@ class SymbolBrowser(ttk.Frame):
 
         self._on_symbol_select = on_symbol_select
         self._symbols: List[Symbol] = []
+        self._empty_message = ""
         self._extractor = SymbolExtractor()
         self._node_to_symbol: Dict[str, Symbol] = {}  # row id -> Symbol (visible rows)
         self._rows: List[_Row] = []
@@ -406,7 +407,8 @@ class SymbolBrowser(ttk.Frame):
         self.scrollbar = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
         self.scrollbar.pack(side="right", fill="y")
         self.text.configure(yscrollcommand=self._on_yscroll)
-        self.empty_label = tk.Label(self.text, text="No symbols", bd=0)
+        self.empty_label = tk.Label(self.text, text="No symbols", bd=0,
+                                    wraplength=180, justify="center")
 
     def _on_yscroll(self, lo: str, hi: str) -> None:
         """Drive the scrollbar; hide it while every row fits."""
@@ -553,6 +555,7 @@ class SymbolBrowser(ttk.Frame):
         Args:
             source: Python source code
         """
+        self._empty_message = ""
         self._symbols = self._extractor.extract(source)
         self._populate_tree(self.filter_var.get())
 
@@ -660,7 +663,8 @@ class SymbolBrowser(ttk.Frame):
             self.empty_label.place_forget()
         else:
             self.empty_label.configure(
-                text="No matching symbols" if self._filter_text else "No symbols")
+                text=self._empty_message
+                or ("No matching symbols" if self._filter_text else "No symbols"))
             self.empty_label.place(relx=0.5, rely=0.3, anchor="center")
 
     def _node_to_symbol_add(self, index: int, row: _Row) -> None:
@@ -817,8 +821,9 @@ class SymbolBrowser(ttk.Frame):
             self._apply_selection()
         self.text.see(f"{idx + 1}.0")
 
-    def clear(self) -> None:
-        """Clear all symbols."""
+    def clear(self, message: str = "") -> None:
+        """Clear all symbols; ``message`` replaces "No symbols" (e.g. why the outline is off)."""
+        self._empty_message = message
         self._symbols = []
         self._rows = []
         self._selected_key = None

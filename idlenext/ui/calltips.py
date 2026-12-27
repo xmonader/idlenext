@@ -66,7 +66,7 @@ class CalltipController:
     def _request(self) -> None:
         editor = self.editor
         completer = editor._completer
-        if not completer.has_jedi:
+        if not completer.has_jedi or editor.plain_reason:
             return
         pos = editor.text.index("insert")
         line, col = map(int, pos.split("."))

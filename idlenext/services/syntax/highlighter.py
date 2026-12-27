@@ -78,6 +78,8 @@ class SyntaxHighlighter:
         self.theme = theme or get_theme("light")
         self._pending_highlight = None
         self.current_line_enabled = True
+        # Large files: colour only the lines near the screen (see _highlight_window)
+        self.window_only = False
         self._compile_patterns()
         self._configure_tags()
 
@@ -156,6 +158,9 @@ class SyntaxHighlighter:
         start_idx = self.text.index(start)
         end_idx = self.text.index(end)
         if self.text.compare(start_idx, '>=', end_idx):
+            return
+        if self.window_only:
+            self._highlight_window(start_idx, end_idx)
             return
 
         # Tokenise from a safe line start (one not inside a multi-line string
@@ -241,6 +246,56 @@ class SyntaxHighlighter:
             # lastgroup is e.g. "keyword_9"; strip the _N suffix
             tag_name = match.lastgroup.rsplit('_', 1)[0]
             self.text.tag_add(tag_name, to_index(match.start()), to_index(match.end()))
+
+    # Large files: lines around the screen that are coloured, and the longest
+    # line that is tokenised (a longer one stays plain).
+    WINDOW_MARGIN_LINES = 20
+    WINDOW_MAX_LINE_CHARS = 2000
+    _TOKEN_TAGS = ('keyword', 'builtin', 'string', 'comment', 'number', 'operator',
+                   'decorator', 'class_name', 'function_name', 'parameter',
+                   'self_param', 'constant')
+
+    def _visible_lines(self) -> tuple:
+        top = int(self.text.index("@0,0").split('.')[0])
+        bottom = int(self.text.index(f"@0,{self.text.winfo_height()}").split('.')[0])
+        return top, bottom
+
+    def _highlight_window(self, start_idx: str, end_idx: str) -> None:
+        """Colour the requested lines that lie near the screen, reading only those.
+
+        Cost depends on the window, not on the file. Each line is tokenised on
+        its own text, so a triple-quoted string that began above the window is
+        not recognised, and a line over WINDOW_MAX_LINE_CHARS stays plain.
+        """
+        top, bottom = self._visible_lines()
+        total = int(self.text.index('end').split('.')[0]) - 1  # "end-1c" would walk a huge last line
+        first = max(int(start_idx.split('.')[0]), top - self.WINDOW_MARGIN_LINES, 1)
+        last = min(int(end_idx.split('.')[0]), bottom + self.WINDOW_MARGIN_LINES, total)
+        if first > last:
+            return
+        for tag in self._TOKEN_TAGS:
+            self.text.tag_remove(tag, f'{first}.0', f'{last}.end')
+        lines = []
+        for n in range(first, last + 1):
+            # Read one char past the limit: a newline inside it means the line is short
+            head = self.text.get(f'{n}.0', f'{n}.0+{self.WINDOW_MAX_LINE_CHARS + 1}c')
+            lines.append(head.split('\n', 1)[0] if '\n' in head else '')
+        content = '\n'.join(lines)
+        row, line_start = first, 0
+        for match in self._compiled_pattern.finditer(content):
+            tag_name = match.lastgroup.rsplit('_', 1)[0]
+            # Tokens (triple-quoted strings) may span lines: locate both ends
+            while True:
+                nxt = content.find('\n', line_start)
+                if nxt == -1 or nxt >= match.start():
+                    break
+                line_start = nxt + 1
+                row += 1
+            end_row = row + content.count('\n', match.start(), match.end())
+            end_col = (match.end() - (content.rfind('\n', 0, match.end()) + 1)
+                       if end_row > row else match.end() - line_start)
+            self.text.tag_add(tag_name, f'{row}.{match.start() - line_start}',
+                              f'{end_row}.{end_col}')
 
     def _safe_start_line(self, line: int) -> int:
         """Nearest line at or above `line` whose start is outside any string."""

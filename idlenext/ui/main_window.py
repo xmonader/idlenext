@@ -626,6 +626,7 @@ class MainWindow(ttk.Frame):
         editor.coding_cookie = loaded.cookie
         self._guard.adopt(editor, loaded.stamp)
         editor.set_text(loaded.text)
+        self._announce_plain_mode(editor)
 
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
         self._editors[tab_id] = editor
@@ -655,6 +656,10 @@ class MainWindow(ttk.Frame):
         self._update_symbol_browser()
 
         editor.focus()
+
+    def _announce_plain_mode(self, editor) -> None:
+        if editor.plain_reason:
+            self.status_bar.set_message(editor.plain_reason, 12000, kind="info")
 
     def _announce_mixed_newlines(self, filepath: str, newline: str) -> None:
         style = "CRLF" if newline == "\r\n" else "LF"
@@ -1291,7 +1296,9 @@ class MainWindow(ttk.Frame):
     def _update_symbol_browser(self) -> None:
         """Update the symbol browser with current editor content."""
         editor = self._get_current_editor()
-        if editor:
+        if editor and editor.plain_reason:
+            self.symbol_browser.clear("The outline is off for large files")
+        elif editor:
             source = editor.get_text()
             self.symbol_browser.update_symbols(source)
 
@@ -1729,6 +1736,7 @@ class MainWindow(ttk.Frame):
         editor.coding_cookie = loaded.cookie
         self._guard.adopt(editor, loaded.stamp)
         editor.set_text(loaded.text, keep_cursor=True)
+        self._announce_plain_mode(editor)
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)

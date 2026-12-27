@@ -76,6 +76,7 @@ class EditorDiagnostics:
     def enabled(self) -> bool:
         settings = self.editor.settings
         return (self._worker is not None
+                and not getattr(self.editor, "plain_reason", None)
                 and (settings is None or bool(settings.get("live_diagnostics", True)))
                 and is_python_path(self.editor.filepath))
 
