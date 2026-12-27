@@ -96,3 +96,16 @@ def test_format_menu_format_paragraph_entry_reflows(env):
     invoke_menu(win, "Format paragraph")
     assert all(len(line) <= 72 for line in ed.get_text().split("\n"))
     assert "\n" in ed.get_text().rstrip("\n")
+
+
+def test_format_menu_comment_out_and_uncomment_round_trip(env):
+    root, win = env
+    ed = win._get_current_editor()
+    ed.set_text("x = 1\ny = 2\n")
+    ed.text.edit_reset()
+    ed.text.tag_add("sel", "1.0", "2.end")
+    invoke_menu(win, "Comment out region")
+    assert ed.get_text() == "# x = 1\n# y = 2\n"
+    ed.text.tag_add("sel", "1.0", "2.end")
+    invoke_menu(win, "Uncomment region")
+    assert ed.get_text() == "x = 1\ny = 2\n"

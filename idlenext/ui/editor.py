@@ -12,7 +12,8 @@ from typing import Optional, Callable, Set, List, Dict, Tuple
 from idlenext.core.large_file import plain_mode_reason
 from idlenext.core.utils import next_line_indent
 from idlenext.core.formatting import (
-    FORMAT_WIDTH, format_block, paragraph_span, strip_trailing_whitespace, tabify_lines, untabify_lines,
+    FORMAT_WIDTH, comment_lines, format_block, paragraph_span, strip_trailing_whitespace,
+    tabify_lines, uncomment_lines, untabify_lines,
 )
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
@@ -1353,6 +1354,14 @@ class CodeEditor(ttk.Frame):
         """Expand tabs to spaces, using the tab width setting."""
         width = self._tab_width()
         self.transform_lines(lambda lines: untabify_lines(lines, width))
+
+    def comment_region(self) -> None:
+        """Comment out the selected lines, or the cursor line, with '# '."""
+        self.transform_lines(comment_lines)
+
+    def uncomment_region(self) -> None:
+        """Remove one comment marker from the selected lines, or the cursor line."""
+        self.transform_lines(uncomment_lines)
 
     def format_paragraph(self) -> None:
         """Reflow the selected lines, or the paragraph at the cursor, to FORMAT_WIDTH.

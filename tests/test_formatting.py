@@ -152,3 +152,28 @@ def test_editor_format_paragraph_reflows_cursor_paragraph_as_one_undo_step(ed):
     assert ed.get_text().endswith("\n\nnext paragraph stays\n")
     ed.undo()
     assert ed.get_text() == original
+
+
+from idlenext.core.formatting import comment_lines, uncomment_lines  # noqa: E402
+
+
+def test_comment_puts_marker_at_the_block_left_column():
+    assert comment_lines(["x = 1\n", "    y = 2\n"]) == ["# x = 1\n", "#     y = 2\n"]
+
+
+def test_comment_indents_with_the_code_and_skips_blank_lines():
+    assert comment_lines(["    a\n", "\n", "    b\n"]) == ["    # a\n", "\n", "    # b\n"]
+
+
+def test_uncomment_removes_one_marker_and_its_space():
+    assert uncomment_lines(["# a\n", "#   b\n", "    # c\n", "x\n"]) == [
+        "a\n", "  b\n", "    c\n", "x\n"]
+
+
+def test_uncomment_removes_marker_without_space():
+    assert uncomment_lines(["#x\n"]) == ["x\n"]
+
+
+def test_comment_then_uncomment_round_trips():
+    original = ["def f():\n", "    return 1\n", "\n"]
+    assert uncomment_lines(comment_lines(original)) == original

@@ -133,3 +133,28 @@ def format_block(lines: list[str], limit: int) -> list[str]:
     else:
         reflowed = _reflow_text("\n".join(lines[i:end]), limit).split("\n")
     return list(lines[:i]) + reflowed + list(lines[end:])
+
+
+def comment_lines(lines: list[str]) -> list[str]:
+    """Put '# ' at the block's left column on every non-blank line."""
+    code = [line for line in lines if not _is_blank(line)]
+    if not code:
+        return list(lines)
+    column = min(len(_INDENT.match(line).group()) for line in code)
+    return [line if _is_blank(line) else line[:column] + "# " + line[column:]
+            for line in lines]
+
+
+def uncomment_lines(lines: list[str]) -> list[str]:
+    """Remove one '# ' or '#' that starts each line's code column."""
+    result = []
+    for line in lines:
+        indent = len(_INDENT.match(line).group())
+        rest = line[indent:]
+        if rest.startswith("# "):
+            result.append(line[:indent] + rest[2:])
+        elif rest.startswith("#"):
+            result.append(line[:indent] + rest[1:])
+        else:
+            result.append(line)
+    return result

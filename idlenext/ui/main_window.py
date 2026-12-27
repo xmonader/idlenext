@@ -236,6 +236,8 @@ class MainWindow(ttk.Frame):
         format_menu.add_command(label="Strip trailing whitespace", command=self._strip_trailing_whitespace)
         format_menu.add_command(label="Tabify region", command=self._tabify_region)
         format_menu.add_command(label="Untabify region", command=self._untabify_region)
+        format_menu.add_command(label="Comment out region", command=self._comment_region)
+        format_menu.add_command(label="Uncomment region", command=self._uncomment_region)
         format_menu.add_separator()
         format_menu.add_command(label="Format paragraph", command=self._format_paragraph)
         format_menu.add_separator()
@@ -1098,6 +1100,16 @@ class MainWindow(ttk.Frame):
         if editor:
             editor.untabify_region()
 
+    def _comment_region(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.comment_region()
+
+    def _uncomment_region(self) -> None:
+        editor = self._get_current_editor()
+        if editor:
+            editor.uncomment_region()
+
     def _format_paragraph(self) -> None:
         editor = self._get_current_editor()
         if editor:
@@ -1857,6 +1869,8 @@ class MainWindow(ttk.Frame):
                     self._strip_trailing_whitespace, "Format"),
             Command("Tabify region", "Convert leading spaces to tabs", "", self._tabify_region, "Format"),
             Command("Untabify region", "Expand tabs to spaces", "", self._untabify_region, "Format"),
+            Command("Comment out region", "Comment out the selected lines with #", "", self._comment_region, "Format"),
+            Command("Uncomment region", "Remove one # from the selected lines", "", self._uncomment_region, "Format"),
             Command("Format paragraph", "Reflow the paragraph or comment block at the cursor", "", self._format_paragraph, "Format"),
             Command("Toggle tabs", "Indent with tabs or spaces", "", self._toggle_tabs, "Format"),
             Command("New indent width\u2026", "Change the indent width", "", self._change_indent_width, "Format"),
