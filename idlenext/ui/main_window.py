@@ -39,6 +39,7 @@ from idlenext.core import interpreters as ip
 from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
 from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
+from idlenext.ui.dialogs.shortcuts import KeyboardShortcutsDialog, shortcut_rows
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -314,6 +315,7 @@ class MainWindow(ttk.Frame):
         # Help menu
         help_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu.add_command(label="Keyboard shortcuts\u2026", command=self._show_shortcuts, accelerator="F1")
         help_menu.add_command(label="About IdleNext\u2026", command=self._show_about)
 
     def _create_layout(self) -> None:
@@ -470,6 +472,7 @@ class MainWindow(ttk.Frame):
 
         # View
         self.parent.bind("<F11>", lambda e: self._on_f11())
+        self.parent.bind("<F1>", lambda e: self._show_shortcuts())
         self.parent.bind("<Escape>", lambda e: self._exit_zen_mode_if_active())
 
         # Run/Debug
@@ -1335,6 +1338,10 @@ class MainWindow(ttk.Frame):
         """Show about dialog."""
         AboutDialog(self.parent)
 
+    def _show_shortcuts(self) -> None:
+        """Show every keyboard shortcut, read from the live menus and command palette."""
+        KeyboardShortcutsDialog(self.parent, shortcut_rows(self.menubar, self._get_all_commands()))
+
     # Symbol browser
 
     def _update_symbol_browser(self) -> None:
@@ -1884,6 +1891,7 @@ class MainWindow(ttk.Frame):
             Command("Regex tester\u2026", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
 
             # Help
+            Command("Keyboard shortcuts\u2026", "Show every keyboard shortcut", "F1", self._show_shortcuts, "Help"),
             Command("About IdleNext\u2026", "About IdleNext", "", self._show_about, "Help"),
         ]
 
