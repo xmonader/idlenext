@@ -71,7 +71,7 @@ def pump(root, cond, timeout=30.0):
 
 
 def x_lines(win):
-    return win.shell.text.get("1.0", "end").count("x" * 80)
+    return win.shell.full_text().count("x" * 80)
 
 
 def test_endless_output_stays_bounded_and_the_window_responsive(env):
@@ -119,13 +119,13 @@ def test_control_events_keep_their_place_between_large_outputs(env):
     win._open_file(str(p))
     win.breakpoint_manager.add(str(p), 3)
     win._start_debug()
-    shell = win.shell.text
+    shell = win.shell
     assert pump(root, lambda: win.debugger.is_running and win.debugger._session.paused)
-    assert pump(root, lambda: "A05999" in shell.get("1.0", "end"), 30), "output before the pause was lost"
-    assert "B00000" not in shell.get("1.0", "end")
+    assert pump(root, lambda: "A05999" in shell.full_text(), 30), "output before the pause was lost"
+    assert "B00000" not in shell.full_text()
     win._debug_continue()
-    assert pump(root, lambda: "[Debug session finished]" in shell.get("1.0", "end"), 60)
-    text = shell.get("1.0", "end")
+    assert pump(root, lambda: "[Debug session finished]" in shell.full_text(), 60)
+    text = shell.full_text()
     a = [text.index("A%05d" % i) for i in (0, 5999)]
     b = [text.index("B%05d" % i) for i in (0, 5999)]
     assert a[0] < a[1] < b[0] < b[1] < text.index("[Debug session finished]")

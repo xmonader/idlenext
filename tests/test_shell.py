@@ -190,7 +190,7 @@ def test_flood_output_is_bounded_and_ui_stays_responsive(root, shell, tmp_path):
     assert ticks > 10  # event loop kept turning while output streamed
     lines = int(shell.text.index("end-1c").split(".")[0])
     assert lines <= MAX_LINES + 5
-    assert f"line {MAX_LINES * 3 - 1}" in content(shell)
+    assert f"line {MAX_LINES * 3 - 1}" in shell.full_text()
 
 
 def test_reset_clears_state(root, shell):

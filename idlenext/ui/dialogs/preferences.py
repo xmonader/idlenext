@@ -20,6 +20,7 @@ INT_FIELDS = (
     ("sidebar_width", "Sidebar Width", 150, 500),
     ("shell_font_size", "Shell Font Size", 8, 72),
     ("shell_height", "Shell Height", 100, 500),
+    ("shell_squeeze_lines", "Squeeze Output Over", 10, 10000),
 )
 
 
@@ -151,6 +152,9 @@ class PreferencesDialog(Dialog):
         self._field("Font size", self._spin(self.shellfontsize_var, 8, 72, "shell_font_size"))
         self.shellheight_var = tk.StringVar(master=self, value=s.get("shell_height"))
         self._field("Panel height", self._spin(self.shellheight_var, 100, 500, "shell_height"))
+        self.squeeze_var = tk.StringVar(master=self, value=s.get("shell_squeeze_lines"))
+        self._field("Squeeze output over (lines)",
+                    self._spin(self.squeeze_var, 10, 10000, "shell_squeeze_lines"))
 
         self.error_var = tk.StringVar(master=self)
         self.error_label = ttk.Label(self.body, textvariable=self.error_var,
@@ -195,6 +199,7 @@ class PreferencesDialog(Dialog):
             "window_width": self.width_var, "window_height": self.height_var,
             "sidebar_width": self.sidebar_var, "shell_font_size": self.shellfontsize_var,
             "shell_height": self.shellheight_var,
+            "shell_squeeze_lines": self.squeeze_var,
         }
         out = {}
         for key, label, lo, hi in INT_FIELDS:
@@ -240,6 +245,7 @@ class PreferencesDialog(Dialog):
         self.settings.set("shell_font_family", self.shellfont_var.get(), save=False)
         self.settings.set("shell_font_size", ints["shell_font_size"], save=False)
         self.settings.set("shell_height", ints["shell_height"], save=False)
+        self.settings.set("shell_squeeze_lines", ints["shell_squeeze_lines"], save=False)
 
         # Save all at once
         try:
@@ -280,6 +286,7 @@ class PreferencesDialog(Dialog):
         self.shellfont_var.set(self.settings.get("shell_font_family"))
         self.shellfontsize_var.set(self.settings.get("shell_font_size"))
         self.shellheight_var.set(self.settings.get("shell_height"))
+        self.squeeze_var.set(self.settings.get("shell_squeeze_lines"))
 
         if self._on_apply:
             self._on_apply()
