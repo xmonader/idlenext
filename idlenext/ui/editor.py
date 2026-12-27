@@ -17,6 +17,7 @@ from idlenext.services.completion.completer import Completer, Completion
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui import design
+from idlenext.ui.code_context import CodeContextBar, DEFAULT_MAX_LINES
 from idlenext.ui.design import SP_1, SP_2, SP_3, SP_4
 from idlenext.ui.minimap import Minimap, _mix
 from idlenext.ui.calltips import CalltipController
@@ -306,6 +307,9 @@ class CodeEditor(ttk.Frame):
         self._cursor_sync_pending = False
         self._install_lines_proxy()
         self.apply_settings()
+        wanted = self.settings.get("show_code_context", False) \
+            if hasattr(self.settings, "get") else False
+        self.show_code_context(bool(wanted))
 
         # Focus the text widget
         self.text.focus_set()
@@ -340,6 +344,8 @@ class CodeEditor(ttk.Frame):
         self._h_scrollbar = ttk.Scrollbar(self._container, orient="horizontal",
                                            command=self.text.xview)
 
+        self.code_context = CodeContextBar(self, self._context_max_lines())
+        self._code_context_wanted = False
         self.minimap = Minimap(self._container, self.text, width=88)
         self.minimap.set_scroll_callback(self._on_minimap_scroll)
         self._minimap_visible = False
@@ -385,6 +391,7 @@ class CodeEditor(ttk.Frame):
 
         # Redraw line numbers
         self.line_numbers.redraw()
+        self.code_context.schedule()
 
         # Newly exposed lines may be stale/untagged
         self._highlighter.schedule_highlight()
@@ -398,6 +405,7 @@ class CodeEditor(ttk.Frame):
         self.text.yview(*args)
         self._highlighter.schedule_highlight()
         self.line_numbers.redraw()
+        self.code_context.schedule()
         if self._minimap_visible:
             self.minimap.schedule_update()
 
@@ -405,6 +413,7 @@ class CodeEditor(ttk.Frame):
         """Handle minimap click/drag to scroll."""
         self.text.yview_moveto(fraction)
         self.line_numbers.redraw()
+        self.code_context.schedule()
 
     def show_minimap(self, show: bool = True) -> None:
         """Show or hide the minimap (it stays hidden while the text is large)."""
@@ -418,6 +427,17 @@ class CodeEditor(ttk.Frame):
         elif not show and self._minimap_visible:
             self.minimap.grid_remove()
             self._minimap_visible = False
+
+    def _context_max_lines(self) -> int:
+        value = self.settings.get("code_context_max_lines", DEFAULT_MAX_LINES) \
+            if hasattr(self.settings, "get") else DEFAULT_MAX_LINES
+        return value if isinstance(value, int) and value > 0 else DEFAULT_MAX_LINES
+
+    def show_code_context(self, show: bool = True) -> None:
+        """Show or hide the block context bar (it stays off while the text is large)."""
+        self._code_context_wanted = show
+        self.code_context.max_lines = self._context_max_lines()
+        self.code_context.set_enabled(show and not self.plain_reason)
 
     def toggle_minimap(self) -> None:
         """Toggle minimap visibility."""
@@ -551,6 +571,7 @@ class CodeEditor(ttk.Frame):
             self.text.configure(font=design.font(self, "code"))
             self.line_numbers.set_font(design.font(self, "code_small"))
             self._apply_theme()
+            self.code_context.apply_theme()
         except tk.TclError:
             pass
 
@@ -782,6 +803,7 @@ class CodeEditor(ttk.Frame):
 
         # Update line numbers
         self.line_numbers.redraw()
+        self.code_context.invalidate()
 
         # Update minimap (debounced)
         if self._minimap_visible:
@@ -1348,6 +1370,7 @@ class CodeEditor(ttk.Frame):
         """Switch the size-dependent features off (reason) or back on (None)."""
         self.plain_reason = reason
         self._highlighter.window_only = bool(reason)
+        self.code_context.set_enabled(self._code_context_wanted and not reason)
         if reason:
             self.minimap.grid_remove()
             self._minimap_visible = False
