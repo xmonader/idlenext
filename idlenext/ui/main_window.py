@@ -40,6 +40,7 @@ from idlenext.ui.debug_panel import DebugPanel
 from idlenext.ui.breakpoint_menu import populate_breakpoint_menu, location
 from idlenext.ui.dialogs.breakpoint_condition import BreakpointConditionDialog
 from idlenext.ui.dialogs.run_arguments import ask_run_arguments
+from idlenext.ui.dialogs.shortcuts import KeyboardShortcutsDialog, shortcut_rows
 from idlenext.ui.symbol_browser import SymbolBrowser, SymbolSearchDialog, SymbolExtractor
 from idlenext.ui.dialogs import (
     FindReplaceDialog, PreferencesDialog, AboutDialog, GotoLineDialog, RegexTesterDialog,
@@ -49,6 +50,8 @@ from idlenext.ui.dialogs import (
 
 # The editor never shrinks below these sizes when panels are resized
 _MIN_EDITOR_WIDTH = 200
+# Same limits as the Font size field in Preferences (ui/dialogs/preferences.py).
+FONT_SIZE_MIN, FONT_SIZE_MAX = 8, 72
 _DEBUG_POLL_BUDGET = 0.025  # seconds of debugger events handled per timer tick
 _MIN_EDITOR_HEIGHT = 150
 
@@ -75,6 +78,8 @@ class MainWindow(ttk.Frame):
         self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
+        # Session zoom of the editor font; None shows the Preferences font size
+        self._zoom_size: Optional[int] = None
         # Sidebar width and shell height last applied, so a theme switch
         # does not undo a sash the user dragged
         self._applied_panel_sizes = (self.settings.get("sidebar_width"),
@@ -270,6 +275,10 @@ class MainWindow(ttk.Frame):
         view_menu.add_command(label="Next tab", command=lambda: self._cycle_tab(1), accelerator="Ctrl+Tab")
         view_menu.add_command(label="Previous tab", command=lambda: self._cycle_tab(-1), accelerator="Ctrl+Shift+Tab")
         view_menu.add_separator()
+        view_menu.add_command(label="Zoom in", command=self._zoom_in, accelerator="Ctrl+=")
+        view_menu.add_command(label="Zoom out", command=self._zoom_out, accelerator="Ctrl+-")
+        view_menu.add_command(label="Reset zoom", command=self._zoom_reset, accelerator="Ctrl+0")
+        view_menu.add_separator()
         view_menu.add_command(label="Preferences\u2026", command=self._show_preferences)
 
         # Tools menu
@@ -310,6 +319,7 @@ class MainWindow(ttk.Frame):
         # Help menu
         help_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu.add_command(label="Keyboard shortcuts\u2026", command=self._show_shortcuts, accelerator="F1")
         help_menu.add_command(label="About IdleNext\u2026", command=self._show_about)
 
     def _create_layout(self) -> None:
@@ -451,6 +461,10 @@ class MainWindow(ttk.Frame):
         self._bind_app("<Control-Shift-R>", lambda e: self._show_regex_tester())
         self._bind_app("<Control-Shift-F>", lambda e: self._show_search_in_files())
         self._bind_app("<Control-Shift-P>", lambda e: self._show_command_palette())
+        self._bind_app("<Control-equal>", lambda e: self._zoom_in())
+        self._bind_app("<Control-plus>", lambda e: self._zoom_in())
+        self._bind_app("<Control-minus>", lambda e: self._zoom_out())
+        self._bind_app("<Control-0>", lambda e: self._zoom_reset())
 
         self._tag_shell_shortcuts()
         self._shell_focused = False
@@ -462,6 +476,7 @@ class MainWindow(ttk.Frame):
 
         # View
         self.parent.bind("<F11>", lambda e: self._on_f11())
+        self.parent.bind("<F1>", lambda e: self._show_shortcuts())
         self.parent.bind("<Escape>", lambda e: self._exit_zen_mode_if_active())
 
         # Run/Debug
@@ -481,7 +496,7 @@ class MainWindow(ttk.Frame):
             self.parent,
             theme.appearance,
             code_family=self.settings.font_family,
-            code_size=self.settings.font_size,
+            code_size=self._editor_font_size(),
         )
 
         # Apply to all editors
@@ -497,6 +512,35 @@ class MainWindow(ttk.Frame):
     def _set_theme(self, theme_name: str) -> None:
         """Set and apply a new theme."""
         self.settings.theme = theme_name
+        self._apply_theme()
+
+    # Font zoom: per session, never saved. The Preferences font size is the base.
+
+    def _editor_font_size(self) -> int:
+        """The size the editor shows: the zoomed size, else the Preferences size."""
+        if self._zoom_size is not None:
+            return self._zoom_size
+        return self.settings.font_size
+
+    def _zoom_in(self) -> None:
+        """Make the editor font one point bigger, up to FONT_SIZE_MAX."""
+        self._set_zoom(self._editor_font_size() + 1)
+
+    def _zoom_out(self) -> None:
+        """Make the editor font one point smaller, down to FONT_SIZE_MIN."""
+        self._set_zoom(self._editor_font_size() - 1)
+
+    def _zoom_reset(self) -> None:
+        """Return the editor font to the Preferences font size."""
+        self._set_zoom(None)
+
+    def _set_zoom(self, size: Optional[int]) -> None:
+        """Show ``size`` in the editors (clamped to the Preferences range); None drops the zoom."""
+        if size is not None:
+            size = min(max(size, FONT_SIZE_MIN), FONT_SIZE_MAX)
+        if size == self._zoom_size:
+            return
+        self._zoom_size = size
         self._apply_theme()
 
     def _on_window_destroy(self, event) -> None:
@@ -1289,11 +1333,23 @@ class MainWindow(ttk.Frame):
 
     def _show_preferences(self) -> None:
         """Show preferences dialog."""
-        PreferencesDialog(self.parent, self.settings, on_apply=self._apply_theme)
+        before = self.settings.font_size
+        PreferencesDialog(self.parent, self.settings,
+                          on_apply=lambda: self._on_preferences_applied(before))
+
+    def _on_preferences_applied(self, font_size_before: int) -> None:
+        """A changed Preferences font size becomes the zoom base, so the zoom is dropped."""
+        if self.settings.font_size != font_size_before:
+            self._zoom_size = None
+        self._apply_theme()
 
     def _show_about(self) -> None:
         """Show about dialog."""
         AboutDialog(self.parent)
+
+    def _show_shortcuts(self) -> None:
+        """Show every keyboard shortcut, read from the live menus and command palette."""
+        KeyboardShortcutsDialog(self.parent, shortcut_rows(self.menubar, self._get_all_commands()))
 
     # Symbol browser
 
@@ -1818,6 +1874,9 @@ class MainWindow(ttk.Frame):
             Command("Toggle minimap", "Show/hide code minimap", "",
                     self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
             Command("Zen mode", "Toggle distraction-free mode", "F11", self._toggle_zen_mode, "View"),
+            Command("Zoom in", "Make the editor font bigger", "Ctrl+=", self._zoom_in, "View"),
+            Command("Zoom out", "Make the editor font smaller", "Ctrl+-", self._zoom_out, "View"),
+            Command("Reset zoom", "Reset the editor font to the default size", "Ctrl+0", self._zoom_reset, "View"),
             Command("Preferences\u2026", "Open preferences dialog", "", self._show_preferences, "View"),
 
             # Theme commands
@@ -1852,6 +1911,7 @@ class MainWindow(ttk.Frame):
             Command("Regex tester\u2026", "Open regex testing tool", "Ctrl+Shift+R", self._show_regex_tester, "Tools"),
 
             # Help
+            Command("Keyboard shortcuts\u2026", "Show every keyboard shortcut", "F1", self._show_shortcuts, "Help"),
             Command("About IdleNext\u2026", "About IdleNext", "", self._show_about, "Help"),
         ]
 
