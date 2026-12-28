@@ -608,6 +608,7 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Shift-Tab>", self._on_dedent_key)
         self.text.bind("<ISO_Left_Tab>", self._on_dedent_key)
         self._comment_sequences: List[str] = []
+        self._displaced: Dict[str, str] = {}
         self.set_comment_keys(["<Control-slash>"])
         install_shortcut_tag(self.text)
         # No editor meaning; keep Tk's delete-char / kill-line out of the editor,
@@ -1009,10 +1010,15 @@ class CodeEditor(ttk.Frame):
         return "break"
 
     def set_comment_keys(self, sequences: List[str]) -> None:
-        """Bind the Tk ``sequences`` to Toggle comment, replacing the previous ones."""
+        """Bind the Tk ``sequences`` to Toggle comment, replacing the previous ones.
+
+        A pattern that already had an editor binding (the Ctrl+K and Ctrl+D
+        swallow handlers, Ctrl+Space) gets it back when Toggle comment leaves.
+        """
         for seq in self._comment_sequences:
-            self.text.bind(seq, "")
+            self.text.bind(seq, self._displaced.pop(seq, ""))
         for seq in sequences:
+            self._displaced.setdefault(seq, self.text.bind(seq))
             self.text.bind(seq, self._on_toggle_comment_key)
         self._comment_sequences = list(sequences)
 

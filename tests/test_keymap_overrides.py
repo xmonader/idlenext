@@ -496,3 +496,30 @@ def test_unbinding_a_key_does_not_let_the_bare_key_fire_on_the_shifted_one(tmp_p
         win.shell.shutdown()
         root.destroy()
 
+
+def test_moving_toggle_comment_onto_ctrl_k_and_back_keeps_the_kill_line_swallow(tmp_path):
+    root, win = make_window(tmp_path)
+    try:
+        win._new_file()
+        editor = win._get_current_editor()
+
+        def press_ctrl_k():
+            editor.text.delete("1.0", "end")
+            editor.text.insert("1.0", "hello world\nsecond")
+            editor.text.mark_set("insert", "1.3")
+            editor.text.focus_force()
+            root.update()
+            editor.text.event_generate("<Control-k>")
+            root.update()
+            return editor.text.get("1.0", "end-1c")
+
+        assert press_ctrl_k() == "hello world\nsecond"
+        win.keymap.assign("toggle_comment", "Ctrl+K")
+        root.update()
+        assert press_ctrl_k().startswith("# hello world")
+        win.keymap.reset("toggle_comment")
+        root.update()
+        assert press_ctrl_k() == "hello world\nsecond"
+    finally:
+        win.shell.shutdown()
+        root.destroy()
