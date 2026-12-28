@@ -646,6 +646,8 @@ def test_banner_names_ctrl_c_and_ctrl_d(root, shell):
 
 def press_ctrl_d(root, shell):
     focus_text(root, shell)
+    # Ctrl+D ends a read that is pending; wait until the worker reports one.
+    wait_until(root, lambda: shell._reading is not None, 3)
     shell.text.event_generate("<Control-d>")
     root.update()
 
@@ -681,6 +683,65 @@ def test_ctrl_d_at_an_idle_prompt_sends_nothing_to_the_next_input(root, shell):
     assert wait_until(root, lambda: shell.is_running())
     type_line(shell, "ok")
     assert wait_until(root, lambda: "line ok" in content(shell))
+
+
+def test_ctrl_d_while_busy_but_not_reading_leaves_no_marker_for_the_next_run(root, shell):
+    shell.run_selection("import time\nprint('sleeping')\ntime.sleep(1.5)")
+    assert wait_until(root, lambda: "sleeping" in content(shell), 20)
+    assert shell._reading is None
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-d>")
+    assert wait_until(root, lambda: not shell.is_running(), 20)
+    shell.run_selection("print('line', input())")
+    assert wait_until(root, lambda: shell._reading is not None)
+    type_line(shell, "ok")
+    assert wait_until(root, lambda: "line ok" in content(shell))
+    assert "EOFError" not in content(shell)
+
+
+def test_ctrl_d_keeps_text_typed_but_not_sent(root, shell):
+    shell.run_selection("print('got', repr(input()))")
+    assert wait_until(root, lambda: shell._reading is not None)
+    shell.text.insert("end-1c", "half")
+    press_ctrl_d(root, shell)
+    assert shell._get_current_command() == "half"
+    assert shell._reading is not None
+    shell._on_return(None)
+    assert wait_until(root, lambda: "got 'half'" in content(shell))
+
+
+def test_stale_eof_marker_is_dropped_by_the_worker(root, shell):
+    # A marker naming a read that already ended must not end a later read.
+    shell.run_selection("print('a', input())\nprint('b', input())")
+    assert wait_until(root, lambda: shell._reading == 1)
+    type_line(shell, "one")
+    assert wait_until(root, lambda: shell._reading == 2)
+    shell._worker.send_eof(1)
+    type_line(shell, "two")
+    assert wait_until(root, lambda: "b two" in content(shell))
+    assert "EOFError" not in content(shell)
+
+
+def test_stdin_has_the_usual_text_file_surface(root, shell):
+    shell.run_selection(
+        "import sys\n"
+        "print(sys.stdin.name, sys.stdin.mode, sys.stdin.encoding, sys.stdin.isatty(),"
+        " sys.stdin.readable(), sys.stdin.closed, sys.stdin.buffer.name)\n"
+        "print('bin', sys.stdin.buffer.readline())\n"
+        "print('lines', [l for l in sys.stdin])\n"
+        "sys.stdin.close()")
+    assert wait_until(root, lambda: shell._reading is not None)
+    type_line(shell, "h\u00e9")
+    assert wait_until(root, lambda: "bin b'h\\xc3\\xa9\\n'" in content(shell))
+    assert wait_until(root, lambda: shell._reading is not None)
+    type_line(shell, "x")
+    type_line(shell, "y")
+    assert wait_until(root, lambda: shell._reading == 4)
+    press_ctrl_d(root, shell)
+    assert wait_until(root, lambda: "lines ['x\\n', 'y\\n']" in content(shell))
+    assert "<stdin> r utf-8 False True False <stdin>" in content(shell)
+    assert wait_until(root, lambda: not shell.is_running())
+    assert "Error" not in content(shell)
 
 
 def test_ctrl_c_works_when_the_ide_itself_started_with_sigint_ignored(root):

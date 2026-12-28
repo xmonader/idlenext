@@ -193,24 +193,49 @@ class _Stream:
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
 
-_EOF_LINE = "\x1eIDLENEXT-EOF\x1e\n"
+_EOF_PREFIX = "\x1eIDLENEXT-EOF "
 
 class _Stdin:
-    # The IDE feeds stdin whole lines. Ctrl+D sends _EOF_LINE, which ends one
-    # read like a terminal's end of file; the pipe stays open for the next.
+    # The IDE feeds stdin whole lines. Ctrl+D sends an end-of-file marker that
+    # ends one read like a terminal's end of file; the pipe stays open for the
+    # next. Each read first tells the IDE its number ("reading" frame) and the
+    # IDE's marker names the read it saw, so a marker that arrives after that
+    # read ended is dropped instead of ending a later one.
     encoding = "utf-8"
     errors = "replace"
-    closed = False
+    name = "<stdin>"
+    mode = "r"
+    newlines = None
+    line_buffering = False
     def __init__(self, raw):
-        self._raw = io.TextIOWrapper(raw, encoding="utf-8", errors="replace",
-                                     newline="\n")
+        self._raw = raw
+        self._reads = 0
         self._buf = ""
+        self._bbuf = b""
+        self.buffer = _StdinBuffer(self)
+    @property
+    def closed(self):
+        return False
+    def close(self):
+        pass
+    def _next_line(self):
+        # One raw line as bytes; b"" is end of file (marker or closed pipe).
+        self._reads += 1
+        n = self._reads
+        _emit("reading", n)
+        try:
+            while True:
+                line = self._raw.readline()
+                if line.startswith(_EOF_PREFIX.encode()) and line.endswith(b"\x1e\n"):
+                    if line == ("%s%d\x1e\n" % (_EOF_PREFIX, n)).encode():
+                        return b""
+                    continue
+                return line
+        finally:
+            _emit("reading", None)
     def readline(self, size=-1):
         if not self._buf:
-            line = self._raw.readline()
-            if line == _EOF_LINE:
-                line = ""
-            self._buf = line
+            self._buf = self._next_line().decode("utf-8", "replace")
         if size is None or size < 0:
             size = len(self._buf)
         out, self._buf = self._buf[:size], self._buf[size:]
@@ -234,14 +259,78 @@ class _Stdin:
         if not line:
             raise StopIteration
         return line
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        return False
     def flush(self):
         pass
     def isatty(self):
         return False
     def readable(self):
         return True
+    def writable(self):
+        return False
+    def seekable(self):
+        return False
     def fileno(self):
-        raise io.UnsupportedOperation("fileno")
+        return self._raw.fileno()
+
+class _StdinBuffer:
+    # The binary side (sys.stdin.buffer) reads through the same lines.
+    name = "<stdin>"
+    mode = "rb"
+    def __init__(self, text):
+        self._text = text
+    @property
+    def closed(self):
+        return False
+    def close(self):
+        pass
+    def readline(self, size=-1):
+        t = self._text
+        if not t._bbuf:
+            t._bbuf = t._next_line()
+        if size is None or size < 0:
+            size = len(t._bbuf)
+        out, t._bbuf = t._bbuf[:size], t._bbuf[size:]
+        return out
+    def read(self, size=-1):
+        parts, want = [], (None if size is None or size < 0 else size)
+        while want is None or want > 0:
+            piece = self.readline(-1 if want is None else want)
+            if not piece:
+                break
+            parts.append(piece)
+            if want is not None:
+                want -= len(piece)
+        return b"".join(parts)
+    read1 = read
+    def readlines(self, hint=-1):
+        return list(self)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        return False
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    def readable(self):
+        return True
+    def writable(self):
+        return False
+    def seekable(self):
+        return False
+    def fileno(self):
+        return self._text.fileno()
 
 sys.stdin = _Stdin(sys.stdin.buffer)
 
@@ -432,7 +521,7 @@ while True:
 """
 
 
-_EOF_MARK = "\x1eIDLENEXT-EOF\x1e\n"
+_EOF_MARK = "\x1eIDLENEXT-EOF %d\x1e\n"
 
 
 def _child_env(extra: Optional[dict] = None,
@@ -634,9 +723,13 @@ class _Proc:
         except (OSError, ValueError):
             return False
 
-    def send_eof(self) -> bool:
-        """End one stdin read of the worker (Ctrl+D). The pipe stays open."""
-        return self.send(_EOF_MARK)
+    def send_eof(self, read_number: int) -> bool:
+        """End the worker's stdin read number ``read_number`` (Ctrl+D).
+
+        The pipe stays open. A marker for a read that already ended is
+        dropped by the worker.
+        """
+        return self.send(_EOF_MARK % read_number)
 
     def close_stdin(self) -> None:
         try:
@@ -692,6 +785,8 @@ class PythonShell(ttk.Frame):
         # Ctrl+C is sent once the worker says it started the command; a press
         # before that waits here (see _on_interrupt).
         self._worker_started = False
+        # Number of the stdin read the worker is blocked in, or None.
+        self._reading: Optional[int] = None
         self._interrupt_wanted = False
         # External stdin owner (the debuggee): (send(text) -> bool, close())
         self._stdin_target: Optional[tuple] = None
@@ -1003,6 +1098,7 @@ class PythonShell(ttk.Frame):
         procs = [self._worker] if self._worker is not None else []
         self._worker = None
         self._worker_busy = False
+        self._reading = None
         for p in procs:
             p.kill()
         for p in procs:
@@ -1015,6 +1111,7 @@ class PythonShell(ttk.Frame):
             self._worker.kill()
             self._worker = None
             self._worker_busy = False
+            self._reading = None
             stopped = True
         if stopped:
             self._write("\n[Stopped]\n", "system")
@@ -1108,9 +1205,13 @@ class PythonShell(ttk.Frame):
             elif kind == "start":
                 if proc is self._worker:
                     self._on_worker_started(proc)
+            elif kind == "reading":
+                if proc is self._worker:
+                    self._reading = payload
             elif kind == "done":
                 if proc is self._worker:
                     self._worker_busy = False
+                    self._reading = None
                     self._worker_started = self._interrupt_wanted = False
                     self._show_prompt(continuation=bool(payload))
             elif kind == "ready":
@@ -1150,6 +1251,7 @@ class PythonShell(ttk.Frame):
         if proc is self._worker:
             self._worker = None
             self._worker_busy = False
+            self._reading = None
             self._worker_started = self._interrupt_wanted = False
             self._write(f"\n[Interpreter exited with code {rc}; "
                         f"it restarts on the next command]\n", "system")
@@ -1375,16 +1477,20 @@ class PythonShell(ttk.Frame):
         """Handle Ctrl+D: end the input of the running program.
 
         The debuggee's stdin is closed; the shell's own worker gets one end
-        of file on its stdin and keeps running. Nothing is sent while the
-        worker is idle, or the end of file would hit the next read.
+        of file for the read it is blocked in and keeps running. Nothing is
+        sent while the worker is idle or busy without reading, or the end of
+        file would hit a later read. Text typed but not yet sent stays in
+        the input line: press Return to send it, then Ctrl+D.
         """
         if self._stdin_target is not None:
             self._stdin_target[1]()
             return "break"
         if self._worker_busy and self._worker is not None:
-            self._worker.send_eof()
-            self._write("\n")
-            self._lock_input()
+            if self._reading is not None and not self._get_current_command():
+                self._worker.send_eof(self._reading)
+                self._reading = None
+                self._write("\n")
+                self._lock_input()
             return "break"
         return None
 
@@ -1468,6 +1574,7 @@ class PythonShell(ttk.Frame):
             self._worker.kill()
             self._worker = None
         self._worker_busy = False
+        self._reading = None
         if self._ensure_worker() is None:
             self._show_prompt()
             return
@@ -1531,6 +1638,7 @@ class PythonShell(ttk.Frame):
             self._worker.kill()
             self._worker = None
         self._worker_busy = False
+        self._reading = None
         self.clear()
         self._write("Interpreter reset.\n", "system")
         self._show_prompt()
