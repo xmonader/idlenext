@@ -23,6 +23,7 @@ from idlenext.core import interpreters as ip
 from idlenext.core.textio import read_text_file
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
+from idlenext.ui.editor import STATE_CONTROL, yields_to_app
 from idlenext.ui.shell_squeeze import DEFAULT_THRESHOLD, Squeezer
 
 
@@ -1333,8 +1334,10 @@ class PythonShell(ttk.Frame):
         """Get the current command being typed."""
         return self.text.get("prompt_end", "end-1c")
 
-    def _on_return(self, event) -> str:
+    def _on_return(self, event) -> Optional[str]:
         """Handle return key."""
+        if yields_to_app(self.text, event):
+            return None
         command = self._get_current_command()
 
         # Move cursor to end
@@ -1429,14 +1432,18 @@ class PythonShell(ttk.Frame):
     def _on_backspace(self, event) -> Optional[str]:
         """Backspace stops at the prompt; a selection is deleted by Tk, and
         the guard keeps the part above the prompt."""
+        if yields_to_app(self.text, event):
+            return None
         if self.text.tag_ranges("sel"):
             return None
         if self.text.compare("insert", "<=", "prompt_end"):
             return "break"
         return None
 
-    def _on_up(self, event) -> str:
+    def _on_up(self, event) -> Optional[str]:
         """Handle up arrow for history."""
+        if yields_to_app(self.text, event):
+            return None
         if self._history and self._history_index > 0:
             # Save current command if at end of history
             if self._history_index == len(self._history):
@@ -1447,8 +1454,10 @@ class PythonShell(ttk.Frame):
 
         return "break"
 
-    def _on_down(self, event) -> str:
+    def _on_down(self, event) -> Optional[str]:
         """Handle down arrow for history."""
+        if yields_to_app(self.text, event):
+            return None
         if self._history_index < len(self._history):
             self._history_index += 1
 
@@ -1465,9 +1474,11 @@ class PythonShell(ttk.Frame):
         self.text.insert("prompt_end", command)
         self.text.mark_set("insert", "end-1c")
 
-    def _on_interrupt(self, event) -> str:
+    def _on_interrupt(self, event) -> Optional[str]:
         """Handle Ctrl+C: copy a selection, else interrupt running code or
         cancel the input line."""
+        if yields_to_app(self.text, event, base=STATE_CONTROL):
+            return None
         if self.text.tag_ranges("sel"):
             self.copy()
         elif self._worker_busy and self._worker is not None:
@@ -1501,6 +1512,8 @@ class PythonShell(ttk.Frame):
         file would hit a later read. Text typed but not yet sent stays in
         the input line: press Return to send it, then Ctrl+D.
         """
+        if yields_to_app(self.text, event, base=STATE_CONTROL):
+            return None
         if self._stdin_target is not None:
             self._stdin_target[1]()
             return "break"
@@ -1513,8 +1526,10 @@ class PythonShell(ttk.Frame):
             return "break"
         return None
 
-    def _on_clear(self, event) -> str:
+    def _on_clear(self, event) -> Optional[str]:
         """Handle Ctrl+L to clear screen."""
+        if yields_to_app(self.text, event, base=STATE_CONTROL):
+            return None
         self.clear()
         return "break"
 

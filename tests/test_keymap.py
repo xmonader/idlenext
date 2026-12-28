@@ -100,3 +100,15 @@ def test_parse_key_refuses_tk_event_words_and_unknown_keysyms(text):
     ("Ctrl+7", "Ctrl+7"), ("Ctrl+Space", "Ctrl+Space"), ("Ctrl++", "Ctrl++")])
 def test_parse_key_accepts_real_keysyms(text, shown):
     assert normalize_key(text) == shown
+
+
+@pytest.mark.parametrize("text", ["Ctrl+Shift+/", "Alt+Shift+1", "Ctrl+Shift+;", "Ctrl+Alt+Shift+["])
+def test_shifted_punctuation_is_refused_because_the_keysym_changes(text):
+    assert "Shift changes" in KeyMap(overrides={}).problem("find", text)
+
+
+def test_shifted_letters_and_function_keys_are_still_accepted():
+    km = KeyMap(overrides={})
+    assert km.problem("find", "Ctrl+Shift+K") is None
+    assert km.problem("find", "Shift+F7") is None
+    assert km.problem("find", "Ctrl+?") is None

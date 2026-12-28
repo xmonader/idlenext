@@ -248,6 +248,53 @@ def install_shortcut_tag(widget: tk.Misc) -> None:
     widget.bindtags(tuple(tags))
 
 
+STATE_SHIFT, STATE_CONTROL = 0x1, 0x4
+# Alt is bit 0x20000 in Tk generally and Mod1 (0x8) in X11 key events; on
+# Windows 0x8 is Num Lock.
+_STATE_ALT = 0x20000 if sys.platform == "win32" else 0x20008
+_STATE_MODS = STATE_SHIFT | STATE_CONTROL | _STATE_ALT
+_TK_MOD_BITS = {"Shift": STATE_SHIFT, "Control": STATE_CONTROL, "Alt": _STATE_ALT}
+
+
+def yields_to_app(widget: tk.Misc, event, base: int = 0) -> bool:
+    """True if a widget key handler should step aside for an app shortcut.
+
+    Tk runs a widget's ``<Return>`` handler for Ctrl+Return and Alt+Return too.
+    A handler calls this first and returns None when it is True, so the app
+    shortcut bound to that exact key (on APP_SHORTCUT_TAG) runs instead.
+    ``base`` is the modifier state the handler's own pattern already has
+    (Ctrl for ``<Control-space>``). A key with no extra modifier, or one no
+    shortcut owns, keeps its editing behaviour.
+    """
+    if event is None:
+        return False
+    extra = event.state & _STATE_MODS & ~base
+    if not extra:
+        return False
+    for pattern in widget.bind_class(APP_SHORTCUT_TAG):
+        parts = pattern.strip("<>").split("-")
+        masks = [_TK_MOD_BITS[n] for n in parts[:-1] if n in _TK_MOD_BITS]
+        need = 0
+        for mask in masks:
+            need |= mask
+        if (parts[-1] == event.keysym and need & extra
+                and all(event.state & bit for bit in masks)):
+            return True
+    return False
+
+
+def yielding_handler(widget: tk.Misc, seq: str, func: Callable) -> Callable:
+    """Wrap ``func``, bound to Tk pattern ``seq`` on ``widget``, to step aside
+    for an app shortcut on the same key plus extra modifiers (see yields_to_app)."""
+    base = 0
+    for name in seq.strip("<>").split("-")[:-1]:
+        base |= _TK_MOD_BITS.get(name, 0)
+
+    def handler(event):
+        return None if yields_to_app(widget, event, base) else func(event)
+    return handler
+
+
 class CodeEditor(ttk.Frame):
     """Code editor widget with line numbers and syntax highlighting."""
 
@@ -936,8 +983,10 @@ class CodeEditor(ttk.Frame):
 
         return None
 
-    def _on_return(self, event) -> None:
+    def _on_return(self, event) -> Optional[str]:
         """Handle return key for auto-indent."""
+        if yields_to_app(self.text, event):
+            return None
         if self._completion_popup.is_visible():
             self._completion_popup.select_current()
             return "break"
@@ -964,8 +1013,10 @@ class CodeEditor(ttk.Frame):
         self.text.insert("insert", "\n" + indent)
         self.text.see("insert")
 
-    def _on_tab(self, event) -> None:
+    def _on_tab(self, event) -> Optional[str]:
         """Handle tab key."""
+        if yields_to_app(self.text, event):
+            return None
         if event is not None and event.state & 0x4:
             return None  # Ctrl+Tab belongs to the tab switcher
         if self._completion_popup.is_visible():
@@ -1000,6 +1051,8 @@ class CodeEditor(ttk.Frame):
         return "break"
 
     def _on_dedent_key(self, event) -> Optional[str]:
+        if yields_to_app(self.text, event, base=STATE_SHIFT):
+            return None
         if event.state & 0x4:
             return None  # Ctrl+Shift+Tab belongs to the tab switcher
         self.dedent_selection()
@@ -1019,13 +1072,15 @@ class CodeEditor(ttk.Frame):
             self.text.bind(seq, self._displaced.pop(seq, ""))
         for seq in sequences:
             self._displaced.setdefault(seq, self.text.bind(seq))
-            self.text.bind(seq, self._on_toggle_comment_key)
+            self.text.bind(seq, yielding_handler(self.text, seq, self._on_toggle_comment_key))
         self._comment_sequences = list(sequences)
 
     def _swallow_unless_app_key(self, seq: str):
         """A handler that stops key ``seq`` unless an app shortcut owns it."""
         def handler(event):
-            return None if self.text.bind_class(APP_SHORTCUT_TAG, seq) else "break"
+            if self.text.bind_class(APP_SHORTCUT_TAG, seq):
+                return None
+            return None if yields_to_app(self.text, event, STATE_CONTROL) else "break"
         return handler
 
     def _try_expand_snippet(self) -> bool:
@@ -1190,6 +1245,8 @@ class CodeEditor(ttk.Frame):
 
     def _on_backspace(self, event) -> Optional[str]:
         """Handle backspace for smart dedent."""
+        if yields_to_app(self.text, event):
+            return None
         if self.text.tag_ranges("sel"):
             return None  # default handling deletes the selection
         try:
@@ -1240,8 +1297,10 @@ class CodeEditor(ttk.Frame):
         # Period is already inserted (KeyRelease), trigger completion immediately
         self._trigger_completion(None)
 
-    def _on_ctrl_space(self, event) -> str:
+    def _on_ctrl_space(self, event) -> Optional[str]:
         """Explicit completion request: works even with auto-complete off."""
+        if yields_to_app(self.text, event, base=STATE_CONTROL):
+            return None
         return self._trigger_completion(event, explicit=True)
 
     def _on_text_click(self, event) -> None:

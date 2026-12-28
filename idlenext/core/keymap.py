@@ -313,6 +313,9 @@ class KeyMap:
             mods, key = parse_key(text)
         except ValueError as e:
             return str(e)
+        if "Shift" in mods and len(key) == 1 and not key.isalpha():
+            return (f"Shift changes {key} into another character, so {format_key(mods, key)} "
+                    "never fires. Press the shifted character itself (for example Ctrl+?).")
         if "Ctrl" not in mods and "Alt" not in mods and not is_function_key(key):
             return (f"{format_key(mods, key)} is needed for typing. "
                     "Add Ctrl or Alt, or use a function key (F1 to F24).")

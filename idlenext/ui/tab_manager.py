@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from idlenext.ui import design
+from idlenext.ui.editor import yielding_handler
 from idlenext.ui.widgets import Tooltip
 
 MAX_TITLE_CHARS = 24
@@ -524,7 +525,7 @@ class TabManager(ttk.Frame):
             return handler
         for step, sequences in ((1, self._cycle_keys[0]), (-1, self._cycle_keys[1])):
             for seq in sequences:
-                text.bind(seq, cycle(step))
+                text.bind(seq, yielding_handler(text, seq, cycle(step)))
 
     def set_cycle_keys(self, next_keys: List[str], previous_keys: List[str]) -> None:
         """Rebind next-tab and previous-tab to the Tk sequences given, in every open tab."""
