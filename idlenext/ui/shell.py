@@ -152,6 +152,8 @@ _WORKER_SRC = r"""
 import ast, builtins, code, io, json, os, signal, socket, sys, threading, tokenize, types
 _out = sys.stdout
 _lock = threading.Lock()
+_WORKER_GLOBALS = globals()
+_RUNCODE = code.InteractiveConsole.runcode.__code__
 _PREFIX = "\x1eIDLENEXT\x1e"
 
 # Ctrl+C reaches user code only while a command is being run. The IDE sends the
@@ -350,7 +352,24 @@ class _Console(code.InteractiveConsole):
     failed = False
     def showtraceback(self):
         self.failed = True
-        super().showtraceback()
+        # Drop every frame of this worker (runcode, the Ctrl+C handler, ...)
+        # so a traceback shows only the user's code. Re-raising puts one more
+        # worker frame in front, which the base class strips.
+        _, value, tb = sys.exc_info()
+        kept = []
+        while tb is not None:
+            frame = tb.tb_frame
+            if (frame.f_globals is not _WORKER_GLOBALS
+                    and frame.f_code is not _RUNCODE):
+                kept.append(tb)
+            tb = tb.tb_next
+        chain = None
+        for t in reversed(kept):
+            chain = types.TracebackType(chain, t.tb_frame, t.tb_lasti, t.tb_lineno)
+        try:
+            raise value.with_traceback(chain)
+        except BaseException:
+            super().showtraceback()
     def showsyntaxerror(self, *args, **kwargs):
         self.failed = True
         super().showsyntaxerror(*args, **kwargs)

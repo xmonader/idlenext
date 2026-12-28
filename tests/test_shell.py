@@ -744,6 +744,17 @@ def test_stdin_has_the_usual_text_file_surface(root, shell):
     assert "Error" not in content(shell)
 
 
+def test_ctrl_c_traceback_shows_no_worker_frames(root, shell):
+    shell.run_selection("import time\nprint('started')\ntime.sleep(30)")
+    assert wait_until(root, lambda: "started" in content(shell), 30)
+    shell._on_interrupt(None)
+    assert wait_until(root, lambda: not shell.is_running(), 15)
+    text = content(shell)
+    assert "KeyboardInterrupt" in text
+    assert "_on_sigint" not in text and "<string>" not in text, text
+    assert "line 3, in <module>" in text
+
+
 def test_ctrl_c_works_when_the_ide_itself_started_with_sigint_ignored(root):
     # A parent that ignores SIGINT (nohup, a background job) passes that on to
     # child processes; the worker must still react to Ctrl+C.
