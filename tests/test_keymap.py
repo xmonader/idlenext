@@ -83,3 +83,20 @@ def test_every_bindable_command_has_a_handler_and_no_handler_is_orphaned(tmp_pat
     finally:
         win.shell.shutdown()
         root.destroy()
+
+
+@pytest.mark.parametrize("text", [
+    "Ctrl+Key", "Ctrl+KeyPress", "Ctrl+Button", "Ctrl+Enter", "Ctrl+Motion",
+    "Ctrl+Destroy", "Ctrl+Any", "Alt+Double", "Ctrl+Shift", "Ctrl+Escapes",
+    "Ctrl+F25", "Ctrl+\u20ac", "Ctrl+Plus", "Ctrl+Key-a"])
+def test_parse_key_refuses_tk_event_words_and_unknown_keysyms(text):
+    with pytest.raises(ValueError):
+        parse_key(text)
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("ctrl+kp_add", "Ctrl+KP_Add"), ("Ctrl+prior", "Ctrl+PageUp"),
+    ("Ctrl+f12", "Ctrl+F12"), ("Alt+Print", "Alt+Print"), ("Ctrl+;", "Ctrl+;"),
+    ("Ctrl+7", "Ctrl+7"), ("Ctrl+Space", "Ctrl+Space"), ("Ctrl++", "Ctrl++")])
+def test_parse_key_accepts_real_keysyms(text, shown):
+    assert normalize_key(text) == shown

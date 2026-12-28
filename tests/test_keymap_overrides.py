@@ -370,12 +370,12 @@ def test_window_starts_with_saved_keys(tmp_path):
         root.destroy()
 
 
-def test_a_key_tk_rejects_is_ignored_at_startup(tmp_path, caplog):
+def test_an_unknown_key_name_is_ignored_at_startup(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         root, win = make_window(tmp_path, {"toggle_comment": "Ctrl+Bogus",
                                            "find": "Ctrl+Shift+K"})
     try:
-        assert "Tk rejects" in caplog.text
+        assert "not a key name" in caplog.text
         assert menu_accelerator(win, "Edit", "Toggle comment") == "Ctrl+/"
         assert menu_accelerator(win, "Edit", "Find\u2026") == "Ctrl+Shift+K"
         assert win.settings.get("key_bindings") == {"find": "Ctrl+Shift+K"}
@@ -430,3 +430,25 @@ def test_reset_resolves_a_clash_with_an_extra_key(tmp_path):
     km.assign("find", "Ctrl++", swap=True)
     km.reset("zoom_in")
     assert _no_two_commands_share_a_sequence(km) == {}
+
+
+def test_a_hand_edited_tk_event_word_does_not_break_cut(tmp_path):
+    # {"find": "Ctrl+Key"} used to bind <Control-Key>, which matched Ctrl+X.
+    root, win = make_window(tmp_path, {"find": "Ctrl+Key"})
+    try:
+        win._new_file()
+        editor = win._get_current_editor()
+        found = []
+        win._show_find = lambda: found.append(1)
+        editor.text.insert("1.0", "hello")
+        editor.text.tag_add("sel", "1.0", "end-1c")
+        editor.text.focus_force()
+        root.update()
+        editor.text.event_generate("<Control-x>")
+        root.update()
+        assert win.keymap.overrides == {}
+        assert found == []
+        assert editor.text.get("1.0", "end-1c") == ""
+    finally:
+        win.shell.shutdown()
+        root.destroy()

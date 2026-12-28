@@ -112,6 +112,17 @@ NAMED_KEYS = {
     "Up": "Up", "Down": "Down", "Left": "Left", "Right": "Right",
 }
 _NAMED_BY_LOWER = {name.lower(): name for name in NAMED_KEYS}
+# Other keysyms a key can have: the keypad and a few keys a capture can see.
+# Anything outside these, the named keys, F1 to F24, letters, digits and
+# CHAR_KEYSYMS is refused, so a Tk event word ("Key", "Button", "Enter",
+# "Motion", ...) can never become a binding.
+_OTHER_KEYSYMS = {name.lower(): name for name in (
+    *(f"KP_{n}" for n in "0123456789"),
+    "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Enter", "KP_Decimal",
+    "KP_Equal", "KP_Space", "KP_Tab", "KP_Insert", "KP_Delete", "KP_Home", "KP_End",
+    "KP_Prior", "KP_Next", "KP_Up", "KP_Down", "KP_Left", "KP_Right", "KP_Begin",
+    "Print", "Pause", "Menu", "Scroll_Lock")}
+_TK_ALIASES = {"prior": "PageUp", "next": "PageDown"}
 _FUNCTION_KEY = re.compile(r"F([1-9]|1[0-9]|2[0-4])$")
 
 
@@ -148,11 +159,17 @@ def parse_key(text: str) -> Tuple[Tuple[str, ...], str]:
         found.add(name)
     if len(key) == 1:
         key = key.upper()
+        if not (key.isascii() and key.isalnum()) and key not in CHAR_KEYSYMS:
+            raise ValueError(f"{key!r} is not a key name.")
     elif key.lower() in _NAMED_BY_LOWER:
         key = _NAMED_BY_LOWER[key.lower()]
-    elif re.fullmatch(r"[fF]\d+", key):
+    elif key.lower() in _TK_ALIASES:
+        key = _TK_ALIASES[key.lower()]
+    elif key.lower() in _OTHER_KEYSYMS:
+        key = _OTHER_KEYSYMS[key.lower()]
+    elif re.fullmatch(r"[fF]\d+", key) and is_function_key(key.upper()):
         key = key.upper()
-    if not re.fullmatch(r"[A-Za-z0-9_]+|[^\w\s]", key):
+    else:
         raise ValueError(f"{key!r} is not a key name.")
     return tuple(m for m in MODIFIERS if m in found), key
 
