@@ -183,7 +183,10 @@ def menu_accelerators(menu, path):
 def test_toplevel_bindings_unchanged(env):
     root, _ = env
     got = sorted(s for s in root.bind() if s not in ("<<AppearanceChanged>>", "<FocusIn>"))
-    assert got == TOPLEVEL_BINDINGS
+    # The app also binds do-nothing patterns for modifier variants of its keys
+    # (see shadow_sequences); the keys themselves must all still be there.
+    assert set(TOPLEVEL_BINDINGS) <= set(got)
+    assert len(got) > len(TOPLEVEL_BINDINGS)
 
 
 def test_shortcut_tag_keeps_every_binding_it_had(env):

@@ -210,6 +210,38 @@ def tk_sequences(text: str) -> List[str]:
     return seqs
 
 
+def shadow_sequences(owned: List[str]) -> List[str]:
+    """Tk patterns that would fire a pattern in ``owned`` only through extra modifiers.
+
+    Tk lets ``<F5>`` also match Shift+F5, and ``<Control-s>`` match Ctrl+Alt+S.
+    A key that no command owns would then run its neighbour's command, so the
+    app binds these patterns to do nothing. Patterns in ``owned`` are never
+    returned: a command that owns Shift+F5 keeps it.
+    """
+    extras = ("Control", "Alt", "Shift")
+
+    def split(seq: str):
+        parts = seq[1:-1].split("-")
+        mods = frozenset(p for p in parts[:-1] if p in extras)
+        return mods, parts[-1]
+
+    taken = {split(seq) for seq in owned}
+    found: Dict[Tuple[frozenset, str], str] = {}
+    for seq in owned:
+        mods, keysym = split(seq)
+        free = [m for m in extras if m not in mods]
+        for bits in range(1, 1 << len(free)):
+            added = {m for i, m in enumerate(free) if bits >> i & 1}
+            if "Shift" in added and (keysym == "ISO_Left_Tab"
+                                     or (len(keysym) == 1 and keysym.islower())):
+                continue  # X always sends Shift with ISO_Left_Tab; a letter's keysym changes with it
+            variant = (mods | added, keysym)
+            if variant in taken or variant in found:
+                continue
+            found[variant] = "<%s>" % "-".join([m for m in extras if m in variant[0]] + [keysym])
+    return list(found.values())
+
+
 class KeyMap:
     """The effective keys: the table's defaults with the user's overrides on top.
 

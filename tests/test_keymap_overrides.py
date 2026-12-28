@@ -452,3 +452,47 @@ def test_a_hand_edited_tk_event_word_does_not_break_cut(tmp_path):
     finally:
         win.shell.shutdown()
         root.destroy()
+
+
+def test_shadow_sequences_cover_extra_modifiers_but_not_owned_keys():
+    from idlenext.core.keymap import shadow_sequences
+    out = shadow_sequences(["<F5>", "<Shift-F5>", "<Control-s>"])
+    assert "<Shift-F5>" not in out and "<Control-Shift-F5>" in out
+    assert "<Alt-Shift-F5>" in out and "<Control-Alt-s>" in out
+    assert not any("Shift" in s and s.endswith("-s>") for s in out)
+    assert len(out) == len(set(out))
+    # X sends Shift together with ISO_Left_Tab, so that pattern must stay unshadowed
+    assert "<Control-Shift-ISO_Left_Tab>" not in shadow_sequences(["<Control-ISO_Left_Tab>"])
+
+
+def test_unbinding_a_key_does_not_let_the_bare_key_fire_on_the_shifted_one(tmp_path):
+    root, win = make_window(tmp_path)
+    try:
+        win._new_file()
+        root.update()
+        calls = []
+        win._run_or_debug = lambda: calls.append("run")
+        win._stop_debug = lambda: calls.append("stop")
+        win._goto_definition = lambda: calls.append("goto")
+        win._find_references = lambda: calls.append("refs")
+        editor = win._get_current_editor()
+        editor.text.focus_force()
+        root.update()
+        for seq, want in (("<Shift-F5>", "stop"), ("<Shift-F12>", "refs"), ("<F5>", "run")):
+            calls.clear()
+            editor.text.event_generate(seq)
+            root.update()
+            assert calls == [want], (seq, calls)
+        win.keymap.assign("stop_debug", "Ctrl+K")
+        win.keymap.assign("find_references", "Ctrl+J")
+        root.update()
+        for seq, want in (("<Shift-F5>", []), ("<Shift-F12>", []), ("<F5>", ["run"]),
+                          ("<Control-k>", ["stop"]), ("<Control-j>", ["refs"])):
+            calls.clear()
+            editor.text.event_generate(seq)
+            root.update()
+            assert calls == want, (seq, calls)
+    finally:
+        win.shell.shutdown()
+        root.destroy()
+

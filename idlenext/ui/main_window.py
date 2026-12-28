@@ -24,6 +24,7 @@ from idlenext.ui.editor_help import EditorHelp
 from idlenext.ui.code_navigation import CodeNavigation
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui.dialogs.key_capture import tk_accepts
+from idlenext.core.keymap import shadow_sequences
 from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
@@ -563,6 +564,11 @@ class MainWindow(ttk.Frame):
             for seq in self.keymap.sequences(command.id):
                 self._bind_app(seq, func, passthrough=passthrough)
                 self._bound_sequences.append(seq)
+        # A key nobody owns must not fall through to a bound key it extends
+        # (Tk matches <F5> on Shift+F5 too).
+        for seq in shadow_sequences(list(self._bound_sequences)):
+            self._bind_app(seq, lambda e: "break", passthrough=True)
+            self._bound_sequences.append(seq)
         self._bind_editor_keys()
 
     def _bind_editor_keys(self) -> None:
