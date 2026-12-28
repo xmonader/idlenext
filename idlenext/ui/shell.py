@@ -149,10 +149,22 @@ _ENV_PORT = "IDLENEXT_CMD_PORT"
 _ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
 
 _WORKER_SRC = r"""
-import ast, builtins, code, io, json, os, socket, sys, threading, tokenize, types
+import ast, builtins, code, io, json, os, signal, socket, sys, threading, tokenize, types
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
+
+# Ctrl+C reaches user code only while a command is being run. The IDE sends the
+# signal after it has seen this worker's "start" frame; a signal at any other
+# time (idle, starting up) is dropped instead of killing the worker. Setting
+# the handler here also covers a parent that started with SIGINT ignored.
+_active = False
+
+def _on_sigint(signum, frame):
+    if _active:
+        raise KeyboardInterrupt
+
+signal.signal(signal.SIGINT, _on_sigint)
 
 def _emit(kind, payload):
     with _lock:
@@ -334,9 +346,6 @@ def _run(cmd):
     if kind == "runfile":
         return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]],
                          cmd.get("encoding"))
-    if kind == "resetbuffer":
-        console.resetbuffer()
-        return None
     return False
 
 def _run_file(path, argv, encoding=None):
@@ -381,6 +390,24 @@ def _run_file(path, argv, encoding=None):
         _emit("stderr", "[Script exited with code %d]\n" % (code or 0))
     return False
 
+def _execute(cmd):
+    # Runs one command; never raises, so a late Ctrl+C cannot skip "done".
+    global _active
+    _active = True
+    try:
+        try:
+            _emit("start", None)
+            return bool(_run(cmd))
+        except SystemExit:
+            console.resetbuffer()
+            _emit("stderr", "SystemExit raised. Shell continues.\n")
+        except KeyboardInterrupt:
+            console.resetbuffer()
+            _emit("stderr", "KeyboardInterrupt\n")
+    except KeyboardInterrupt:
+        console.resetbuffer()
+    return False
+
 while True:
     try:
         line = _commands.readline()
@@ -391,18 +418,17 @@ while True:
             continue
     except (KeyboardInterrupt, ValueError):
         continue
-    try:
-        more = _run(cmd)
-    except SystemExit:
+    if cmd.get("cmd") == "resetbuffer":
         console.resetbuffer()
-        _emit("stderr", "SystemExit raised. Shell continues.\n")
-        more = False
-    except KeyboardInterrupt:
-        console.resetbuffer()
-        _emit("stderr", "KeyboardInterrupt\n")
-        more = False
-    if more is not None:
-        _emit("done", bool(more))
+        continue
+    more = _execute(cmd)
+    while True:
+        try:
+            _active = False
+            _emit("done", more)
+            break
+        except KeyboardInterrupt:
+            continue
 """
 
 
@@ -663,6 +689,10 @@ class PythonShell(ttk.Frame):
         self._current_command = ""
         self._worker: Optional[_Proc] = None
         self._worker_busy = False
+        # Ctrl+C is sent once the worker says it started the command; a press
+        # before that waits here (see _on_interrupt).
+        self._worker_started = False
+        self._interrupt_wanted = False
         # External stdin owner (the debuggee): (send(text) -> bool, close())
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
@@ -1075,9 +1105,13 @@ class PythonShell(ttk.Frame):
         for kind, payload, proc in chunks:
             if kind in ("stdout", "stderr"):
                 self._write_output("".join(payload), kind)
+            elif kind == "start":
+                if proc is self._worker:
+                    self._on_worker_started(proc)
             elif kind == "done":
                 if proc is self._worker:
                     self._worker_busy = False
+                    self._worker_started = self._interrupt_wanted = False
                     self._show_prompt(continuation=bool(payload))
             elif kind == "ready":
                 if proc is self._worker:
@@ -1091,6 +1125,13 @@ class PythonShell(ttk.Frame):
             self._schedule_pump(1)
         elif self._worker is not None:
             self._schedule_pump()
+
+    def _on_worker_started(self, proc: _Proc) -> None:
+        """The worker began the command: Ctrl+C now reaches its code."""
+        self._worker_started = True
+        if self._interrupt_wanted:
+            self._interrupt_wanted = False
+            proc.interrupt()
 
     def _on_worker_ready(self, payload) -> None:
         """The worker says which Python it really is; correct the banner."""
@@ -1109,6 +1150,7 @@ class PythonShell(ttk.Frame):
         if proc is self._worker:
             self._worker = None
             self._worker_busy = False
+            self._worker_started = self._interrupt_wanted = False
             self._write(f"\n[Interpreter exited with code {rc}; "
                         f"it restarts on the next command]\n", "system")
             self._show_prompt()
@@ -1213,6 +1255,7 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return False
         self._worker_busy = True
+        self._worker_started = self._interrupt_wanted = False
         if not worker.send_command(json.dumps(cmd) + "\n"):
             self._worker_busy = False
             self._write("Interpreter is not responding.\n", "stderr")
@@ -1307,7 +1350,10 @@ class PythonShell(ttk.Frame):
         if self.text.tag_ranges("sel"):
             self.copy()
         elif self._worker_busy and self._worker is not None:
-            self._worker.interrupt()
+            if self._worker_started:
+                self._worker.interrupt()
+            else:
+                self._interrupt_wanted = True
         else:
             if self._worker is not None:
                 self._worker.send_command(json.dumps({"cmd": "resetbuffer"}) + "\n")

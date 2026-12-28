@@ -681,3 +681,47 @@ def test_ctrl_d_at_an_idle_prompt_sends_nothing_to_the_next_input(root, shell):
     assert wait_until(root, lambda: shell.is_running())
     type_line(shell, "ok")
     assert wait_until(root, lambda: "line ok" in content(shell))
+
+
+def test_ctrl_c_works_when_the_ide_itself_started_with_sigint_ignored(root):
+    # A parent that ignores SIGINT (nohup, a background job) passes that on to
+    # child processes; the worker must still react to Ctrl+C.
+    import signal
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    s = PythonShell(root)
+    s.pack()
+    try:
+        s.run_selection("import time\nprint('started')\ntime.sleep(30)")
+        assert wait_until(root, lambda: "started" in content(s), 30)
+        s._on_interrupt(None)
+        assert wait_until(root, lambda: "KeyboardInterrupt" in content(s), 15)
+        assert wait_until(root, lambda: not s.is_running(), 15)
+    finally:
+        signal.signal(signal.SIGINT, old)
+        s.shutdown()
+
+
+def test_ctrl_c_before_the_worker_has_started_the_command_is_not_lost(root):
+    s = PythonShell(root)
+    s.pack()
+    try:
+        s.run_selection("import time\ntime.sleep(30)")
+        s._on_interrupt(None)  # the interpreter is still starting up
+        assert wait_until(root, lambda: "KeyboardInterrupt" in content(s), 30)
+        assert wait_until(root, lambda: not s.is_running(), 15)
+        assert "Interpreter exited" not in content(s)
+        type_line(s, "1 + 1")
+        assert wait_until(root, lambda: "\n2\n" in content(s))
+    finally:
+        s.shutdown()
+
+
+def test_a_stray_sigint_while_the_worker_is_idle_does_not_kill_it(root, shell):
+    shell.run_selection("print('up')")
+    assert wait_until(root, lambda: "up" in content(shell))
+    assert wait_until(root, lambda: not shell.is_running())
+    shell._worker.interrupt()
+    time.sleep(0.3)
+    type_line(shell, "2 + 2")
+    assert wait_until(root, lambda: "\n4\n" in content(shell))
+    assert "Interpreter exited" not in content(shell)
