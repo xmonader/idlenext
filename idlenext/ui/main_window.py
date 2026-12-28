@@ -1872,6 +1872,7 @@ class MainWindow(ttk.Frame):
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)
+            self._update_symbol_browser()
 
     def _on_search_result_select(self, filepath: str, line: int, column: int) -> None:
         """Handle search result selection."""
