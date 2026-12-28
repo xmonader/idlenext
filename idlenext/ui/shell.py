@@ -776,6 +776,7 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Down>", self._on_down)
         self.text.bind("<Control-c>", self._on_interrupt)
         self.text.bind("<Control-d>", self._on_eof)
+        self.text.bind("<<Copy>>", self._on_copy)
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
         self.text.bind("<<Paste>>", self._on_paste)
@@ -1312,6 +1313,16 @@ class PythonShell(ttk.Frame):
                 self._worker.send_command(json.dumps({"cmd": "resetbuffer"}) + "\n")
             self._write("\nKeyboardInterrupt\n", "stderr")
             self._show_prompt()
+        return "break"
+
+    def _on_copy(self, event) -> Optional[str]:
+        """Copy the selection; a squeezed block is copied as its full text."""
+        ranges = self.text.tag_ranges("sel")
+        if not ranges:
+            return None
+        text = self.squeezer.text_between(str(ranges[0]), str(ranges[-1]))
+        self.text.clipboard_clear()
+        self.text.clipboard_append(text)
         return "break"
 
     def _on_eof(self, event) -> Optional[str]:

@@ -172,3 +172,26 @@ def test_endless_print_loop_is_bounded_and_the_window_stays_responsive(
     assert max(gaps) < 1.0
     slow = sum(1 for g in gaps if g > 0.1)
     assert slow <= len(gaps) // 6
+
+
+def test_copying_a_selection_across_a_squeezed_block_keeps_its_full_text(root, shell):
+    run(root, shell, "print('before')\n" + PRINT_500 + "print('after')")
+    assert len(buttons(shell)) == 1
+    shell.text.tag_add("sel", "1.0", "end-1c")
+    root.clipboard_clear()
+    shell.copy()
+    root.update()
+    copied = root.clipboard_get()
+    assert copied == shell.full_text()
+    assert EXPECTED_500 in copied and "before" in copied and "after" in copied
+
+
+def test_ctrl_c_copies_the_squeezed_text_too(root, shell):
+    run(root, shell, PRINT_500)
+    shell.text.tag_add("sel", "1.0", "end-1c")
+    root.clipboard_clear()
+    shell.text.focus_force()
+    root.update()
+    shell.text.event_generate("<Control-c>")
+    root.update()
+    assert EXPECTED_500 in root.clipboard_get()

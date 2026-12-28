@@ -328,8 +328,12 @@ class Squeezer:
 
     def full_text(self) -> str:
         """The shell contents with every squeezed block written out in full."""
+        return self.text_between("1.0", "end-1c")
+
+    def text_between(self, start: str, end: str) -> str:
+        """The text from ``start`` to ``end`` with each squeezed block in full."""
         out = []
-        dump = self.text.dump("1.0", "end-1c", text=True, window=True)
+        dump = self.text.dump(start, end, text=True, window=True)
         by_button = {str(b.button): b for b in self.blocks}
         for kind, value, _index in dump:
             if kind == "text":
