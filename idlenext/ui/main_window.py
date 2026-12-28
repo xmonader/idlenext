@@ -23,6 +23,7 @@ from idlenext.services.diagnostics.analyzer import DiagnosticAnalyzer
 from idlenext.ui.editor_help import EditorHelp
 from idlenext.ui.code_navigation import CodeNavigation
 from idlenext.services.snippets.manager import SnippetManager
+from idlenext.ui.dialogs.key_capture import tk_accepts
 from idlenext.ui.editor import APP_SHORTCUT_TAG, CodeEditor, install_shortcut_tag
 from idlenext.ui.encoding_save import write_editor_text
 from idlenext.ui.external_changes import ExternalChangeGuard
@@ -546,12 +547,7 @@ class MainWindow(ttk.Frame):
 
     def _tk_accepts_sequence(self, seq: str) -> bool:
         """True if Tk accepts ``seq`` as an event pattern."""
-        try:
-            self.parent.bind_class("IdleNextKeyProbe", seq, lambda e: None)
-            self.parent.bind_class("IdleNextKeyProbe", seq, "")
-        except tk.TclError:
-            return False
-        return True
+        return tk_accepts(self.parent, seq)
 
     def _bind_keys(self) -> None:
         """Bind every key command in the key table (after unbinding what was bound before)."""

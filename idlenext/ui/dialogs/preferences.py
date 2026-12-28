@@ -4,9 +4,11 @@ import tkinter as tk
 from tkinter import ttk, font as tkfont
 from typing import Callable, Optional
 
+from idlenext.core.keymap import KeyMap
 from idlenext.core.settings import Settings
 from idlenext.services.syntax.themes import get_theme_names
 from idlenext.ui import design
+from idlenext.ui.dialogs.keys_page import KeysPage
 from idlenext.ui.widgets import Dialog
 
 
@@ -36,7 +38,7 @@ def parse_int_field(raw, label: str, lo: int, hi: int) -> int:
 
 
 class PreferencesDialog(Dialog):
-    """Preferences dialog: Appearance, Editor and Shell sections on one page."""
+    """Preferences dialog: a General page (Appearance, Editor, Shell) and a Keys page."""
 
     def __init__(self, parent, settings: Settings,
                  on_apply: Optional[Callable[[], None]] = None):
@@ -53,8 +55,15 @@ class PreferencesDialog(Dialog):
         self._original_theme = settings.get("theme")
         self._row = 0
         self._field_widgets: dict = {}
+        self.notebook = ttk.Notebook(self.body)
+        self.notebook.pack(side="top", fill="both", expand=True)
+        self._page = ttk.Frame(self.notebook, style="Dialog.TFrame", padding=design.SP_3)
+        self.notebook.add(self._page, text="General")
 
         self._create_widgets()
+        self._staged_keys = KeyMap(overrides=settings.keymap.overrides)
+        self.keys_page = KeysPage(self.notebook, self._staged_keys)
+        self.notebook.add(self.keys_page, text="Keys")
         self.add_buttons(("OK", self._ok),
                          [("Apply", self._apply), ("Cancel", self._cancel_dialog)],
                          cancel=self._cancel_dialog,
@@ -65,16 +74,16 @@ class PreferencesDialog(Dialog):
     # -- layout helpers ---------------------------------------------------
     def _section(self, title: str) -> None:
         top = design.SP_4 if self._row else 0
-        ttk.Label(self.body, text=title, style="DialogHeading.TLabel").grid(
+        ttk.Label(self._page, text=title, style="DialogHeading.TLabel").grid(
             row=self._row, column=0, columnspan=2, sticky="w", pady=(top, design.SP_1))
         self._row += 1
-        ttk.Separator(self.body, style="Dialog.TSeparator").grid(
+        ttk.Separator(self._page, style="Dialog.TSeparator").grid(
             row=self._row, column=0, columnspan=2, sticky="ew", pady=(0, design.SP_2))
         self._row += 1
 
     def _field(self, label: str, widget: tk.Misc, key: Optional[str] = None) -> None:
         if label:
-            ttk.Label(self.body, text=label, style="Dialog.TLabel").grid(
+            ttk.Label(self._page, text=label, style="Dialog.TLabel").grid(
                 row=self._row, column=0, sticky="w", padx=(0, design.SP_4), pady=3)
         widget.grid(row=self._row, column=1, sticky="w", pady=3)
         if key:
@@ -82,29 +91,29 @@ class PreferencesDialog(Dialog):
         self._row += 1
 
     def _spin(self, var: tk.StringVar, lo: int, hi: int, key: str, width: int = 7) -> ttk.Spinbox:
-        sp = ttk.Spinbox(self.body, from_=lo, to=hi, width=width, textvariable=var)
+        sp = ttk.Spinbox(self._page, from_=lo, to=hi, width=width, textvariable=var)
         self._field_widgets[key] = sp
         var.trace_add("write", lambda *a, k=key: self._clear_invalid(k))
         return sp
 
     def _check(self, text: str, var: tk.BooleanVar) -> ttk.Checkbutton:
-        return ttk.Checkbutton(self.body, text=text, variable=var, style="Dialog.TCheckbutton")
+        return ttk.Checkbutton(self._page, text=text, variable=var, style="Dialog.TCheckbutton")
 
     def _create_widgets(self) -> None:
         """Create dialog widgets."""
         s = self.settings
         families = sorted(tkfont.families(self))
-        self.body.columnconfigure(1, weight=1)
+        self._page.columnconfigure(1, weight=1)
 
         self._section("Appearance")
         self.theme_var = tk.StringVar(master=self, value=s.get("theme"))
-        self.theme_combo = ttk.Combobox(self.body, textvariable=self.theme_var, width=22,
+        self.theme_combo = ttk.Combobox(self._page, textvariable=self.theme_var, width=22,
                                         state="readonly", values=get_theme_names())
         self.theme_combo.bind("<<ComboboxSelected>>", lambda e: self._preview_theme())
         self._field("Theme", self.theme_combo)
         self.width_var = tk.StringVar(master=self, value=s.get("window_width"))
         self.height_var = tk.StringVar(master=self, value=s.get("window_height"))
-        size = ttk.Frame(self.body, style="Dialog.TFrame")
+        size = ttk.Frame(self._page, style="Dialog.TFrame")
         self._width_spin = ttk.Spinbox(size, from_=800, to=2560, width=6, textvariable=self.width_var)
         self._height_spin = ttk.Spinbox(size, from_=600, to=1440, width=6,
                                         textvariable=self.height_var)
@@ -121,7 +130,7 @@ class PreferencesDialog(Dialog):
 
         self._section("Editor")
         self.font_var = tk.StringVar(master=self, value=s.get("font_family"))
-        font_combo = ttk.Combobox(self.body, textvariable=self.font_var, width=22, values=families)
+        font_combo = ttk.Combobox(self._page, textvariable=self.font_var, width=22, values=families)
         self.font_var.trace_add("write", lambda *a: self._clear_invalid("font_family"))
         self._field("Font", font_combo, "font_family")
         self.fontsize_var = tk.StringVar(master=self, value=s.get("font_size"))
@@ -144,7 +153,7 @@ class PreferencesDialog(Dialog):
 
         self._section("Shell and run")
         self.shellfont_var = tk.StringVar(master=self, value=s.get("shell_font_family"))
-        shell_combo = ttk.Combobox(self.body, textvariable=self.shellfont_var, width=22,
+        shell_combo = ttk.Combobox(self._page, textvariable=self.shellfont_var, width=22,
                                    values=families)
         self.shellfont_var.trace_add("write", lambda *a: self._clear_invalid("shell_font_family"))
         self._field("Font", shell_combo, "shell_font_family")
@@ -159,13 +168,12 @@ class PreferencesDialog(Dialog):
         self.error_var = tk.StringVar(master=self)
         self.error_label = ttk.Label(self.body, textvariable=self.error_var,
                                      style="DialogError.TLabel", wraplength=360, justify="left")
-        self.error_label.grid(row=self._row, column=0, columnspan=2, sticky="w",
-                              pady=(design.SP_3, 0))
-        self._row += 1
+        self.error_label.pack(side="top", anchor="w", pady=(design.SP_3, 0))
 
     # -- validation (inline) ------------------------------------------------
     def _mark_invalid(self, key: str, message: str) -> None:
         self.error_var.set(message)
+        self.notebook.select(self._page)
         w = self._field_widgets.get(key)
         if w is not None:
             kind = w.winfo_class()  # TEntry / TSpinbox / TCombobox
@@ -247,6 +255,8 @@ class PreferencesDialog(Dialog):
         self.settings.set("shell_height", ints["shell_height"], save=False)
         self.settings.set("shell_squeeze_lines", ints["shell_squeeze_lines"], save=False)
 
+        self.settings.keymap.replace(self._staged_keys.overrides)
+
         # Save all at once
         try:
             self.settings.save()
@@ -287,6 +297,7 @@ class PreferencesDialog(Dialog):
         self.shellfontsize_var.set(self.settings.get("shell_font_size"))
         self.shellheight_var.set(self.settings.get("shell_height"))
         self.squeeze_var.set(self.settings.get("shell_squeeze_lines"))
+        self.keys_page.show_staged(self.settings.keymap.overrides)
 
         if self._on_apply:
             self._on_apply()
