@@ -406,3 +406,27 @@ def test_ctrl_k_is_still_harmless_in_the_editor_but_can_be_assigned(env):
     win._show_find = lambda: calls.append(1)
     press(root, ed.text, "<Control-k>")
     assert calls == [1]
+
+
+def _no_two_commands_share_a_sequence(km):
+    owners = {}
+    for command in km.commands():
+        for seq in km.sequences(command.id):
+            owners.setdefault(seq, []).append(command.id)
+    return {s: ids for s, ids in owners.items() if len(ids) > 1}
+
+
+def test_reset_never_leaves_two_commands_on_one_key(tmp_path):
+    km = Settings(tmp_path / "s.json").keymap
+    km.assign("zoom_in", "Ctrl+Shift+Z", swap=True)
+    km.reset("redo")
+    assert _no_two_commands_share_a_sequence(km) == {}
+    assert km.keys("redo") == ["Ctrl+Y", "Ctrl+Shift+Z"]
+    assert km.is_default("zoom_in")
+
+
+def test_reset_resolves_a_clash_with_an_extra_key(tmp_path):
+    km = Settings(tmp_path / "s.json").keymap
+    km.assign("find", "Ctrl++", swap=True)
+    km.reset("zoom_in")
+    assert _no_two_commands_share_a_sequence(km) == {}

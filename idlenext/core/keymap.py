@@ -301,11 +301,13 @@ class KeyMap:
         self._commit(self._clean(new, strict=True))
 
     def reset(self, command_id: str) -> None:
-        """Put the command back on its default key."""
+        """Put the command back on its default key, and any command on that key back to its own."""
         if command_id in self._overrides:
             new = dict(self._overrides)
             del new[command_id]
-            self._commit(self._clean(new, strict=True))
+            # The default key may now be taken by a command that was moved onto
+            # it; that command goes back to its own default (with a warning).
+            self._commit(self._clean(new))
 
     def reset_all(self) -> None:
         self._commit({})
