@@ -1346,13 +1346,35 @@ class CodeEditor(ttk.Frame):
         Only the trailing characters are deleted, so line numbers and the
         cursor's line do not change.
         """
-        last = int(self.text.index("end-1c").split('.')[0])
+        old = self.text.get("1.0", "end-1c").split("\n")
+        self._rewrite_lines(1, old, strip_trailing_whitespace(old))
+
+    def _rewrite_lines(self, first: int, old: List[str], new: List[str]) -> None:
+        """Replace lines ``first``.. (1-based) ``old`` by ``new`` (same count).
+
+        One delete and one insert cover the span from the first to the last
+        changed line, so the cost does not grow with a Tk call per line. The
+        cursor keeps its line and column (clamped) and the selection stays.
+        """
+        top, bottom = 0, len(old)
+        while top < bottom and old[top] == new[top]:
+            top += 1
+        while bottom > top and old[bottom - 1] == new[bottom - 1]:
+            bottom -= 1
+        if top == bottom:
+            return
+        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
+        sel = self.text.tag_ranges("sel")
+        sel_span = (str(sel[0]), str(sel[-1])) if sel else None
+        start, end = first + top, first + bottom - 1
         with self._undo_group():
-            for n in range(1, last + 1):
-                body = self.text.get(f"{n}.0", f"{n}.end")
-                stripped = strip_trailing_whitespace([body])[0]
-                if stripped != body:
-                    self.text.delete(f"{n}.{len(stripped)}", f"{n}.end")
+            self.text.delete(f"{start}.0", f"{end}.end")
+            self.text.insert(f"{start}.0", "\n".join(new[top:bottom]))
+        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
+        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        if sel_span:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", *sel_span)
 
     def transform_lines(self, transform: Callable[[List[str]], List[str]]) -> None:
         """Rewrite the selected lines, or the cursor line, through a line transform.
@@ -1362,17 +1384,8 @@ class CodeEditor(ttk.Frame):
         """
         start, end = self._affected_lines()
         had_selection = bool(self.text.tag_ranges("sel"))
-        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
-        old = [self.text.get(f"{n}.0", f"{n}.end") for n in range(start, end + 1)]
-        new = transform(old)
-        with self._undo_group():
-            for offset, (before, after) in enumerate(zip(old, new, strict=True)):
-                if before != after:
-                    n = start + offset
-                    self.text.delete(f"{n}.0", f"{n}.end")
-                    self.text.insert(f"{n}.0", after)
-        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
-        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        old = self.text.get(f"{start}.0", f"{end}.end").split("\n")
+        self._rewrite_lines(start, old, transform(old))
         if had_selection:
             self.text.tag_remove("sel", "1.0", "end")
             self.text.tag_add("sel", f"{start}.0", f"{end}.end")
