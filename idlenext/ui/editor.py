@@ -264,6 +264,10 @@ class CodeEditor(ttk.Frame):
         self._on_cursor_move: Optional[Callable[[int, int], None]] = None
         self._on_lines_changed: Optional[Callable[[int, int], None]] = None
         self._suppress_lines_hook = False
+        # Edit volume since plain mode was last decided; see _note_size.
+        self._edit_churn = 0
+        self._plain_recheck_due = False
+        self._on_plain_mode_changed: Optional[Callable[[], None]] = None
         # Why the heavy features are off for this text (None: all on); see core/large_file.py
         self.plain_reason: Optional[str] = None
         self._minimap_wanted = False
@@ -740,6 +744,7 @@ class CodeEditor(ttk.Frame):
         orig = self._text_orig
         try:
             self._note_edit(args)
+            self._note_size(args)
             if not self._on_lines_changed:
                 return ""
             if args[0] == "insert" and len(args) >= 3:
@@ -762,6 +767,49 @@ class CodeEditor(ttk.Frame):
         except (tk.TclError, ValueError):
             pass
         return ""
+
+    # Edit volume (characters inserted, 80 per line deleted) that makes the
+    # editor decide again whether the buffer is too big for the full features.
+    PLAIN_RECHECK_CHURN = 20_000
+
+    def _note_size(self, args) -> None:
+        """Count edit volume; a big paste or delete re-decides plain mode.
+
+        Only a running total is kept, so the whole text is scanned once per
+        PLAIN_RECHECK_CHURN characters of editing, never on each keystroke.
+        """
+        if args[0] == "insert" and len(args) >= 3:
+            self._edit_churn += sum(len(str(t)) for t in args[2::2])
+        elif args[0] == "delete" and len(args) >= 2:
+            call, orig = self.text.tk.call, self._text_orig
+            first = int(str(call(orig, "index", args[1])).split(".")[0])
+            last = int(str(call(orig, "index", args[2])).split(".")[0]) if len(args) > 2 else first
+            self._edit_churn += 1 + 80 * abs(last - first)
+        else:
+            return
+        if self._edit_churn >= self.PLAIN_RECHECK_CHURN:
+            self._edit_churn = 0
+            self._plain_recheck_due = True
+            self._after_idle_once("plain_mode", self._recheck_plain_mode)
+
+    def _recheck_plain_mode(self) -> None:
+        """Decide plain mode again for the text as it is now."""
+        if not self._plain_recheck_due:
+            return
+        self._plain_recheck_due = False
+        reason = plain_mode_reason(self.get_text())
+        was_plain = bool(self.plain_reason)
+        if reason == self.plain_reason:
+            return
+        self._set_plain_mode(reason)
+        if bool(reason) != was_plain:
+            self._highlighter.highlight_all()
+            if self._on_plain_mode_changed:
+                self._on_plain_mode_changed()
+
+    def set_plain_mode_callback(self, callback: Callable[[], None]) -> None:
+        """Set callback() fired when an edit switches the large-file features on or off."""
+        self._on_plain_mode_changed = callback
 
     def _note_edit(self, args) -> None:
         """Record the exact lines an insert/delete dirties for re-highlighting."""
@@ -827,6 +875,8 @@ class CodeEditor(ttk.Frame):
         """Debounced: re-tokenise the edited lines (extends to end of
         document by itself when string state below them changed)."""
         self._edit_hl_id = None
+        # A big paste must be judged before its lines are tokenised.
+        self._recheck_plain_mode()
         span, self._edit_span = self._edit_span, None
         if span is None:
             return
@@ -1447,6 +1497,7 @@ class CodeEditor(ttk.Frame):
     def set_text(self, content: str, keep_cursor: bool = False) -> None:
         """Set text content; the cursor goes to the top unless keep_cursor."""
         self._cancel_snippet()
+        self._edit_churn = 0
         self._set_plain_mode(plain_mode_reason(content))
         self._suppress_lines_hook = True
         # The insert mark has right gravity: inserting at "1.0" would drag it

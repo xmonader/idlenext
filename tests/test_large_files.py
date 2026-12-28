@@ -158,3 +158,72 @@ def test_window_highlighting_leaves_a_very_long_line_plain(root):
     hl.window_only = True
     hl.highlight_all()
     assert [str(i) for i in t.tag_ranges("number")] == ["1.4", "1.5", "3.4", "3.5"]
+
+
+def settle(root, editor, seconds=1.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        root.update()
+        time.sleep(0.01)
+
+
+def test_pasting_a_large_text_into_an_open_editor_enters_plain_mode(editor, root):
+    changes = []
+    editor.set_plain_mode_callback(lambda: changes.append(editor.plain_reason))
+    editor.set_text("x = 1\n")
+    assert editor.plain_reason is None
+    started = time.time()
+    editor.text.insert("1.0", "def f(a):\n    return a\n" * 20_000)
+    settle(root, editor)
+    assert editor.plain_reason and "Large file" in editor.plain_reason
+    assert changes and changes[0] == editor.plain_reason
+    assert tag_count(editor, "keyword") < 500  # only the lines near the screen
+    assert time.time() - started < 5
+
+
+def test_shrinking_a_large_buffer_leaves_plain_mode(editor, root):
+    changes = []
+    editor.set_text("x = 1\n" * (large_file.MAX_FEATURE_LINES + 1))
+    assert editor.plain_reason
+    editor.set_plain_mode_callback(lambda: changes.append(editor.plain_reason))
+    editor.text.delete("1.0", "end")
+    editor.text.insert("1.0", "def f():\n    pass\n")
+    settle(root, editor)
+    assert editor.plain_reason is None
+    assert changes == [None]
+    assert tag_count(editor, "keyword") == 2
+
+
+def test_typing_never_scans_the_whole_text(editor, root, monkeypatch):
+    editor.set_text("x = 1\n")
+    calls = []
+    real = large_file.plain_mode_reason
+    monkeypatch.setattr("idlenext.ui.editor.plain_mode_reason",
+                        lambda t: calls.append(1) or real(t))
+    for ch in "hello world, typing a line of code":
+        editor.text.insert("end-1c", ch)
+    settle(root, editor, 0.3)
+    assert calls == []
+
+
+def test_main_window_announces_and_clears_the_outline_after_a_big_paste(tmp_path):
+    from idlenext.core.settings import Settings
+    from idlenext.ui.main_window import MainWindow
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.geometry("1000x700")
+    win = MainWindow(root, Settings(tmp_path / "settings.json"))
+    try:
+        root.update()
+        win._new_file()
+        ed = win._get_current_editor()
+        ed.text.insert("1.0", "def f(a):\n    return a\n" * 20_000)
+        settle(root, ed)
+        assert ed.plain_reason
+        assert win.symbol_browser._symbols == []
+        assert "large" in win.symbol_browser._empty_message
+    finally:
+        win.shell.shutdown()
+        root.destroy()
