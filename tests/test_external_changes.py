@@ -217,3 +217,31 @@ def _click(root, label):
                 return True
         return False
     walk(root)
+
+
+def outline_names(win):
+    for _ in range(20):
+        win.parent.update()
+    return [s.name for s in win.symbol_browser._symbols]
+
+
+def test_reload_refreshes_the_outline(env, tmp_path):
+    root, win = env
+    path = tmp_path / "a.py"
+    open_file(win, path, "def small():\n    pass\n")
+    assert "small" in outline_names(win)
+    path.write_text("def other():\n    pass\n", encoding="utf-8")
+    win._reload_open_file(str(path), force=True)
+    assert outline_names(win) == ["other"]
+
+
+def test_reload_into_a_large_file_turns_the_outline_off(env, tmp_path):
+    root, win = env
+    path = tmp_path / "a.py"
+    open_file(win, path, "def small():\n    pass\n")
+    outline_names(win)
+    path.write_text("".join(f"def f{i}(a):\n    return a\n" for i in range(20000)),
+                    encoding="utf-8")
+    win._reload_open_file(str(path), force=True)
+    assert outline_names(win) == []
+    assert "large" in win.symbol_browser._empty_message

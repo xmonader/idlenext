@@ -745,6 +745,7 @@ class MainWindow(ttk.Frame):
             lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
+        editor.set_plain_mode_callback(lambda e=editor: self._on_plain_mode_changed(e))
         self.editor_help.attach(editor)
 
         editor.focus()
@@ -808,6 +809,7 @@ class MainWindow(ttk.Frame):
             lambda line, x, y: self._on_breakpoint_menu(tab_id, line, x, y))
         editor.set_lines_changed_callback(
             lambda start, delta, e=editor: self._on_lines_changed(e, start, delta))
+        editor.set_plain_mode_callback(lambda e=editor: self._on_plain_mode_changed(e))
         self.editor_help.attach(editor)
 
         # Update breakpoints display
@@ -821,6 +823,12 @@ class MainWindow(ttk.Frame):
         self._update_symbol_browser()
 
         editor.focus()
+
+    def _on_plain_mode_changed(self, editor) -> None:
+        """An edit made a buffer large (or small again): say so and redo the outline."""
+        self._announce_plain_mode(editor)
+        if editor is self._get_current_editor():
+            self._update_symbol_browser()
 
     def _announce_plain_mode(self, editor) -> None:
         if editor.plain_reason:
@@ -1273,6 +1281,8 @@ class MainWindow(ttk.Frame):
         if width is None:
             return
         self.settings.set("tab_width", width)
+        for editor in self._editors.values():
+            editor.apply_tab_stops()
         self._show_indent_setting()
 
     def _show_indent_setting(self) -> None:
@@ -1969,6 +1979,7 @@ class MainWindow(ttk.Frame):
         self.tab_manager.set_modified(tab_id, False)
         if editor is self._get_current_editor():
             self._refresh_file_info(editor)
+            self._update_symbol_browser()
 
     def _on_search_result_select(self, filepath: str, line: int, column: int) -> None:
         """Handle search result selection."""

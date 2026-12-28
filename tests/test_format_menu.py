@@ -109,3 +109,39 @@ def test_format_menu_comment_out_and_uncomment_round_trip(env):
     ed.text.tag_add("sel", "1.0", "2.end")
     invoke_menu(win, "Uncomment region")
     assert ed.get_text() == "x = 1\ny = 2\n"
+
+
+def count_edits(ed):
+    """Wrap the Text widget's delete and insert; returns the call counter."""
+    calls = []
+    for name in ("delete", "insert"):
+        original = getattr(ed.text, name)
+
+        def wrapper(*args, _o=original, _n=name, **kw):
+            calls.append(_n)
+            return _o(*args, **kw)
+        setattr(ed.text, name, wrapper)
+    return calls
+
+
+@pytest.mark.parametrize("command, expected_head", [
+    ("strip_trailing_whitespace", "def f0(a):\n    return a  # c\n"),
+    ("tabify_region", "def f0(a):   \n\treturn a  # c  \n"),
+    ("comment_region", "# def f0(a):   \n#     return a  # c  \n"),
+])
+def test_format_commands_on_many_lines_edit_the_text_in_a_constant_number_of_calls(env, command, expected_head):
+    root, win = env
+    ed = win._get_current_editor()
+    ed.set_text("".join(
+        "def f%d(a):   \n    return a  # c  \n" % i for i in range(3000)))
+    ed.text.tag_add("sel", "1.0", "end-1c")
+    ed.text.mark_set("insert", "7.3")
+    calls = count_edits(ed)
+    getattr(ed, command)()
+    assert len(calls) <= 2, calls
+    assert ed.get_text().startswith(expected_head)
+    assert ed.text.index("insert") == "7.3"
+    assert ed.text.tag_ranges("sel")
+    del ed.text.delete, ed.text.insert
+    win._undo()
+    assert ed.get_text().startswith("def f0(a):   \n    return a  # c  \n")

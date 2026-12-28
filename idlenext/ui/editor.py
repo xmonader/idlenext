@@ -264,6 +264,10 @@ class CodeEditor(ttk.Frame):
         self._on_cursor_move: Optional[Callable[[int, int], None]] = None
         self._on_lines_changed: Optional[Callable[[int, int], None]] = None
         self._suppress_lines_hook = False
+        # Edit volume since plain mode was last decided; see _note_size.
+        self._edit_churn = 0
+        self._plain_recheck_due = False
+        self._on_plain_mode_changed: Optional[Callable[[], None]] = None
         # Why the heavy features are off for this text (None: all on); see core/large_file.py
         self.plain_reason: Optional[str] = None
         self._minimap_wanted = False
@@ -527,6 +531,16 @@ class CodeEditor(ttk.Frame):
         self._highlighter.current_line_enabled = pref("highlight_current_line")
         self._highlighter.highlight_current_line()
         self.diagnostics.refresh()
+        self.apply_tab_stops()
+
+    def apply_tab_stops(self) -> None:
+        """Draw a tab as tab_width columns of the current font.
+
+        The Text widget measures tab stops in pixels, so this runs again when
+        the width setting or the font size changes.
+        """
+        font = tkfont.Font(font=self.text.cget("font"))
+        self.text.configure(tabs=(font.measure("0") * self._tab_width(),))
 
     def _tab_width(self) -> int:
         width = self.settings.tab_width if self.settings else 4
@@ -732,6 +746,7 @@ class CodeEditor(ttk.Frame):
         orig = self._text_orig
         try:
             self._note_edit(args)
+            self._note_size(args)
             if not self._on_lines_changed:
                 return ""
             if args[0] == "insert" and len(args) >= 3:
@@ -754,6 +769,49 @@ class CodeEditor(ttk.Frame):
         except (tk.TclError, ValueError):
             pass
         return ""
+
+    # Edit volume (characters inserted, 80 per line deleted) that makes the
+    # editor decide again whether the buffer is too big for the full features.
+    PLAIN_RECHECK_CHURN = 20_000
+
+    def _note_size(self, args) -> None:
+        """Count edit volume; a big paste or delete re-decides plain mode.
+
+        Only a running total is kept, so the whole text is scanned once per
+        PLAIN_RECHECK_CHURN characters of editing, never on each keystroke.
+        """
+        if args[0] == "insert" and len(args) >= 3:
+            self._edit_churn += sum(len(str(t)) for t in args[2::2])
+        elif args[0] == "delete" and len(args) >= 2:
+            call, orig = self.text.tk.call, self._text_orig
+            first = int(str(call(orig, "index", args[1])).split(".")[0])
+            last = int(str(call(orig, "index", args[2])).split(".")[0]) if len(args) > 2 else first
+            self._edit_churn += 1 + 80 * abs(last - first)
+        else:
+            return
+        if self._edit_churn >= self.PLAIN_RECHECK_CHURN:
+            self._edit_churn = 0
+            self._plain_recheck_due = True
+            self._after_idle_once("plain_mode", self._recheck_plain_mode)
+
+    def _recheck_plain_mode(self) -> None:
+        """Decide plain mode again for the text as it is now."""
+        if not self._plain_recheck_due:
+            return
+        self._plain_recheck_due = False
+        reason = plain_mode_reason(self.get_text())
+        was_plain = bool(self.plain_reason)
+        if reason == self.plain_reason:
+            return
+        self._set_plain_mode(reason)
+        if bool(reason) != was_plain:
+            self._highlighter.highlight_all()
+            if self._on_plain_mode_changed:
+                self._on_plain_mode_changed()
+
+    def set_plain_mode_callback(self, callback: Callable[[], None]) -> None:
+        """Set callback() fired when an edit switches the large-file features on or off."""
+        self._on_plain_mode_changed = callback
 
     def _note_edit(self, args) -> None:
         """Record the exact lines an insert/delete dirties for re-highlighting."""
@@ -819,6 +877,8 @@ class CodeEditor(ttk.Frame):
         """Debounced: re-tokenise the edited lines (extends to end of
         document by itself when string state below them changed)."""
         self._edit_hl_id = None
+        # A big paste must be judged before its lines are tokenised.
+        self._recheck_plain_mode()
         span, self._edit_span = self._edit_span, None
         if span is None:
             return
@@ -1352,13 +1412,35 @@ class CodeEditor(ttk.Frame):
         Only the trailing characters are deleted, so line numbers and the
         cursor's line do not change.
         """
-        last = int(self.text.index("end-1c").split('.')[0])
+        old = self.text.get("1.0", "end-1c").split("\n")
+        self._rewrite_lines(1, old, strip_trailing_whitespace(old))
+
+    def _rewrite_lines(self, first: int, old: List[str], new: List[str]) -> None:
+        """Replace lines ``first``.. (1-based) ``old`` by ``new`` (same count).
+
+        One delete and one insert cover the span from the first to the last
+        changed line, so the cost does not grow with a Tk call per line. The
+        cursor keeps its line and column (clamped) and the selection stays.
+        """
+        top, bottom = 0, len(old)
+        while top < bottom and old[top] == new[top]:
+            top += 1
+        while bottom > top and old[bottom - 1] == new[bottom - 1]:
+            bottom -= 1
+        if top == bottom:
+            return
+        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
+        sel = self.text.tag_ranges("sel")
+        sel_span = (str(sel[0]), str(sel[-1])) if sel else None
+        start, end = first + top, first + bottom - 1
         with self._undo_group():
-            for n in range(1, last + 1):
-                body = self.text.get(f"{n}.0", f"{n}.end")
-                stripped = strip_trailing_whitespace([body])[0]
-                if stripped != body:
-                    self.text.delete(f"{n}.{len(stripped)}", f"{n}.end")
+            self.text.delete(f"{start}.0", f"{end}.end")
+            self.text.insert(f"{start}.0", "\n".join(new[top:bottom]))
+        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
+        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        if sel_span:
+            self.text.tag_remove("sel", "1.0", "end")
+            self.text.tag_add("sel", *sel_span)
 
     def transform_lines(self, transform: Callable[[List[str]], List[str]]) -> None:
         """Rewrite the selected lines, or the cursor line, through a line transform.
@@ -1368,17 +1450,8 @@ class CodeEditor(ttk.Frame):
         """
         start, end = self._affected_lines()
         had_selection = bool(self.text.tag_ranges("sel"))
-        cursor_line, cursor_col = map(int, self.text.index("insert").split('.'))
-        old = [self.text.get(f"{n}.0", f"{n}.end") for n in range(start, end + 1)]
-        new = transform(old)
-        with self._undo_group():
-            for offset, (before, after) in enumerate(zip(old, new, strict=True)):
-                if before != after:
-                    n = start + offset
-                    self.text.delete(f"{n}.0", f"{n}.end")
-                    self.text.insert(f"{n}.0", after)
-        length = len(self.text.get(f"{cursor_line}.0", f"{cursor_line}.end"))
-        self.text.mark_set("insert", f"{cursor_line}.{min(cursor_col, length)}")
+        old = self.text.get(f"{start}.0", f"{end}.end").split("\n")
+        self._rewrite_lines(start, old, transform(old))
         if had_selection:
             self.text.tag_remove("sel", "1.0", "end")
             self.text.tag_add("sel", f"{start}.0", f"{end}.end")
@@ -1440,6 +1513,7 @@ class CodeEditor(ttk.Frame):
     def set_text(self, content: str, keep_cursor: bool = False) -> None:
         """Set text content; the cursor goes to the top unless keep_cursor."""
         self._cancel_snippet()
+        self._edit_churn = 0
         self._set_plain_mode(plain_mode_reason(content))
         self._suppress_lines_hook = True
         # The insert mark has right gravity: inserting at "1.0" would drag it

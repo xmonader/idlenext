@@ -20,6 +20,7 @@ from tkinter import ttk
 from typing import Optional, Callable, List
 
 from idlenext.core import interpreters as ip
+from idlenext.core.textio import read_text_file
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
 from idlenext.ui.shell_squeeze import DEFAULT_THRESHOLD, Squeezer
@@ -148,10 +149,22 @@ _ENV_PORT = "IDLENEXT_CMD_PORT"
 _ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
 
 _WORKER_SRC = r"""
-import ast, builtins, code, io, json, os, socket, sys, threading, tokenize, types
+import ast, builtins, code, io, json, os, signal, socket, sys, threading, tokenize, types
 _out = sys.stdout
 _lock = threading.Lock()
 _PREFIX = "\x1eIDLENEXT\x1e"
+
+# Ctrl+C reaches user code only while a command is being run. The IDE sends the
+# signal after it has seen this worker's "start" frame; a signal at any other
+# time (idle, starting up) is dropped instead of killing the worker. Setting
+# the handler here also covers a parent that started with SIGINT ignored.
+_active = False
+
+def _on_sigint(signum, frame):
+    if _active:
+        raise KeyboardInterrupt
+
+signal.signal(signal.SIGINT, _on_sigint)
 
 def _emit(kind, payload):
     with _lock:
@@ -179,6 +192,58 @@ class _Stream:
 
 sys.stdout = _Stream("stdout")
 sys.stderr = _Stream("stderr")
+
+_EOF_LINE = "\x1eIDLENEXT-EOF\x1e\n"
+
+class _Stdin:
+    # The IDE feeds stdin whole lines. Ctrl+D sends _EOF_LINE, which ends one
+    # read like a terminal's end of file; the pipe stays open for the next.
+    encoding = "utf-8"
+    errors = "replace"
+    closed = False
+    def __init__(self, raw):
+        self._raw = io.TextIOWrapper(raw, encoding="utf-8", errors="replace",
+                                     newline="\n")
+        self._buf = ""
+    def readline(self, size=-1):
+        if not self._buf:
+            line = self._raw.readline()
+            if line == _EOF_LINE:
+                line = ""
+            self._buf = line
+        if size is None or size < 0:
+            size = len(self._buf)
+        out, self._buf = self._buf[:size], self._buf[size:]
+        return out
+    def read(self, size=-1):
+        parts, want = [], (None if size is None or size < 0 else size)
+        while want is None or want > 0:
+            piece = self.readline(-1 if want is None else want)
+            if not piece:
+                break
+            parts.append(piece)
+            if want is not None:
+                want -= len(piece)
+        return "".join(parts)
+    def readlines(self, hint=-1):
+        return list(self)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    def readable(self):
+        return True
+    def fileno(self):
+        raise io.UnsupportedOperation("fileno")
+
+sys.stdin = _Stdin(sys.stdin.buffer)
 
 def _connect():
     port = int(os.environ.pop("IDLENEXT_CMD_PORT"))
@@ -279,24 +344,31 @@ def _run(cmd):
         console.runcode(obj)
         return False
     if kind == "runfile":
-        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]])
-    if kind == "resetbuffer":
-        console.resetbuffer()
-        return None
+        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]],
+                         cmd.get("encoding"))
     return False
 
-def _run_file(path, argv):
+def _run_file(path, argv, encoding=None):
     # Like `python path` inside this process: argv, working directory and
     # sys.path as the script expects, then run it in the __main__ namespace
     # so its variables stay at the prompt. The console's runcode strips this
     # module's frames from a traceback.
     folder = os.path.dirname(path)
     try:
-        with tokenize.open(path) as f:
-            source = f.read()
+        # The IDE passes the encoding its editor detected, so a file it
+        # opened and saved (even as Latin-1) runs as the editor shows it.
+        if encoding:
+            with open(path, encoding=encoding, newline=None) as f:
+                source = f.read()
+        else:
+            with tokenize.open(path) as f:
+                source = f.read()
         os.chdir(folder)
     except OSError as e:
         _emit("stderr", "Cannot run %s: %s\n" % (path, e))
+        return False
+    except (UnicodeError, LookupError, SyntaxError) as e:
+        _emit("stderr", "SyntaxError: cannot decode %s: %s\n" % (path, e))
         return False
     try:
         obj = compile(source, path, "exec")
@@ -318,6 +390,24 @@ def _run_file(path, argv):
         _emit("stderr", "[Script exited with code %d]\n" % (code or 0))
     return False
 
+def _execute(cmd):
+    # Runs one command; never raises, so a late Ctrl+C cannot skip "done".
+    global _active
+    _active = True
+    try:
+        try:
+            _emit("start", None)
+            return bool(_run(cmd))
+        except SystemExit:
+            console.resetbuffer()
+            _emit("stderr", "SystemExit raised. Shell continues.\n")
+        except KeyboardInterrupt:
+            console.resetbuffer()
+            _emit("stderr", "KeyboardInterrupt\n")
+    except KeyboardInterrupt:
+        console.resetbuffer()
+    return False
+
 while True:
     try:
         line = _commands.readline()
@@ -328,19 +418,21 @@ while True:
             continue
     except (KeyboardInterrupt, ValueError):
         continue
-    try:
-        more = _run(cmd)
-    except SystemExit:
+    if cmd.get("cmd") == "resetbuffer":
         console.resetbuffer()
-        _emit("stderr", "SystemExit raised. Shell continues.\n")
-        more = False
-    except KeyboardInterrupt:
-        console.resetbuffer()
-        _emit("stderr", "KeyboardInterrupt\n")
-        more = False
-    if more is not None:
-        _emit("done", bool(more))
+        continue
+    more = _execute(cmd)
+    while True:
+        try:
+            _active = False
+            _emit("done", more)
+            break
+        except KeyboardInterrupt:
+            continue
 """
+
+
+_EOF_MARK = "\x1eIDLENEXT-EOF\x1e\n"
 
 
 def _child_env(extra: Optional[dict] = None,
@@ -542,6 +634,10 @@ class _Proc:
         except (OSError, ValueError):
             return False
 
+    def send_eof(self) -> bool:
+        """End one stdin read of the worker (Ctrl+D). The pipe stays open."""
+        return self.send(_EOF_MARK)
+
     def close_stdin(self) -> None:
         try:
             self.popen.stdin.close()
@@ -593,6 +689,10 @@ class PythonShell(ttk.Frame):
         self._current_command = ""
         self._worker: Optional[_Proc] = None
         self._worker_busy = False
+        # Ctrl+C is sent once the worker says it started the command; a press
+        # before that waits here (see _on_interrupt).
+        self._worker_started = False
+        self._interrupt_wanted = False
         # External stdin owner (the debuggee): (send(text) -> bool, close())
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
@@ -706,6 +806,7 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Down>", self._on_down)
         self.text.bind("<Control-c>", self._on_interrupt)
         self.text.bind("<Control-d>", self._on_eof)
+        self.text.bind("<<Copy>>", self._on_copy)
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
         self.text.bind("<<Paste>>", self._on_paste)
@@ -1004,9 +1105,13 @@ class PythonShell(ttk.Frame):
         for kind, payload, proc in chunks:
             if kind in ("stdout", "stderr"):
                 self._write_output("".join(payload), kind)
+            elif kind == "start":
+                if proc is self._worker:
+                    self._on_worker_started(proc)
             elif kind == "done":
                 if proc is self._worker:
                     self._worker_busy = False
+                    self._worker_started = self._interrupt_wanted = False
                     self._show_prompt(continuation=bool(payload))
             elif kind == "ready":
                 if proc is self._worker:
@@ -1020,6 +1125,13 @@ class PythonShell(ttk.Frame):
             self._schedule_pump(1)
         elif self._worker is not None:
             self._schedule_pump()
+
+    def _on_worker_started(self, proc: _Proc) -> None:
+        """The worker began the command: Ctrl+C now reaches its code."""
+        self._worker_started = True
+        if self._interrupt_wanted:
+            self._interrupt_wanted = False
+            proc.interrupt()
 
     def _on_worker_ready(self, payload) -> None:
         """The worker says which Python it really is; correct the banner."""
@@ -1038,6 +1150,7 @@ class PythonShell(ttk.Frame):
         if proc is self._worker:
             self._worker = None
             self._worker_busy = False
+            self._worker_started = self._interrupt_wanted = False
             self._write(f"\n[Interpreter exited with code {rc}; "
                         f"it restarts on the next command]\n", "system")
             self._show_prompt()
@@ -1057,7 +1170,7 @@ class PythonShell(ttk.Frame):
             name, self._shown_version = interp.label(), interp.version or ()
         except ip.InterpreterMissing:
             name = "Python interpreter not found"
-        self._write(f"{name} \u00b7 Ctrl+C to interrupt\n", "system")
+        self._write(f"{name} \u00b7 Ctrl+C to interrupt, Ctrl+D to end input\n", "system")
         self._show_prompt()
 
     def _show_prompt(self, continuation: bool = False) -> None:
@@ -1142,6 +1255,7 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
             return False
         self._worker_busy = True
+        self._worker_started = self._interrupt_wanted = False
         if not worker.send_command(json.dumps(cmd) + "\n"):
             self._worker_busy = False
             self._write("Interpreter is not responding.\n", "stderr")
@@ -1236,7 +1350,10 @@ class PythonShell(ttk.Frame):
         if self.text.tag_ranges("sel"):
             self.copy()
         elif self._worker_busy and self._worker is not None:
-            self._worker.interrupt()
+            if self._worker_started:
+                self._worker.interrupt()
+            else:
+                self._interrupt_wanted = True
         else:
             if self._worker is not None:
                 self._worker.send_command(json.dumps({"cmd": "resetbuffer"}) + "\n")
@@ -1244,10 +1361,30 @@ class PythonShell(ttk.Frame):
             self._show_prompt()
         return "break"
 
+    def _on_copy(self, event) -> Optional[str]:
+        """Copy the selection; a squeezed block is copied as its full text."""
+        ranges = self.text.tag_ranges("sel")
+        if not ranges:
+            return None
+        text = self.squeezer.text_between(str(ranges[0]), str(ranges[-1]))
+        self.text.clipboard_clear()
+        self.text.clipboard_append(text)
+        return "break"
+
     def _on_eof(self, event) -> Optional[str]:
-        """Handle Ctrl+D: close the stdin of an external process (the debuggee)."""
+        """Handle Ctrl+D: end the input of the running program.
+
+        The debuggee's stdin is closed; the shell's own worker gets one end
+        of file on its stdin and keeps running. Nothing is sent while the
+        worker is idle, or the end of file would hit the next read.
+        """
         if self._stdin_target is not None:
             self._stdin_target[1]()
+            return "break"
+        if self._worker_busy and self._worker is not None:
+            self._worker.send_eof()
+            self._write("\n")
+            self._lock_input()
             return "break"
         return None
 
@@ -1337,7 +1474,11 @@ class PythonShell(ttk.Frame):
         self._write(f"\n= RESTART: {path} =\n", "system")
         self._lock_input()
         self._run_label = os.path.basename(path)
-        self._send_command({"cmd": "runfile", "path": path,
+        try:
+            encoding = read_text_file(path).encoding
+        except OSError:
+            encoding = None
+        self._send_command({"cmd": "runfile", "path": path, "encoding": encoding,
                             "argv": [path] + list(args or [])})
 
     def run_selection(self, source: str) -> None:
