@@ -928,15 +928,16 @@ def test_step_out_reaches_caller_in_another_file_that_had_no_breakpoint(tmp_path
 
 def test_untraced_program_runs_close_to_full_speed(tmp_path):
     """No breakpoints, no stepping: the debuggee must not pay for a line trace."""
+    # CPU time of the running thread: tracing costs CPU, other load does not count
     body = """\
         import time
         def f(x):
             return x + 1
-        t = time.perf_counter()
+        t = time.thread_time()
         n = 0
         for i in range(200000):
             n = f(n)
-        print(time.perf_counter() - t)
+        print(time.thread_time() - t)
     """
     path = write(tmp_path, body)
     dbg = IdleNextDebugger(BreakpointManager())

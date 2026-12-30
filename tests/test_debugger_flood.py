@@ -45,14 +45,17 @@ def start(win, tmp_path, body, name="prog.py"):
 def run_ui(root, seconds, win=None, tick=0.005, gaps=None):
     """Pump Tk for ``seconds``; return the worst gap between two ticks.
 
-    When ``gaps`` is a list, every gap is appended to it.
+    When ``gaps`` is a list, the CPU seconds this thread spent on every tick
+    are appended to it: unlike the gap, they do not grow while other programs
+    hold the processors.
     """
     worst, last, end = 0.0, time.monotonic(), time.monotonic() + seconds
     while time.monotonic() < end:
+        busy = time.thread_time()
         root.update()
         now = time.monotonic()
         if gaps is not None:
-            gaps.append(now - last)
+            gaps.append(time.thread_time() - busy)
         worst, last = max(worst, now - last), now
         if win is not None and win._debug_queue.qsize() > BACKLOG_ABORT:
             raise AssertionError(f"event backlog grew past {BACKLOG_ABORT}")
@@ -87,10 +90,10 @@ def test_endless_output_stays_bounded_and_the_window_responsive(env):
           f"ticks={len(gaps)} slow_ticks={slow} shown={x_lines(win)}")
     assert backlog < 1000
     assert grown < 150
-    # A loaded machine can delay one tick; a window starved by output stalls
-    # again and again, or for seconds at a time.
+    # A loaded machine can delay a tick; a window starved by output works on
+    # one tick after another for too long, or stalls for seconds at a time.
     assert worst < 1.0
-    assert slow <= len(gaps) // 6, f"{slow} of {len(gaps)} ticks took over 100 ms"
+    assert slow <= len(gaps) // 6, f"{slow} of {len(gaps)} ticks kept the window busy over 100 ms"
     assert x_lines(win) > 100, "output should keep flowing while the program runs"
 
 

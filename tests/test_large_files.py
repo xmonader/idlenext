@@ -161,9 +161,15 @@ def test_window_highlighting_leaves_a_very_long_line_plain(root):
 
 
 def settle(root, editor, seconds=1.0):
+    """Pump Tk for ``seconds``, then until the editor has no work scheduled."""
     end = time.time() + seconds
-    while time.time() < end:
+    while True:
         root.update()
+        waiting = (editor._highlighter._pending_highlight, editor._edit_hl_id,
+                   editor._idle_pending)
+        if time.time() >= end and not any(waiting):
+            return
+        assert time.time() < end + 30, f"the editor never settled: {waiting}"
         time.sleep(0.01)
 
 

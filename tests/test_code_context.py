@@ -208,11 +208,11 @@ def test_editor_update_reads_only_nearby_lines(root):
     reads = []
     orig = e.text.get
     e.text.get = lambda *a: (reads.append(a), orig(*a))[1]
-    t0 = time.perf_counter()
+    t0 = time.thread_time()  # CPU of this thread: other load does not count
     e.text.yview("10.0")
     root.update()
     root.update()
-    cost = time.perf_counter() - t0
+    cost = time.thread_time() - t0
     assert reads and all(int(a[0].split(".")[0]) < 200 for a in reads), reads
     assert cost < 0.5
     e.destroy()
