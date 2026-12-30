@@ -5,6 +5,7 @@ import builtins
 import logging
 import os
 import queue
+import re
 import threading
 from functools import partial
 from typing import Callable, Dict, List, Optional, Tuple
@@ -71,6 +72,25 @@ class CallSignature:
     params: List[str]
     index: Optional[int] = None  # parameter the cursor is on, if known
     bracket: Optional[Tuple[int, int]] = None  # (line, column) of the call's "("
+
+
+def word_typed_since(asked_at: str, asked_prefix: str,
+                     at: str, prefix: str) -> Optional[str]:
+    """Check that a completion answer still fits the cursor.
+
+    ``asked_at``/``asked_prefix`` are the Tk index and line text before the
+    cursor at the request, ``at``/``prefix`` the current ones. Returns None if
+    the answer no longer fits, "" if nothing changed, or the word before the
+    cursor if only identifier characters were typed since.
+    """
+    if at.split(".")[0] != asked_at.split(".")[0] or not prefix.startswith(asked_prefix):
+        return None
+    typed = prefix[len(asked_prefix):]
+    if not typed:
+        return ""
+    if not ("_" + typed).isidentifier():
+        return None
+    return re.search(r"\w*$", prefix).group()
 
 
 class Completer:

@@ -17,7 +17,8 @@ from idlenext.core.formatting import (
 )
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
-from idlenext.services.completion.completer import Completer, Completion
+from idlenext.services.completion.completer import (
+    Completer, Completion, word_typed_since)
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui import design
@@ -1373,7 +1374,8 @@ class CodeEditor(ttk.Frame):
             self._schedule_completion_poll()  # newest request still running
             return
         self._completion_ctx = None
-        word = self._word_if_still_typing(ctx[1], ctx[2])
+        word = word_typed_since(ctx[1], ctx[2], self.text.index("insert"),
+                                self.text.get("insert linestart", "insert"))
         if word is None:
             return  # cursor or text moved elsewhere since the request: stale
         if word:  # typed on while the lookup ran: narrow its answer
@@ -1406,23 +1408,6 @@ class CodeEditor(ttk.Frame):
             popup.refresh_details()
         if popup.awaiting_details():
             self._details_poll = self.after(30, self._poll_details)
-
-    def _word_if_still_typing(self, asked_at: str, asked_prefix: str) -> Optional[str]:
-        """Check that a completion answer still fits the cursor.
-
-        Returns None if it does not. Returns "" if nothing changed, or the word
-        before the cursor if only identifier characters were typed since.
-        """
-        prefix = self.text.get("insert linestart", "insert")
-        if (self.text.index("insert").split(".")[0] != asked_at.split(".")[0]
-                or not prefix.startswith(asked_prefix)):
-            return None
-        typed = prefix[len(asked_prefix):]
-        if not typed:
-            return ""
-        if not ("_" + typed).isidentifier():
-            return None
-        return re.search(r"\w*$", prefix).group()
 
     def _on_completion_select(self, completion: Completion) -> None:
         """Handle completion selection."""
