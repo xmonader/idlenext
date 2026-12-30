@@ -332,6 +332,7 @@ class CodeEditor(ttk.Frame):
         self._completion_req = 0  # id of the newest completion request
         self._completion_ctx: Optional[tuple] = None  # (id, index, line prefix)
         self._completion_poll: Optional[str] = None
+        self._details_poll: Optional[str] = None
         self._edit_span: Optional[Tuple[int, int]] = None  # dirty lines awaiting re-highlight
         self._edit_hl_id: Optional[str] = None
         self._snippet_manager = SnippetManager()
@@ -339,7 +340,8 @@ class CodeEditor(ttk.Frame):
         # Create popups
         self._completion_popup = CompletionPopup(
             self.text,
-            on_select=self._on_completion_select
+            on_select=self._on_completion_select,
+            on_need_details=self._request_details,
         )
         self._calltip_popup = CalltipPopup(self.text)
         self._calltips = CalltipController(self)
@@ -534,6 +536,12 @@ class CodeEditor(ttk.Frame):
             except tk.TclError:
                 pass
             self._completion_poll = None
+        if self._details_poll is not None:
+            try:
+                self.after_cancel(self._details_poll)
+            except tk.TclError:
+                pass
+            self._details_poll = None
         self._completer.shutdown()
         self.diagnostics.destroy()
         self._calltips.destroy()
@@ -1378,6 +1386,26 @@ class CodeEditor(ttk.Frame):
             x = self.text.winfo_rootx() + bbox[0]
             y = self.text.winfo_rooty() + bbox[1] + bbox[3]
             self._completion_popup.show(latest, x, y)
+
+    def _request_details(self, rows) -> None:
+        self._completer.submit_details(rows)
+        if self._details_poll is None:
+            self._details_poll = self.after(30, self._poll_details)
+
+    def _poll_details(self) -> None:
+        """Tk-thread side of the lazy signature and docstring lookups."""
+        self._details_poll = None
+        arrived = self._completer.poll_details()
+        for completion, signature, docstring in arrived:
+            completion.signature, completion.docstring = signature, docstring
+            completion.resolve = None
+        popup = self._completion_popup
+        if not popup.is_visible():
+            return
+        if arrived:
+            popup.refresh_details()
+        if popup.awaiting_details():
+            self._details_poll = self.after(30, self._poll_details)
 
     def _word_if_still_typing(self, asked_at: str, asked_prefix: str) -> Optional[str]:
         """Check that a completion answer still fits the cursor.

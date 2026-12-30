@@ -15,6 +15,7 @@ from idlenext.core.filestamp import stamp_path
 from idlenext.core.logging_setup import log_path
 from idlenext.core.textio import read_text_file
 from idlenext.ui import design
+from idlenext.services.completion.completer import Completer
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
@@ -118,6 +119,7 @@ class MainWindow(ttk.Frame):
         self.navigation = CodeNavigation(self)
         self.interpreter.attach()
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
+        parent.after(500, Completer.warm_up)  # after the first paint
 
         # Apply initial theme
         self._apply_theme()

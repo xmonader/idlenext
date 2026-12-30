@@ -22,17 +22,25 @@ KIND_COLORS: Dict[str, str] = {
 class CompletionPopup(tk.Toplevel):
     """Popup window for code completion suggestions."""
 
-    def __init__(self, parent, on_select: Optional[Callable[[Completion], None]] = None):
+    def __init__(self, parent, on_select: Optional[Callable[[Completion], None]] = None,
+                 on_need_details: Optional[Callable[[List[Completion]], None]] = None):
         """Initialize the completion popup.
 
         Args:
             parent: Parent widget
             on_select: Callback when a completion is selected
+            on_need_details: Called with the selected and visible rows that
+                still need a signature and docstring
         """
         super().__init__(parent)
 
         self.parent = parent
         self._on_select = on_select
+        self._on_need_details = on_need_details
+        self._asked: set = set()  # ids of the rows last passed to on_need_details
+        self._details_after: Optional[str] = None
+        self._anchor = (0, 0)
+        self._chars = 0  # list width; only grows while one list is shown
         self._completions: List[Completion] = []
         self._selected_index = 0
 
@@ -58,7 +66,7 @@ class CompletionPopup(tk.Toplevel):
             height=MAX_ROWS, width=40)
         self._scroll = ttk.Scrollbar(self._list_frame, orient="vertical",
                                      command=self.listbox.yview)
-        self.listbox.configure(yscrollcommand=self._scroll.set)
+        self.listbox.configure(yscrollcommand=self._on_scroll)
         self.listbox.pack(side="left", fill="both", expand=True)
 
         # Docstring pane: muted small text under a hairline, shown when there is a docstring
@@ -102,6 +110,9 @@ class CompletionPopup(tk.Toplevel):
         """
         self._completions = completions
         self._selected_index = 0
+        self._anchor = (x, y)
+        self._chars = 28
+        self._asked = set()
 
         if not completions:
             self.hide()
@@ -113,8 +124,13 @@ class CompletionPopup(tk.Toplevel):
         # Docstring preview changes the popup height, so update it before measuring
         self._update_docstring()
 
-        # Position popup
-        # Ensure it stays on screen
+        self._place()
+        self.deiconify()
+        self.lift()
+
+    def _place(self) -> None:
+        """Put the popup at its anchor, kept on screen."""
+        x, y = self._anchor
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
 
@@ -132,8 +148,46 @@ class CompletionPopup(tk.Toplevel):
         y = max(0, y)
 
         self.geometry(f"+{x}+{y}")
-        self.deiconify()
-        self.lift()
+
+    # -- details --------------------------------------------------------------
+
+    def _on_scroll(self, first: str, last: str) -> None:
+        self._scroll.set(first, last)
+        self._schedule_details()
+
+    def _schedule_details(self) -> None:
+        if self._details_after is None and self._on_need_details is not None:
+            self._details_after = self.after_idle(self._ask_for_details)
+
+    def _ask_for_details(self) -> None:
+        """Pass on the selected row and the visible ones that lack details."""
+        self._details_after = None
+        rows = self._completions
+        if not rows:
+            return
+        top = int(self.listbox.index("@0,0").split(".")[0]) - 1
+        wanted = [rows[self._selected_index]] + rows[top:top + MAX_ROWS]
+        wanted = list({id(c): c for c in wanted if c.resolve is not None}.values())
+        ids = {id(c) for c in wanted}
+        if not ids <= self._asked:
+            self._asked = ids
+            self._on_need_details(wanted)
+
+    def awaiting_details(self) -> bool:
+        """True while a row passed to on_need_details has no answer yet."""
+        return any(id(c) in self._asked and c.resolve is not None
+                   for c in self._completions)
+
+    def refresh_details(self) -> None:
+        """Redraw after signatures or docstrings arrived, keeping the scroll position."""
+        if not self._completions:
+            return
+        top = self.listbox.yview()[0]
+        self._render()
+        self.listbox.yview_moveto(top)
+        self._paint_selection()
+        self._update_docstring()
+        self._place()
 
     def _render(self) -> None:
         """Fill the list: kind chip, name, muted signature; size the pane."""
@@ -141,7 +195,7 @@ class CompletionPopup(tk.Toplevel):
         lb.configure(state="normal")
         lb.delete("1.0", "end")
         code = design.font(self, "code")
-        widest = 0
+        widest = self._chars
         for i, comp in enumerate(self._completions):
             kind = comp.type if comp.type in KIND_COLORS else "other"
             lb.insert("end", f" {comp.icon} ", f"kind_{kind}")
@@ -153,10 +207,11 @@ class CompletionPopup(tk.Toplevel):
             if i < len(self._completions) - 1:
                 lb.insert("end", "\n")
             widest = max(widest, len(comp.display_text) + 6)
-        lb.configure(state="disabled", width=max(28, min(widest, 70)))
+        self._chars = chars = min(widest, 70)
+        lb.configure(state="disabled", width=chars)
         rows = min(len(self._completions), MAX_ROWS)
         self._list_frame.configure(height=rows * self._row_h,
-                                   width=max(28, min(widest, 70)) * code.measure("0"))
+                                   width=chars * code.measure("0"))
         if len(self._completions) > MAX_ROWS:
             self._scroll.pack(side="right", fill="y")
         else:
@@ -169,6 +224,7 @@ class CompletionPopup(tk.Toplevel):
             line = self._selected_index + 1
             lb.tag_add("selected", f"{line}.0", f"{line}.end+1c")
             lb.see(f"{line}.0")
+            self._schedule_details()
 
     def hide(self):
         """Hide the popup."""
