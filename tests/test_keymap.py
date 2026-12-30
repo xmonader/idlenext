@@ -27,7 +27,8 @@ def test_default_keys_do_not_collide_except_the_shared_ones():
                 assert can_share(other, c), f"{seq} used by {other.id} and {c.id}"
             seen[seq].append(c)
     assert {s: [c.id for c in cs] for s, cs in seen.items() if len(cs) > 1} == {
-        "<F5>": ["run", "debug_continue"], "<F11>": ["zen_mode", "step_into"]}
+        "<F5>": ["run", "debug_continue"], "<F11>": ["zen_mode", "step_into"],
+        "<Control-c>": ["copy", "shell_interrupt"]}  # both built in
 
 
 @pytest.mark.parametrize("text,seqs", [

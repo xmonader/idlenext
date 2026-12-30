@@ -1557,8 +1557,8 @@ class MainWindow(ttk.Frame):
         AboutDialog(self.parent)
 
     def _show_shortcuts(self) -> None:
-        """Show every keyboard shortcut, read from the live menus and command palette."""
-        KeyboardShortcutsDialog(self.parent, shortcut_rows(self.menubar, self._get_all_commands()))
+        """Show every keyboard shortcut in the key table."""
+        KeyboardShortcutsDialog(self.parent, shortcut_rows(self.keymap))
 
     # Symbol browser
 

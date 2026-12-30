@@ -332,8 +332,7 @@ def test_palette_shows_the_new_key(env):
 def test_f1_window_rows_show_the_new_key(env):
     _, win = env
     win.keymap.assign("toggle_comment", "Ctrl+Shift+K")
-    rows = [(r.group, r.label, r.shortcut)
-            for r in shortcut_rows(win.menubar, win._get_all_commands())]
+    rows = [(r.group, r.label, r.shortcut) for r in shortcut_rows(win.keymap)]
     assert ("Edit", "Toggle comment", "Ctrl+Shift+K") in rows
     assert not any(r[2] == "Ctrl+/" for r in rows)
 

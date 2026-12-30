@@ -42,7 +42,13 @@ class KeyCommand:
 
 
 def can_share(a: KeyCommand, b: KeyCommand) -> bool:
-    """True if the two can never both apply, so one key can serve both."""
+    """True if the two never compete, so one key can serve both.
+
+    Two built-in keys belong to their widgets (Ctrl+C copies, and in the shell
+    interrupts), and the debug contexts cannot both be true.
+    """
+    if a.fixed and b.fixed:
+        return True
     return {a.when, b.when} == {"debugging", "idle"}
 
 
@@ -97,8 +103,16 @@ COMMANDS: Tuple[KeyCommand, ...] = (
 
     KeyCommand("shortcuts", "Keyboard shortcuts", "Help", "F1"),
 
-    # Keys the editor and the shell handle themselves. Listed so they count as taken.
-    KeyCommand("complete", "Code completion", "Editor", "Ctrl+Space", fixed=True),
+    # Keys the editor, the shell and the window handle themselves. Listed so
+    # they count as taken and show in the F1 window.
+    KeyCommand("complete", "Code completion", "Editor", "Ctrl+Space", extra=(".",), fixed=True),
+    KeyCommand("calltip", "Call tip for the function being typed", "Editor", "(",
+               extra=(",",), fixed=True),
+    KeyCommand("escape", "Close a popup / leave Zen mode", "Editor", "Escape", fixed=True),
+    KeyCommand("shell_history", "Shell: previous / next command", "Shell", "Up",
+               extra=("Down",), fixed=True),
+    KeyCommand("shell_interrupt", "Shell: interrupt the running code", "Shell", "Ctrl+C",
+               fixed=True),
     KeyCommand("shell_eof", "Shell: end of input", "Shell", "Ctrl+D", fixed=True),
     KeyCommand("shell_clear", "Shell: clear", "Shell", "Ctrl+L", fixed=True),
 )
