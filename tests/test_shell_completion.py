@@ -66,13 +66,20 @@ def current(sh):
 
 
 def offered(root, sh, text, key="Tab", state=0):
-    """Type ``text``, press the completion key and return the names shown."""
-    popup = sh.completion.popup
+    """Type ``text``, press the completion key and return the names shown.
+
+    Returns once the request is answered, also when the answer has no names
+    and no popup opens.
+    """
+    completion = sh.completion
     sh._set_command("")
     type_text(root, sh, text)
+    asked_before = completion._request_id
     press(root, sh, key, state=state)
-    pump(root, popup.is_visible, 10)
-    return [c.name for c in popup._completions]
+    assert completion._request_id != asked_before, "the key asked for nothing"
+    pump(root, lambda: completion._asked is None, 30)
+    assert completion._asked is None, "no answer to the completion request"
+    return [c.name for c in completion.popup._completions]
 
 
 def test_tab_completes_attributes_of_an_object_that_lives_in_the_shell(shell):
