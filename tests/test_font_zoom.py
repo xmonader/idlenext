@@ -259,3 +259,15 @@ def test_each_view_clamps_on_its_own(env, monkeypatch):
     assert (shown_size(win), shell_size(win)) == (72, base + 1)
     press(root, win.shell.text, "<Control-minus>")
     assert (shown_size(win), shell_size(win)) == (71, base)
+
+
+@pytest.mark.parametrize("override", [None, "Ctrl++"], ids=["default", "Ctrl++"])
+def test_typing_plus_needs_shift_and_still_zooms_in(env, override):
+    root, win, _ = env
+    if override:
+        win.keymap.assign("zoom_in", override)
+    # what a US keyboard sends for Ctrl and the "+" key: Shift is held too
+    press(root, current_editor(win).text, "<Control-Shift-plus>")
+    assert shown_size(win) == 12
+    press(root, win.shell.text, "<Control-Shift-plus>")
+    assert shown_size(win) == 13

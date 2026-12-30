@@ -138,6 +138,7 @@ CHAR_KEYSYMS = {
     "}": "braceright", "~": "asciitilde",
 }
 KEYSYM_CHARS = {name: char for char, name in CHAR_KEYSYMS.items()}
+_TYPED_CHARS = frozenset(KEYSYM_CHARS) - {"space"}
 
 # Display name -> Tk keysym for keys that are not one character.
 NAMED_KEYS = {
@@ -270,9 +271,11 @@ def shadow_sequences(owned: List[str]) -> List[str]:
         free = [m for m in extras if m not in mods]
         for bits in range(1, 1 << len(free)):
             added = {m for i, m in enumerate(free) if bits >> i & 1}
-            if "Shift" in added and (keysym == "ISO_Left_Tab"
+            if "Shift" in added and (keysym == "ISO_Left_Tab" or keysym in _TYPED_CHARS
                                      or (len(keysym) == 1 and keysym.islower())):
-                continue  # X always sends Shift with ISO_Left_Tab; a letter's keysym changes with it
+                # X always sends Shift with ISO_Left_Tab, and typing a character
+                # such as "+" may need it; a letter's keysym changes with it.
+                continue
             variant = (mods | added, keysym)
             if variant in taken or variant in found:
                 continue
