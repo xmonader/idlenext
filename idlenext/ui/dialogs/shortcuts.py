@@ -1,64 +1,30 @@
-"""Keyboard shortcuts window: every shortcut, grouped by menu, with a search box.
+"""Keyboard shortcuts window: every key command, grouped by menu, with a search box.
 
-The rows are read from the live menu bar and the command palette when the
-window opens (``shortcut_rows``), so the list cannot drift from the menus.
+The rows come from the key table (core/keymap.py) with the user's keys applied,
+so commands without a menu entry are listed too.
 """
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Iterable, List, NamedTuple, Sequence
+from typing import List, NamedTuple, Sequence
 
+from idlenext.core.keymap import KeyMap
 from idlenext.ui import design
 from idlenext.ui.widgets import Dialog, PlaceholderEntry
 
 
 class ShortcutRow(NamedTuple):
-    """One shortcut: the menu or palette group it belongs to, its label and key text."""
+    """One shortcut: the menu or widget it belongs to, its label and key text."""
 
     group: str
     label: str
     shortcut: str
 
 
-def _menu_rows(menu: tk.Menu, group: str) -> List[ShortcutRow]:
-    """Command entries with an accelerator in ``menu``, descending into submenus."""
-    rows: List[ShortcutRow] = []
-    last = menu.index("end")
-    if last is None:
-        return rows
-    for index in range(last + 1):
-        kind = menu.type(index)
-        if kind == "cascade":
-            submenu = menu.nametowidget(menu.entrycget(index, "menu"))
-            rows.extend(_menu_rows(submenu, group))
-        elif kind == "command":
-            accelerator = menu.entrycget(index, "accelerator")
-            if accelerator:
-                rows.append(ShortcutRow(group, menu.entrycget(index, "label"), accelerator))
-    return rows
-
-
-def shortcut_rows(menubar: tk.Menu, palette_commands: Iterable) -> List[ShortcutRow]:
-    """Every shortcut in the menu bar, plus palette commands whose key is not in a menu.
-
-    ``palette_commands`` are objects with ``name``, ``shortcut`` and ``category``
-    (the palette's Command entries). Menus name the group, so a palette command
-    only adds a row when no menu entry already shows its key.
-    """
-    rows: List[ShortcutRow] = []
-    last = menubar.index("end")
-    for index in range(last + 1 if last is not None else 0):
-        if menubar.type(index) == "cascade":
-            group = menubar.entrycget(index, "label")
-            submenu = menubar.nametowidget(menubar.entrycget(index, "menu"))
-            rows.extend(_menu_rows(submenu, group))
-
-    listed = {row.shortcut for row in rows}
-    for command in palette_commands:
-        if command.shortcut and command.shortcut not in listed:
-            rows.append(ShortcutRow(command.category, command.name, command.shortcut))
-            listed.add(command.shortcut)
-    return rows
+def shortcut_rows(keymap: KeyMap) -> List[ShortcutRow]:
+    """One row per command in the key table, with every key that runs it."""
+    return [ShortcutRow(c.group, c.label, " or ".join(keymap.keys(c.id)))
+            for c in keymap.commands()]
 
 
 def filter_rows(rows: Sequence[ShortcutRow], query: str) -> List[ShortcutRow]:
@@ -112,8 +78,8 @@ class KeyboardShortcutsDialog(Dialog):
                                  selectmode="browse", height=18, style="Dialog.Treeview")
         self.tree.heading("#0", text="Action", anchor="w")
         self.tree.heading("shortcut", text="Shortcut", anchor="w")
-        self.tree.column("#0", width=420, anchor="w")
-        self.tree.column("shortcut", width=180, anchor="w")
+        self.tree.column("#0", width=340, anchor="w")
+        self.tree.column("shortcut", width=320, anchor="w")
         self.tree.tag_configure("group", font=design.font(self, "ui_medium"))
         self.tree.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)

@@ -2,7 +2,7 @@
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 import os
 from pathlib import Path
 
@@ -283,6 +283,8 @@ class TabManager(ttk.Frame):
         self._on_tab_changed = on_tab_changed
         self._on_tab_close_request = on_tab_close_request
         self._on_new_tab_request = on_new_tab_request
+        # text widget path -> [(sequence, our script, the script it replaced)]
+        self._installed_keys: Dict[str, List[Tuple[str, str, str]]] = {}
         self._cycle_keys = (["<Control-Tab>"],
                             ["<Control-Shift-Tab>", "<Control-ISO_Left_Tab>"])
 
@@ -429,6 +431,7 @@ class TabManager(ttk.Frame):
         frame.destroy()
 
         # Clean up
+        self._installed_keys.pop(str(getattr(self._tabs[tab_id], "text", "")), None)
         del self._tabs[tab_id]
         del self._modified[tab_id]
         self._titles.pop(tab_id, None)
@@ -525,18 +528,30 @@ class TabManager(ttk.Frame):
             return handler
         for step, sequences in ((1, self._cycle_keys[0]), (-1, self._cycle_keys[1])):
             for seq in sequences:
+                previous = text.bind(seq)
                 text.bind(seq, yielding_handler(text, seq, cycle(step)))
+                self._installed_keys.setdefault(str(text), []).append(
+                    (seq, text.bind(seq), previous))
+
+    def _remove_tab_keys(self, text) -> None:
+        """Take back the bindings _install_tab_keys made, and nothing else.
+
+        What the key did before comes back. A binding that someone else has
+        since replaced is left alone, and one appended to ours stays.
+        """
+        for seq, ours, previous in reversed(self._installed_keys.pop(str(text), [])):
+            current = text.bind(seq)
+            if ours in current:
+                text.bind(seq, current.replace(ours, previous))
 
     def set_cycle_keys(self, next_keys: List[str], previous_keys: List[str]) -> None:
         """Rebind next-tab and previous-tab to the Tk sequences given, in every open tab."""
-        old = self._cycle_keys
         self._cycle_keys = (list(next_keys), list(previous_keys))
         for frame in self._tabs.values():
             text = getattr(frame, "text", None)
             if text is None:
                 continue
-            for seq in old[0] + old[1]:
-                text.bind(seq, "")
+            self._remove_tab_keys(text)
             self._install_tab_keys(frame)
 
     def select_next(self, step: int = 1) -> None:

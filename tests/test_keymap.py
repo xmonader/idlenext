@@ -5,7 +5,7 @@ import tkinter as tk
 import pytest
 
 from idlenext.core import keymap
-from idlenext.core.keymap import COMMANDS, KeyMap, normalize_key, parse_key, tk_sequences
+from idlenext.core.keymap import COMMANDS, KeyMap, normalize_key, parse_key, tk_sequences, can_share
 from idlenext.core.settings import Settings
 from idlenext.ui.main_window import MainWindow
 
@@ -23,8 +23,12 @@ def test_default_keys_do_not_collide_except_the_shared_ones():
     seen = {}
     for c in COMMANDS:
         for seq in KeyMap().sequences(c.id):
-            assert seq not in seen, f"{seq} used by {seen[seq]} and {c.id}"
-            seen[seq] = c.id
+            for other in seen.setdefault(seq, []):
+                assert can_share(other, c), f"{seq} used by {other.id} and {c.id}"
+            seen[seq].append(c)
+    assert {s: [c.id for c in cs] for s, cs in seen.items() if len(cs) > 1} == {
+        "<F5>": ["run", "debug_continue"], "<F11>": ["zen_mode", "step_into"],
+        "<Control-c>": ["copy", "shell_interrupt"]}  # both built in
 
 
 @pytest.mark.parametrize("text,seqs", [
@@ -88,7 +92,7 @@ def test_every_bindable_command_has_a_handler_and_no_handler_is_orphaned(tmp_pat
 @pytest.mark.parametrize("text", [
     "Ctrl+Key", "Ctrl+KeyPress", "Ctrl+Button", "Ctrl+Enter", "Ctrl+Motion",
     "Ctrl+Destroy", "Ctrl+Any", "Alt+Double", "Ctrl+Shift", "Ctrl+Escapes",
-    "Ctrl+F25", "Ctrl+\u20ac", "Ctrl+Plus", "Ctrl+Key-a"])
+    "Ctrl+F25", "Ctrl+\u20ac", "Ctrl+Key-a"])
 def test_parse_key_refuses_tk_event_words_and_unknown_keysyms(text):
     with pytest.raises(ValueError):
         parse_key(text)

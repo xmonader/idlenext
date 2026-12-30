@@ -87,7 +87,7 @@ def test_filter_matches_label_menu_and_key(page):
     page.filter_var.set("ctrl+shift+f")
     assert page.visible_ids() == ["find_in_files"]
     page.filter_var.set("debug step")
-    assert page.visible_ids() == ["step_over", "step_out"]
+    assert page.visible_ids() == ["step_into", "step_over", "step_out"]
     page.filter_var.set("zzz")
     assert page.visible_ids() == []
     page.filter_var.set("")

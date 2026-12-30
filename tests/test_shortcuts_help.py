@@ -1,9 +1,10 @@
-"""Keyboard shortcuts window: F1 and Help menu open it, rows come from the menus, search filters."""
+"""Keyboard shortcuts window: F1 and Help menu open it, rows come from the key table, search filters."""
 
 import tkinter as tk
 
 import pytest
 
+from idlenext.core.keymap import COMMANDS
 from idlenext.core.settings import Settings
 from idlenext.ui import main_window as main_window_module
 from idlenext.ui.dialogs.shortcuts import KeyboardShortcutsDialog
@@ -61,22 +62,47 @@ def test_help_menu_entry_opens_the_window(env):
     assert len(opened) == 1
 
 
-def test_rows_cover_every_menu_accelerator(env):
+def test_every_key_command_is_listed_with_all_its_keys(env):
     root, win, opened = env
     win._show_shortcuts()
     root.update()
     shown = set(row_tuples(opened[0]))
 
+    expected = {(c.group, c.label, " or ".join(win.keymap.keys(c.id))) for c in COMMANDS}
+    assert shown == expected
+
+
+@pytest.mark.parametrize("label,shortcut", [
+    ("Code completion", "Ctrl+Space or ."),
+    ("Call tip for the function being typed", "( or ,"),
+    ("Close a popup / leave Zen mode", "Escape"),
+    ("Next tab", "Ctrl+Tab"),
+    ("Step into", "F11"),
+    ("Continue", "F5"),
+    ("Pause", "F6"),
+    ("Shell: previous / next command", "Up or Down"),
+    ("Shell: interrupt the running code", "Ctrl+C"),
+])
+def test_keys_without_their_own_menu_item_are_listed(env, label, shortcut):
+    root, win, opened = env
+    win._show_shortcuts()
+    root.update()
+    assert (label, shortcut) in {(r.label, r.shortcut) for r in opened[0].visible_rows()}
+
+
+def test_every_menu_accelerator_is_one_of_the_listed_keys(env):
+    root, win, opened = env
+    win._show_shortcuts()
+    root.update()
+    listed = {key for r in opened[0].visible_rows() for key in r.shortcut.split(" or ")}
     checked = 0
     for index in range(win.menubar.index("end") + 1):
         if win.menubar.type(index) != "cascade":
             continue
         menu = win.nametowidget(win.menubar.entrycget(index, "menu"))
-        group = win.menubar.entrycget(index, "label")
         for i in range(menu.index("end") + 1):
             if menu.type(i) == "command" and menu.entrycget(i, "accelerator"):
-                label, accel = menu.entrycget(i, "label"), menu.entrycget(i, "accelerator")
-                assert (group, label, accel) in shown, f"{group} > {label} ({accel}) not listed"
+                assert menu.entrycget(i, "accelerator") in listed
                 checked += 1
     assert checked > 30
 
@@ -98,7 +124,7 @@ def test_search_filters_rows_and_clears(env):
 
     dialog.search_var.set("zoom reset")
     root.update()
-    assert row_tuples(dialog) == [("View", "Reset zoom", "Ctrl+0")]
+    assert row_tuples(dialog) == [("View", "Reset zoom", "Ctrl+0 or Ctrl+KP_0 or Ctrl+KP_Insert")]
 
     dialog.search_var.set("no such shortcut xyz")
     root.update()
