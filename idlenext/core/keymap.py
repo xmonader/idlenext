@@ -76,9 +76,11 @@ COMMANDS: Tuple[KeyCommand, ...] = (
     KeyCommand("command_palette", "Command palette", "View", "Ctrl+Shift+P"),
     KeyCommand("next_tab", "Next tab", "View", "Ctrl+Tab"),
     KeyCommand("previous_tab", "Previous tab", "View", "Ctrl+Shift+Tab"),
-    KeyCommand("zoom_in", "Zoom in", "View", "Ctrl+="),
-    KeyCommand("zoom_out", "Zoom out", "View", "Ctrl+-"),
-    KeyCommand("zoom_reset", "Reset zoom", "View", "Ctrl+0"),
+    # The keypad keys too; keypad 0 is KP_Insert when Num Lock is off.
+    KeyCommand("zoom_in", "Zoom in", "View", "Ctrl+=", extra=("Ctrl+KP_Add",)),
+    KeyCommand("zoom_out", "Zoom out", "View", "Ctrl+-", extra=("Ctrl+KP_Subtract",)),
+    KeyCommand("zoom_reset", "Reset zoom", "View", "Ctrl+0",
+               extra=("Ctrl+KP_0", "Ctrl+KP_Insert")),
 
     KeyCommand("regex_tester", "Regex tester", "Tools", "Ctrl+Shift+R"),
 

@@ -189,3 +189,21 @@ def test_zoom_menu_and_palette_entries_exist(env):
     assert {"Zoom in", "Zoom out", "Reset zoom"} <= menu_labels
     palette_names = {c.name for c in win._get_all_commands()}
     assert {"Zoom in", "Zoom out", "Reset zoom"} <= palette_names
+
+
+# The keypad 0 key (keycode 90) with Ctrl: Num Lock is modifier bit 0x10.
+@pytest.mark.parametrize("state", [0x14, 0x04], ids=["numlock-on", "numlock-off"])
+def test_ctrl_keypad_keys_zoom_in_out_and_reset(env, state):
+    root, win, _ = env
+    editor = current_editor(win)
+    editor.set_text("abc")
+
+    press(root, editor.text, "<Control-KP_Add>")
+    press(root, editor.text, "<Control-KP_Add>")
+    assert shown_size(win) == 13
+    press(root, editor.text, "<Control-KP_Subtract>")
+    assert shown_size(win) == 12
+    editor.text.event_generate("<KeyPress>", keycode=90, state=state, when="tail")
+    root.update()
+    assert shown_size(win) == 11
+    assert editor.text.get("1.0", "end-1c") == "abc"
