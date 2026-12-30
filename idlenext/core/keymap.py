@@ -142,6 +142,8 @@ _OTHER_KEYSYMS = {name.lower(): name for name in (
     "KP_Prior", "KP_Next", "KP_Up", "KP_Down", "KP_Left", "KP_Right", "KP_Begin",
     "Print", "Pause", "Menu", "Scroll_Lock")}
 _TK_ALIASES = {"prior": "PageUp", "next": "PageDown"}
+# "+" separates the parts of a key, so people also write these two as words.
+_WORD_KEYS = {"plus": "+", "minus": "-"}
 _FUNCTION_KEY = re.compile(r"F([1-9]|1[0-9]|2[0-4])$")
 
 
@@ -153,8 +155,8 @@ def is_function_key(key: str) -> bool:
 def parse_key(text: str) -> Tuple[Tuple[str, ...], str]:
     """Split "Ctrl+Shift+K" into (("Ctrl", "Shift"), "K"). Raises ValueError if malformed.
 
-    Modifier names are case-insensitive, a letter key is upper-cased, and a
-    known key name takes its canonical spelling. The modifiers come back in the
+    Modifier names are case-insensitive, a letter key is upper-cased, a known
+    key name takes its canonical spelling, and "Plus"/"Minus" become "+"/"-". The modifiers come back in the
     order Ctrl, Alt, Shift.
     """
     text = text.strip()
@@ -167,6 +169,7 @@ def parse_key(text: str) -> Tuple[Tuple[str, ...], str]:
     key = key.strip()
     if not key:
         raise ValueError(f"{text!r} names no key.")
+    key = _WORD_KEYS.get(key.lower(), key)
     found = set()
     for part in head.split("+"):
         part = part.strip()

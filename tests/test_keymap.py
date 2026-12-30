@@ -91,7 +91,7 @@ def test_every_bindable_command_has_a_handler_and_no_handler_is_orphaned(tmp_pat
 @pytest.mark.parametrize("text", [
     "Ctrl+Key", "Ctrl+KeyPress", "Ctrl+Button", "Ctrl+Enter", "Ctrl+Motion",
     "Ctrl+Destroy", "Ctrl+Any", "Alt+Double", "Ctrl+Shift", "Ctrl+Escapes",
-    "Ctrl+F25", "Ctrl+\u20ac", "Ctrl+Plus", "Ctrl+Key-a"])
+    "Ctrl+F25", "Ctrl+\u20ac", "Ctrl+Key-a"])
 def test_parse_key_refuses_tk_event_words_and_unknown_keysyms(text):
     with pytest.raises(ValueError):
         parse_key(text)
