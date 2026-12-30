@@ -972,13 +972,12 @@ class CodeEditor(ttk.Frame):
                 self._completion_popup.select_current()
                 return "break"
             elif event.keysym == 'Escape':
-                self._completion_popup.hide()
+                self._dismiss_popups()
                 return "break"
 
         # Hide popups and cancel snippet on Escape
         if event.keysym in ('Escape',):
-            self._completion_popup.hide()
-            self._calltips.dismiss()
+            self._dismiss_popups()  # also drops a lookup still running
             self._cancel_snippet()
 
         return None
@@ -1366,9 +1365,11 @@ class CodeEditor(ttk.Frame):
             self._schedule_completion_poll()  # newest request still running
             return
         self._completion_ctx = None
-        if (self.text.index("insert") != ctx[1]
-                or self.text.get("insert linestart", "insert") != ctx[2]):
-            return  # cursor or text moved since the request: stale
+        word = self._word_if_still_typing(ctx[1], ctx[2])
+        if word is None:
+            return  # cursor or text moved elsewhere since the request: stale
+        if word:  # typed on while the lookup ran: narrow its answer
+            latest = [c for c in latest if c.name.lower().startswith(word.lower())]
         if not latest:
             self._completion_popup.hide()
             return
@@ -1377,6 +1378,23 @@ class CodeEditor(ttk.Frame):
             x = self.text.winfo_rootx() + bbox[0]
             y = self.text.winfo_rooty() + bbox[1] + bbox[3]
             self._completion_popup.show(latest, x, y)
+
+    def _word_if_still_typing(self, asked_at: str, asked_prefix: str) -> Optional[str]:
+        """Check that a completion answer still fits the cursor.
+
+        Returns None if it does not. Returns "" if nothing changed, or the word
+        before the cursor if only identifier characters were typed since.
+        """
+        prefix = self.text.get("insert linestart", "insert")
+        if (self.text.index("insert").split(".")[0] != asked_at.split(".")[0]
+                or not prefix.startswith(asked_prefix)):
+            return None
+        typed = prefix[len(asked_prefix):]
+        if not typed:
+            return ""
+        if not ("_" + typed).isidentifier():
+            return None
+        return re.search(r"\w*$", prefix).group()
 
     def _on_completion_select(self, completion: Completion) -> None:
         """Handle completion selection."""
