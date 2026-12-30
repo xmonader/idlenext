@@ -84,8 +84,9 @@ class MainWindow(ttk.Frame):
         self._debug_poll_id: Optional[str] = None
         self._zen_mode = False
         self._zen_mode_state = {}  # Store state before entering zen mode
-        # Session zoom of the editor font; None shows the Preferences font size
+        # Session zoom of the editor and shell fonts; None shows the Preferences size
         self._zoom_size: Optional[int] = None
+        self._shell_zoom_size: Optional[int] = None
         # Sidebar width and shell height last applied, so a theme switch
         # does not undo a sash the user dragged
         self._applied_panel_sizes = (self.settings.get("sidebar_width"),
@@ -654,7 +655,7 @@ class MainWindow(ttk.Frame):
         self.settings.theme = theme_name
         self._apply_theme()
 
-    # Font zoom: per session, never saved. The Preferences font size is the base.
+    # Font zoom: per session, never saved. The Preferences font sizes are the base.
 
     def _editor_font_size(self) -> int:
         """The size the editor shows: the zoomed size, else the Preferences size."""
@@ -663,24 +664,29 @@ class MainWindow(ttk.Frame):
         return self.settings.font_size
 
     def _zoom_in(self) -> None:
-        """Make the editor font one point bigger, up to FONT_SIZE_MAX."""
-        self._set_zoom(self._editor_font_size() + 1)
+        """Make the editor and shell fonts one point bigger, up to FONT_SIZE_MAX."""
+        self._zoom_by(1)
 
     def _zoom_out(self) -> None:
-        """Make the editor font one point smaller, down to FONT_SIZE_MIN."""
-        self._set_zoom(self._editor_font_size() - 1)
+        """Make the editor and shell fonts one point smaller, down to FONT_SIZE_MIN."""
+        self._zoom_by(-1)
 
     def _zoom_reset(self) -> None:
-        """Return the editor font to the Preferences font size."""
-        self._set_zoom(None)
+        """Return the editor and shell fonts to their Preferences sizes."""
+        self._set_zoom(None, None)
 
-    def _set_zoom(self, size: Optional[int]) -> None:
-        """Show ``size`` in the editors (clamped to the Preferences range); None drops the zoom."""
-        if size is not None:
-            size = min(max(size, FONT_SIZE_MIN), FONT_SIZE_MAX)
-        if size == self._zoom_size:
+    def _zoom_by(self, step: int) -> None:
+        """Each font moves from its own size and stops at its own limit."""
+        editor, shell = (min(max(size + step, FONT_SIZE_MIN), FONT_SIZE_MAX)
+                         for size in (self._editor_font_size(), self.shell.font_size()))
+        self._set_zoom(editor, shell)
+
+    def _set_zoom(self, editor_size: Optional[int], shell_size: Optional[int]) -> None:
+        """Show these sizes; None shows the Preferences size."""
+        if (editor_size, shell_size) == (self._zoom_size, self._shell_zoom_size):
             return
-        self._zoom_size = size
+        self._zoom_size, self._shell_zoom_size = editor_size, shell_size
+        self.shell.set_zoom_size(shell_size)
         self._apply_theme()
 
     def _on_window_destroy(self, event) -> None:
@@ -1533,13 +1539,17 @@ class MainWindow(ttk.Frame):
     def _show_preferences(self) -> None:
         """Show preferences dialog."""
         before = self.settings.font_size
+        shell_before = self.settings.get("shell_font_size")
         PreferencesDialog(self.parent, self.settings,
-                          on_apply=lambda: self._on_preferences_applied(before))
+                          on_apply=lambda: self._on_preferences_applied(before, shell_before))
 
-    def _on_preferences_applied(self, font_size_before: int) -> None:
-        """A changed Preferences font size becomes the zoom base, so the zoom is dropped."""
+    def _on_preferences_applied(self, font_size_before: int, shell_size_before: int) -> None:
+        """A changed Preferences font size becomes the zoom base, so its zoom is dropped."""
         if self.settings.font_size != font_size_before:
             self._zoom_size = None
+        if self.settings.get("shell_font_size") != shell_size_before:
+            self._shell_zoom_size = None
+            self.shell.set_zoom_size(None)
         self._apply_theme()
 
     def _show_about(self) -> None:

@@ -796,6 +796,7 @@ class PythonShell(ttk.Frame):
     def __init__(self, parent, settings=None, **kwargs):
         super().__init__(parent, **kwargs)
 
+        self._zoom_size: Optional[int] = None  # session zoom of the font
         self.settings = settings
         self._history: List[str] = []
         self._history_index = 0
@@ -1059,8 +1060,19 @@ class PythonShell(ttk.Frame):
         except tk.TclError:
             pass
 
+    def set_zoom_size(self, size: Optional[int]) -> None:
+        """Show ``size`` instead of the Preferences size (None) until changed again.
+
+        Takes effect at the next set_theme.
+        """
+        self._zoom_size = size
+
+    def font_size(self) -> int:
+        """The point size the shell text shows."""
+        return int(self._shell_font().cget("size"))
+
     def _shell_font(self) -> tkfont.Font:
-        """The shell's own font, from the shell_font_family/size preferences.
+        """The shell's own font, from the shell_font_family/size preferences and the zoom.
 
         Without settings the editor's code font is used.
         """
@@ -1072,6 +1084,8 @@ class PythonShell(ttk.Frame):
             size = max(int(self.settings.get("shell_font_size")), 1)
         except (TypeError, ValueError):
             size = int(design.font(self, "code").cget("size"))
+        if self._zoom_size is not None:
+            size = self._zoom_size
         font = getattr(self, "_font", None)
         if font is None:
             font = self._font = tkfont.Font(root=self._root(), family=family,

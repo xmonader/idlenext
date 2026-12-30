@@ -207,3 +207,55 @@ def test_ctrl_keypad_keys_zoom_in_out_and_reset(env, state):
     root.update()
     assert shown_size(win) == 11
     assert editor.text.get("1.0", "end-1c") == "abc"
+
+
+def shell_size(win):
+    return font_size(win.shell.text.cget("font"))
+
+
+def test_zoom_keys_in_the_shell_zoom_the_shell_and_the_editors(env):
+    root, win, settings_file = env
+    base = shell_size(win)
+    assert base == win.settings.get("shell_font_size")
+
+    press(root, win.shell.text, "<Control-equal>")
+    press(root, win.shell.text, "<Control-equal>")
+    assert shell_size(win) == base + 2
+    assert shown_size(win) == 13
+    press(root, win.shell.text, "<Control-minus>")
+    assert shell_size(win) == base + 1
+    press(root, win.shell.text, "<Control-0>")
+    assert shell_size(win) == base
+    assert shown_size(win) == 11
+    assert Settings(settings_file).get("shell_font_size") == base
+
+
+def test_shell_zoom_survives_a_theme_change_and_new_preferences_size_drops_it(env, monkeypatch):
+    root, win, _ = env
+    win.settings.set("shell_font_size", 20, save=False)
+    win._apply_theme()
+    press(root, current_editor(win).text, "<Control-equal>")
+    win._set_theme("dark")
+    assert shell_size(win) == 21
+
+    class FakePreferences:
+        def __init__(self, parent, settings, on_apply=None):
+            settings.set("shell_font_size", 14, save=False)
+            on_apply()
+
+    monkeypatch.setattr(main_window_module, "PreferencesDialog", FakePreferences)
+    win._show_preferences()
+    assert shell_size(win) == 14
+    assert shown_size(win) == 12  # the editor size did not change, so its zoom stays
+    press(root, win.shell.text, "<Control-0>")
+    assert (shell_size(win), shown_size(win)) == (14, 11)
+
+
+def test_each_view_clamps_on_its_own(env, monkeypatch):
+    root, win, _ = env
+    set_preferences_font_size(win, monkeypatch, 72)
+    base = shell_size(win)
+    press(root, win.shell.text, "<Control-equal>")
+    assert (shown_size(win), shell_size(win)) == (72, base + 1)
+    press(root, win.shell.text, "<Control-minus>")
+    assert (shown_size(win), shell_size(win)) == (71, base)
