@@ -746,6 +746,8 @@ class CodeEditor(ttk.Frame):
             "    set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
             "    if {$rc == 0 && [lindex $args 1] eq \"set\" "
             "&& [lindex $args 2] eq \"insert\"} {%(n)s_mark}\n"
+            # catch says -level 0, which would fall through and run it twice
+            "    dict incr opts -level\n"
             "    return -options $opts $result\n"
             "  }\n"
             "  if {$cmd ne \"insert\" && $cmd ne \"delete\"} {\n"
