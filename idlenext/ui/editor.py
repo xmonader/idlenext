@@ -18,7 +18,7 @@ from idlenext.core.formatting import (
 from idlenext.services.syntax.highlighter import SyntaxHighlighter
 from idlenext.services.syntax.themes import Theme, get_theme
 from idlenext.services.completion.completer import (
-    Completer, Completion, word_typed_since)
+    JEDI_MISSING_EVENT, Completer, Completion, word_typed_since)
 from idlenext.services.completion.popup import CompletionPopup, CalltipPopup
 from idlenext.services.snippets.manager import SnippetManager
 from idlenext.ui import design
@@ -1338,6 +1338,8 @@ class CodeEditor(ttk.Frame):
             return ""
         if self.plain_reason:
             return ""
+        if not self._completer.has_jedi:
+            self.text.event_generate(JEDI_MISSING_EVENT)
 
         pos = self.text.index("insert")
         line, col = map(int, pos.split('.'))  # line is 1-based, col is 0-based (what Jedi needs)

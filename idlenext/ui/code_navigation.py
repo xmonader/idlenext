@@ -20,8 +20,7 @@ logger = logging.getLogger(__name__)
 POLL_MS = 20
 MAX_REFERENCES = 2000
 MAX_LINE_CHARS = 200
-JEDI_MISSING = ("Jedi is needed for this. Install it with: pip install jedi "
-                "(or pip install idlenext[completion])")
+JEDI_MISSING = "Jedi is needed for this. Install it with: pip install jedi"
 
 
 class _LatestWorker:

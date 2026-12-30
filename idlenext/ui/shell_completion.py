@@ -11,7 +11,7 @@ import tkinter as tk
 from typing import List, Optional
 
 from idlenext.services.completion.completer import (
-    Completer, Completion, word_typed_since)
+    JEDI_MISSING_EVENT, Completer, Completion, word_typed_since)
 from idlenext.services.completion.popup import CompletionPopup
 
 # "a.b." followed by the partial word being completed
@@ -57,6 +57,8 @@ class ShellCompletion:
 
     def request(self) -> None:
         """Ask for completions of the word before the cursor."""
+        if not self.completer.has_jedi:
+            self.text.event_generate(JEDI_MISSING_EVENT)
         index = self.text.index("insert")
         prefix = self.text.get("prompt_end", "insert")
         self.dismiss()

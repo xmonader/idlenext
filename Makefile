@@ -10,7 +10,7 @@ PROJECT := idlenext
 # Run GUI tests on a virtual display when available (no windows on the desktop)
 XVFB := $(shell command -v xvfb-run >/dev/null 2>&1 && echo "xvfb-run -a")
 
-.PHONY: help run install install-dev install-completion uninstall test test-verbose test-coverage test-core lint format clean clean-all build publish check venv
+.PHONY: help run install install-dev uninstall test test-verbose test-coverage test-core lint format clean clean-all build publish check venv
 
 # Default target
 help:
@@ -26,7 +26,6 @@ help:
 	@echo "Installation:"
 	@echo "  install          Install IdleNext"
 	@echo "  install-dev      Install with development dependencies"
-	@echo "  install-completion  Install with Jedi code completion"
 	@echo "  install-all      Install with all optional dependencies"
 	@echo "  uninstall        Uninstall IdleNext"
 	@echo ""
@@ -101,13 +100,10 @@ install: $(VENV)/bin/activate
 	$(PIP) install -e .
 
 install-dev: $(VENV)/bin/activate
-	$(PIP) install -e ".[dev,completion]"
-
-install-completion: $(VENV)/bin/activate
-	$(PIP) install -e ".[completion]"
+	$(PIP) install -e ".[dev]"
 
 install-all: $(VENV)/bin/activate
-	$(PIP) install -e ".[dev,completion]"
+	$(PIP) install -e ".[dev]"
 
 uninstall: $(VENV)/bin/activate
 	$(PIP) uninstall -y $(PROJECT)

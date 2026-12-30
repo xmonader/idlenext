@@ -22,6 +22,9 @@ try:
 except ImportError:
     JEDI_AVAILABLE = False
 
+# Virtual event a widget raises when completion is asked for and Jedi is missing
+JEDI_MISSING_EVENT = "<<IdleNextJediMissing>>"
+
 
 @dataclass
 class Completion:
