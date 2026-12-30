@@ -200,7 +200,11 @@ def test_backspace_keyrelease_refreshes_visible_popup(ed):
     calls = []
     ed._completion_popup.is_visible = lambda: True
     ed._trigger_completion = lambda ev: calls.append(ev.keysym)
-    ed._on_key_release(SimpleNamespace(keysym="BackSpace"))
+    ed.set_text("prin")
+    ed.text.mark_set("insert", "end-1c")
+    ed._popup_at = ed._completion_place()  # as a request at this point leaves it
+    ed.text.delete("insert-1c")
+    ed._follow_popup(SimpleNamespace(keysym="BackSpace"))
     assert calls == ["BackSpace"]
 
 
