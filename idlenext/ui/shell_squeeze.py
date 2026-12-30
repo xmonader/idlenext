@@ -6,7 +6,9 @@ menu copies the exact text or opens it in a read-only window. Stderr is never
 squeezed, so tracebacks stay visible.
 
 An output block is the stdout written with nothing else (a prompt, typed input,
-stderr) in between, however slowly it arrives.
+stderr) in between, however slowly it arrives. Once a block is squeezed, a pause
+of more than ``PAUSE_SECONDS`` ends it: what comes later is shown as usual, so a
+slow status line is not swallowed by the label.
 
 Memory stays bounded however long a program prints: a block holds at most
 ``BLOCK_MAX_CHARS`` characters, at most ``MAX_BLOCKS`` blocks are kept, and the
@@ -15,6 +17,7 @@ dropped.
 """
 
 import re
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from typing import Callable, List, Optional
@@ -25,6 +28,7 @@ DEFAULT_THRESHOLD = 50          # wrapped lines; the same default as IDLE
 BLOCK_MAX_CHARS = 1_000_000     # one block never holds more than this
 MAX_BLOCKS = 30                 # older blocks are dropped (about 30 MB at most)
 FALLBACK_WIDTH = 80             # characters per line when the widget has no size
+PAUSE_SECONDS = 1.0             # silence that ends a squeezed block
 _NOTE_TAG = "squeeze_note"
 _START, _END = "squeeze_start", "squeeze_end"
 
@@ -83,6 +87,7 @@ class SqueezedBlock:
         self.chars = len(text)
         self.lines = lines
         self.button: Optional["SqueezeButton"] = None
+        self.closed = False            # no more output is added to the label
 
     @property
     def text(self) -> str:
@@ -152,6 +157,7 @@ class Squeezer:
         self.blocks: List[SqueezedBlock] = []
         self.dropped_lines = 0
         self.dropped_blocks = 0
+        self._written_at = 0.0             # time of the last stdout write
         text.tag_configure(_NOTE_TAG)
 
     # Policy
@@ -172,8 +178,12 @@ class Squeezer:
         The marks _START and _END hold the loose stdout of the current block, so
         it can be folded into the label when the block crosses the threshold.
         """
+        now = time.monotonic()
+        paused, self._written_at = now - self._written_at > PAUSE_SECONDS, now
         if not self._output_continues():
             self._mark_block_start()
+        elif paused and (ended := self._block_before_loose()) is not None:
+            ended.closed = True
         loose = self.text.get(_START, "end-1c")
         combined = loose + text
         width = self._linewidth()
@@ -235,7 +245,7 @@ class Squeezer:
 
     def _block_before_loose(self) -> Optional[SqueezedBlock]:
         """The squeezed block that the current loose text continues, if any."""
-        if not self.blocks:
+        if not self.blocks or self.blocks[-1].closed:
             return None
         block = self.blocks[-1]
         try:
