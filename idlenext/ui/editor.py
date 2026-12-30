@@ -239,6 +239,10 @@ class LineNumbers(tk.Canvas):
 # tag so Tk's own Ctrl+O/H/F/N/Y behaviour never runs for an app shortcut.
 APP_SHORTCUT_TAG = "IdleNextShortcuts"
 
+# A typed word of this length opens completion after this pause, as in IDLE
+WORD_TRIGGER_LENGTH = 3
+WORD_TRIGGER_MS = 300
+
 
 def install_shortcut_tag(widget: tk.Misc) -> None:
     """Put APP_SHORTCUT_TAG right before the widget's class tag."""
@@ -334,6 +338,10 @@ class CodeEditor(ttk.Frame):
         self._completion_ctx: Optional[tuple] = None  # (id, index, line prefix)
         self._completion_poll: Optional[str] = None
         self._details_poll: Optional[str] = None
+        self._word_timer: Optional[str] = None
+        # True while the popup opened by itself and no row was chosen: Return
+        # then ends the line as usual instead of taking the first name
+        self._popup_unasked = False
         self._edit_span: Optional[Tuple[int, int]] = None  # dirty lines awaiting re-highlight
         self._edit_hl_id: Optional[str] = None
         self._snippet_manager = SnippetManager()
@@ -543,6 +551,7 @@ class CodeEditor(ttk.Frame):
             except tk.TclError:
                 pass
             self._details_poll = None
+        self._cancel_word_trigger()
         self._completer.shutdown()
         self.diagnostics.destroy()
         self._calltips.destroy()
@@ -963,11 +972,53 @@ class CodeEditor(ttk.Frame):
             if event.keysym.isalnum() or event.keysym in ('underscore', 'BackSpace'):
                 # Re-trigger completion to filter results
                 self._trigger_completion(event)
+        else:
+            self._watch_typed_word(event)
+
+    def _watch_typed_word(self, event) -> None:
+        """Restart the pause after which a typed word opens completion."""
+        key = event.keysym
+        if key.startswith(("Shift", "Control", "Alt", "Caps", "ISO_Level")):
+            return
+        self._cancel_word_trigger()
+        typed = (len(key) == 1 and key.isalnum()) or key == "underscore" or (
+            bool(event.char) and event.char.isidentifier())
+        if typed and self._completion_ctx is None and self.settings \
+                and self.settings.get("auto_complete", True) \
+                and self.settings.get("complete_while_typing", True):
+            self._word_timer = self.after(
+                WORD_TRIGGER_MS, self._complete_typed_word, self._cursor_state())
+
+    def _cursor_state(self) -> Tuple[str, str]:
+        return self.text.index("insert"), self.text.get("insert linestart", "insert")
+
+    def _cancel_word_trigger(self) -> None:
+        if self._word_timer is not None:
+            try:
+                self.after_cancel(self._word_timer)
+            except tk.TclError:
+                pass
+            self._word_timer = None
+
+    def _complete_typed_word(self, typed_at: Tuple[str, str]) -> None:
+        self._word_timer = None
+        if self._completion_popup.is_visible() or self._completion_ctx is not None:
+            return
+        if self._cursor_state() != typed_at:
+            return
+        word = re.search(r"\w*$", typed_at[1]).group()
+        if len(word) < WORD_TRIGGER_LENGTH or word[0].isdigit():
+            return
+        if {"comment", "string"} & set(self.text.tag_names("insert-1c")):
+            return
+        self._trigger_completion(None, unasked=True)
 
     def _on_key_press(self, event) -> str:
         """Handle key press."""
         # Handle completion popup navigation - must intercept BEFORE default handling
         if self._completion_popup.is_visible():
+            if event.keysym in ('Up', 'Down'):
+                self._popup_unasked = False  # a row is being chosen
             if event.keysym == 'Up':
                 self._completion_popup.move_selection(-1)
                 return "break"
@@ -995,9 +1046,10 @@ class CodeEditor(ttk.Frame):
         """Handle return key for auto-indent."""
         if yields_to_app(self.text, event):
             return None
-        if self._completion_popup.is_visible():
+        if self._completion_popup.is_visible() and not self._popup_unasked:
             self._completion_popup.select_current()
             return "break"
+        self._dismiss_popups()
 
         with self._undo_group():
             self._delete_selection()
@@ -1028,6 +1080,10 @@ class CodeEditor(ttk.Frame):
         if event is not None and event.state & 0x4:
             return None  # Ctrl+Tab belongs to the tab switcher
         if self._completion_popup.is_visible():
+            # A snippet trigger such as "def" still expands under an unasked popup
+            if self._popup_unasked and self._try_expand_snippet():
+                self._dismiss_popups()
+                return "break"
             self._completion_popup.select_current()
             return "break"
 
@@ -1326,12 +1382,14 @@ class CodeEditor(ttk.Frame):
             pass  # widget gone, or focus is in a popdown with no Python name
 
     def _dismiss_popups(self) -> None:
+        self._cancel_word_trigger()
         self._completion_req += 1  # drop any request still in flight
         self._completion_ctx = None
         self._completion_popup.hide()
         self._calltips.dismiss()
 
-    def _trigger_completion(self, event, explicit: bool = False) -> str:
+    def _trigger_completion(self, event, explicit: bool = False,
+                            unasked: bool = False) -> str:
         """Trigger code completion (auto triggers honour the auto_complete preference)."""
         auto_on = self.settings.get("auto_complete", True) if self.settings else False
         if not (explicit or auto_on or self._completion_popup.is_visible()):
@@ -1341,6 +1399,8 @@ class CodeEditor(ttk.Frame):
         if not self._completer.has_jedi:
             self.text.event_generate(JEDI_MISSING_EVENT)
 
+        if explicit or not self._completion_popup.is_visible():
+            self._popup_unasked = unasked  # a refresh keeps what it was
         pos = self.text.index("insert")
         line, col = map(int, pos.split('.'))  # line is 1-based, col is 0-based (what Jedi needs)
         prefix = self.text.get("insert linestart", "insert")
@@ -1382,6 +1442,9 @@ class CodeEditor(ttk.Frame):
             return  # cursor or text moved elsewhere since the request: stale
         if word:  # typed on while the lookup ran: narrow its answer
             latest = [c for c in latest if c.name.lower().startswith(word.lower())]
+        typed = re.search(r"\w*$", self.text.get("insert linestart", "insert")).group()
+        if self._popup_unasked and [c.name for c in latest] == [typed]:
+            latest = []  # the word is complete: nothing to offer
         if not latest:
             self._completion_popup.hide()
             return

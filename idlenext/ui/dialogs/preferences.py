@@ -142,12 +142,14 @@ class PreferencesDialog(Dialog):
         self.highlight_var = tk.BooleanVar(master=self, value=s.get("highlight_current_line"))
         self.autoindent_var = tk.BooleanVar(master=self, value=s.get("auto_indent"))
         self.autocomplete_var = tk.BooleanVar(master=self, value=s.get("auto_complete"))
+        self.typing_var = tk.BooleanVar(master=self, value=s.get("complete_while_typing"))
         self.diagnostics_var = tk.BooleanVar(master=self, value=s.get("live_diagnostics"))
         for text, var in (("Use tabs instead of spaces", self.usetabs_var),
                           ("Show line numbers", self.linenums_var),
                           ("Highlight current line", self.highlight_var),
                           ("Auto-indent", self.autoindent_var),
                           ("Enable code completion", self.autocomplete_var),
+                          ("Suggest names after typing 3 letters", self.typing_var),
                           ("Check code for errors as you type", self.diagnostics_var)):
             self._field("", self._check(text, var))
 
@@ -241,6 +243,7 @@ class PreferencesDialog(Dialog):
         self.settings.set("highlight_current_line", self.highlight_var.get(), save=False)
         self.settings.set("auto_indent", self.autoindent_var.get(), save=False)
         self.settings.set("auto_complete", self.autocomplete_var.get(), save=False)
+        self.settings.set("complete_while_typing", self.typing_var.get(), save=False)
         self.settings.set("live_diagnostics", self.diagnostics_var.get(), save=False)
 
         # Appearance settings
@@ -288,6 +291,7 @@ class PreferencesDialog(Dialog):
         self.highlight_var.set(self.settings.get("highlight_current_line"))
         self.autoindent_var.set(self.settings.get("auto_indent"))
         self.autocomplete_var.set(self.settings.get("auto_complete"))
+        self.typing_var.set(self.settings.get("complete_while_typing"))
         self.diagnostics_var.set(self.settings.get("live_diagnostics"))
         self.theme_var.set(self.settings.get("theme"))
         self.width_var.set(self.settings.get("window_width"))
