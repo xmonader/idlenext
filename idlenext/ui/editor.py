@@ -1545,6 +1545,27 @@ class CodeEditor(ttk.Frame):
         The paragraph is one undo step. The cursor moves to its first line when
         the text changes, as in IDLE.
         """
+        with self._busy_if_large():
+            self._format_paragraph()
+
+    # Text commands on more lines than this show a busy cursor.
+    BUSY_LINES = 20_000
+
+    @contextmanager
+    def _busy_if_large(self):
+        """Show the watch cursor while a slow command runs on a long text."""
+        if int(self.text.index("end-1c").split('.')[0]) <= self.BUSY_LINES:
+            yield
+            return
+        cursor = str(self.text.cget("cursor"))
+        self.text.configure(cursor="watch")
+        self.text.update_idletasks()  # show it before the Tk thread is busy
+        try:
+            yield
+        finally:
+            self.text.configure(cursor=cursor)
+
+    def _format_paragraph(self) -> None:
         lines = self.text.get("1.0", "end-1c").split("\n")
         if self.text.tag_ranges("sel"):
             first, last = self._selected_line_range()

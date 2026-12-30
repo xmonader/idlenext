@@ -1,6 +1,9 @@
 """Format-menu text transforms, tested on plain strings."""
 
-from idlenext.core.formatting import strip_trailing_whitespace
+import time
+import tkinter as tk
+
+from idlenext.core.formatting import format_block, strip_trailing_whitespace
 
 
 def test_strip_removes_spaces_and_tabs_at_line_end():
@@ -94,7 +97,7 @@ def test_editor_untabify_expands_selected_lines_only(ed):
     assert ed.text.tag_ranges("sel"), "selection should survive the command"
 
 
-from idlenext.core.formatting import format_block, paragraph_span  # noqa: E402
+from idlenext.core.formatting import paragraph_span  # noqa: E402
 
 
 def test_paragraph_reflows_to_the_limit():
@@ -177,3 +180,47 @@ def test_uncomment_removes_marker_without_space():
 def test_comment_then_uncomment_round_trips():
     original = ["def f():\n", "    return 1\n", "\n"]
     assert uncomment_lines(comment_lines(original)) == original
+
+
+def test_format_block_on_200k_comment_lines_is_quick():
+    lines = ["# some comment words here"] * 200_000
+    times = []
+    for _ in range(3):  # the best of three, so a busy machine does not fail it
+        started = time.perf_counter()
+        out = format_block(lines, 72)
+        times.append(time.perf_counter() - started)
+    assert out[0] == "# " + " ".join(["some comment words here"] * 2) + " some comment words"
+    assert min(times) < 0.75, f"format_block took {min(times):.2f} s"
+
+
+def test_format_block_keeps_double_gaps_and_overlong_words():
+    lines = ["One.  Two.\t", "x" * 30 + " three", "four  "]
+    assert format_block(lines, 20) == ["One.  Two.", "x" * 30, "three four"]
+
+
+def test_format_block_on_a_bare_hash_line_changes_nothing():
+    assert format_block(["#", "# text"], 72) == ["#", "# text"]
+
+
+def test_format_paragraph_on_a_long_text_shows_a_busy_cursor(monkeypatch):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        editor = CodeEditor(root)
+        editor.set_text("some words here\n" * (CodeEditor.BUSY_LINES + 1))
+        before = str(editor.text.cget("cursor"))
+        seen = []
+
+        def spy(lines, limit):
+            seen.append(str(editor.text.cget("cursor")))
+            return format_block(lines, limit)
+
+        monkeypatch.setattr("idlenext.ui.editor.format_block", spy)
+        editor.text.tag_add("sel", "1.0", "end-1c")
+        editor.format_paragraph()
+        assert seen == ["watch"]
+        assert str(editor.text.cget("cursor")) == before
+    finally:
+        root.destroy()

@@ -74,38 +74,54 @@ def paragraph_span(lines: list[str], index: int) -> tuple[int, int] | None:
     return start, end
 
 
-def _reflow_text(data: str, limit: int) -> str:
-    """Greedy word wrap that keeps each paragraph's indent (port of IDLE's reformat_paragraph)."""
-    lines = data.split("\n")
-    i = 0
-    n = len(lines)
-    while i < n and _is_blank(lines[i]):
-        i += 1
-    if i >= n:
-        return data
-    indent1 = _INDENT.match(lines[i]).group()
-    if i + 1 < n and not _is_blank(lines[i + 1]):
-        indent2 = _INDENT.match(lines[i + 1]).group()
-    else:
-        indent2 = indent1
-    new = lines[:i]
-    partial = indent1
-    while i < n and not _is_blank(lines[i]):
-        words = re.split(r"(\s+)", lines[i])
-        for j in range(0, len(words), 2):
-            word = words[j]
-            if not word:
-                continue
-            if len((partial + word).expandtabs()) > limit and partial != indent1:
-                new.append(partial.rstrip())
-                partial = indent2
-            partial = partial + word + " "
-            if j + 1 < len(words) and words[j + 1] != " ":
-                partial = partial + " "
-        i += 1
-    new.append(partial.rstrip())
-    new.extend(lines[i:])
-    return "\n".join(new)
+# Separators are normalised to one space, or two where the source had anything
+# else (two spaces after a sentence, a tab), as IDLE's reformat_paragraph does.
+_WIDE_GAP = re.compile(r"(?: (?=\s)|[^\S ])\s*")
+
+
+def _gap_after(line: str) -> str:
+    return " " if line[len(line.rstrip()):] in ("", " ") else "  "
+
+
+def _join_words(lines: list[str]) -> str:
+    """The lines' words as one string, each gap one or two spaces."""
+    text = " ".join(map(str.lstrip, lines))
+    if " ".join(text.split()) == text:  # the usual text needs no rewriting
+        return text
+    text = "".join([line.strip() + _gap_after(line) for line in lines])
+    return _WIDE_GAP.sub("  ", text)
+
+
+def _line_pattern(width: int) -> re.Pattern:
+    """Match the next output line: as many whole words as fit in width, at least one."""
+    if width < 3:
+        return re.compile(r"\S+")
+    return re.compile(r"\S(?:.{0,%d}\S)?(?!\S)|\S+" % (width - 2))
+
+
+def _reflow(lines: list[str], limit: int) -> list[str]:
+    """Greedy word wrap of one paragraph that keeps its indents (as IDLE does).
+
+    The wrapping is done by regular expressions over the whole paragraph, not
+    word by word in Python, so a 200,000 line selection stays quick.
+    """
+    indent1 = _INDENT.match(lines[0]).group()
+    indent2 = _INDENT.match(lines[1]).group() if len(lines) > 1 else indent1
+    text = _join_words(lines)
+    first = _line_pattern(limit - len(indent1.expandtabs())).match(text)
+    rest = _line_pattern(limit - len(indent2.expandtabs())).findall(text, first.end())
+    return [indent1 + first.group()] + [indent2 + line for line in rest]
+
+
+def _paragraph_end(lines: list[str], start: int, header: str) -> int:
+    """One past the last line of the paragraph with this header that begins at start."""
+    # The header is greedy, so what follows it may not extend it.
+    guard = "(?!#)" if header.endswith("#") else "(?![ \t#])"
+    outsider = re.compile(
+        rf"^(?!{re.escape(header)}{guard}[^\S\n]*\S)", re.MULTILINE)
+    text = "\n".join(lines[start:]) + "\n"
+    found = outsider.search(text)
+    return start + text.count("\n", 0, found.start())
 
 
 def format_block(lines: list[str], limit: int) -> list[str]:
@@ -123,15 +139,15 @@ def format_block(lines: list[str], limit: int) -> list[str]:
     if i >= count:
         return list(lines)
     header = _comment_header(lines[i])
-    end = i
-    while end < count and _in_paragraph(lines[end], header):
-        end += 1
+    end = _paragraph_end(lines, i, header)
+    if end == i:  # a bare '#' line: there is nothing to reflow
+        return list(lines)
     if "#" in header:
         width = max(limit - len(header), 20)
-        body = "\n".join(line[len(header):] for line in lines[i:end])
-        reflowed = [header + line for line in _reflow_text(body, width).split("\n")]
+        body = [line[len(header):] for line in lines[i:end]]
+        reflowed = [header + line for line in _reflow(body, width)]
     else:
-        reflowed = _reflow_text("\n".join(lines[i:end]), limit).split("\n")
+        reflowed = _reflow(lines[i:end], limit)
     return list(lines[:i]) + reflowed + list(lines[end:])
 
 
