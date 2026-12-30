@@ -588,11 +588,16 @@ class MainWindow(ttk.Frame):
 
     def _bind_editor_keys(self) -> None:
         """Hand the keys that live on the editor text widgets to every open editor and tab."""
+        # Toggle comment and tab cycling both bind on the text widget and may
+        # trade keys: take comment off first so neither saves the other's handler
+        # as the one to give back.
+        for editor in self._editors.values():
+            editor.set_comment_keys([])
+        self.tab_manager.set_cycle_keys(self.keymap.sequences("next_tab"),
+                                        self.keymap.sequences("previous_tab"))
         comment = self.keymap.sequences("toggle_comment")
         for editor in self._editors.values():
             editor.set_comment_keys(comment)
-        self.tab_manager.set_cycle_keys(self.keymap.sequences("next_tab"),
-                                        self.keymap.sequences("previous_tab"))
 
     def _update_menu_accelerators(self) -> None:
         """Show the current key of each command next to its menu entries."""
@@ -750,9 +755,9 @@ class MainWindow(ttk.Frame):
         """Create a new untitled file."""
         editor = CodeEditor(self.tab_manager, settings=self.settings)
         editor.show_minimap(self._minimap_var.get())
+        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
         tab_id = self.tab_manager.add_tab(editor)
         self._editors[tab_id] = editor
-        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
 
         # Set project path for code completion
         if self._project_path:
@@ -814,9 +819,9 @@ class MainWindow(ttk.Frame):
         editor.set_text(loaded.text)
         self._announce_plain_mode(editor)
 
+        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
         tab_id = self.tab_manager.add_tab(editor, filepath=filepath)
         self._editors[tab_id] = editor
-        editor.set_comment_keys(self.keymap.sequences("toggle_comment"))
 
         # Set project path for code completion (auto-detect from file if not set)
         if self._project_path:
