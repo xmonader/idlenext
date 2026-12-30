@@ -81,12 +81,14 @@ window/panel sizes.
 ## Development
 
 ```bash
-make test       # creates .venv, installs dev extras (pytest, ruff, jedi), runs tests
+make test       # creates .venv, installs dev extras (pytest, ruff), runs tests in parallel
+make test-serial  # same tests in one process (WORKERS=8 make test changes the worker count)
 make lint       # ruff check (bug-class rules, see pyproject.toml)
 make build      # sdist + wheel
 ```
 
-The test suite uses a display; on headless machines run it under `xvfb-run -a pytest -q`.
+The test suite uses a display; on headless machines run it under `xvfb-run -a pytest -q`. Parallel runs (`-n`)
+give each worker its own Xvfb server.
 
 ## License
 

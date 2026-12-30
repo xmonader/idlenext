@@ -9,8 +9,12 @@ PYTEST := $(VENV)/bin/pytest
 PROJECT := idlenext
 # Run GUI tests on a virtual display when available (no windows on the desktop)
 XVFB := $(shell command -v xvfb-run >/dev/null 2>&1 && echo "xvfb-run -a")
+# Parallel test workers, each with a private X server (tests/conftest.py).
+# Without xvfb they would share one desktop, so the tests then run serially.
+WORKERS ?= 4
+PARALLEL = $(if $(XVFB),-n $(WORKERS))
 
-.PHONY: help run install install-dev uninstall test test-verbose test-coverage test-core lint format clean clean-all build publish check venv
+.PHONY: help run install install-dev uninstall test test-serial test-verbose test-coverage test-core lint format clean clean-all build publish check venv
 
 # Default target
 help:
@@ -30,7 +34,8 @@ help:
 	@echo "  uninstall        Uninstall IdleNext"
 	@echo ""
 	@echo "Testing:"
-	@echo "  test             Run all tests"
+	@echo "  test             Run all tests in parallel (WORKERS=4)"
+	@echo "  test-serial      Run all tests in one process"
 	@echo "  test-verbose     Run tests with verbose output"
 	@echo "  test-coverage    Run tests with coverage report"
 	@echo "  test-fast        Run tests without coverage (faster)"
@@ -110,6 +115,9 @@ uninstall: $(VENV)/bin/activate
 
 # Testing targets
 test: $(VENV)/bin/activate install-dev
+	$(XVFB) $(PYTEST) tests/ $(PARALLEL)
+
+test-serial: $(VENV)/bin/activate install-dev
 	$(XVFB) $(PYTEST) tests/
 
 test-verbose: $(VENV)/bin/activate install-dev

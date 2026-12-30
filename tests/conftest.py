@@ -6,6 +6,22 @@ from pathlib import Path
 
 import pytest
 
+from tests.xdisplay import start_private_display, stop_display
+
+_display = None
+
+
+def pytest_configure(config):
+    """Give each parallel worker its own X server."""
+    global _display
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        _display = start_private_display()
+
+
+def pytest_unconfigure(config):
+    if _display is not None:
+        stop_display(_display)
+
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path_factory, monkeypatch):
