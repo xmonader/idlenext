@@ -8,6 +8,7 @@ import pytest
 
 from idlenext.core.settings import Settings
 from idlenext.ui.shell import PythonShell
+from tests.test_shell import type_line
 
 PRINT_500 = "for i in range(500):\n    print('line', i)\n"
 EXPECTED_500 = "".join(f"line {i}\n" for i in range(500))
@@ -195,3 +196,43 @@ def test_ctrl_c_copies_the_squeezed_text_too(root, shell):
     shell.text.event_generate("<Control-c>")
     root.update()
     assert EXPECTED_500 in root.clipboard_get()
+
+
+def test_slow_output_is_squeezed_by_the_size_of_the_block(root, shell):
+    shell.squeezer.write_stdout("first\n")
+    for i in range(1, 120):
+        # print() sends the text and the newline apart; a pause between lines
+        time.sleep(0.03)
+        shell._write_output(f"line {i}", "stdout")
+        shell._write_output("\n", "stdout")
+        root.update()
+    [button] = buttons(shell)
+    assert button.cget("text") == "Squeezed text (120 lines)"
+    assert "line 60" not in shown(shell)
+    assert shell.full_text().count("line ") == 119
+
+
+def test_a_slow_script_is_squeezed_in_one_block(root, shell, tmp_path):
+    script = tmp_path / "slow.py"
+    script.write_text("import time\nfor i in range(70):\n    print('tick', i)\n"
+                      "    time.sleep(0.03)\n")
+    shell.run_file(str(script))
+    assert pump(root, lambda: not shell.is_running())
+    [button] = buttons(shell)
+    assert button.cget("text") == "Squeezed text (70 lines)"
+
+
+def test_output_after_a_prompt_starts_its_own_block(root, shell):
+    run(root, shell, PRINT_500)
+    run(root, shell, "print('one')")
+    assert len(buttons(shell)) == 1
+    assert "one\n>>> " in shown(shell)
+
+
+def test_an_input_prompt_after_squeezed_output_stays_visible(root, shell):
+    shell.run_code(PRINT_500 + "name = input('who? ')\nprint('hi', name)", show_code=False)
+    assert pump(root, lambda: "who? " in shown(shell))
+    assert len(buttons(shell)) == 1
+    type_line(shell, "bob")
+    assert pump(root, lambda: not shell.is_running())
+    assert "who? bob" in shown(shell) and "hi bob" in shown(shell)

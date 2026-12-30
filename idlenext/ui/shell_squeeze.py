@@ -1,9 +1,12 @@
 """Squeezing of large shell output into a compact, expandable label.
 
-A burst of stdout over a few dozen lines is replaced in the shell by a button
+A block of stdout over a few dozen lines is replaced in the shell by a button
 ("Squeezed text (1,234 lines)"). Double-click expands it in place; the context
 menu copies the exact text or opens it in a read-only window. Stderr is never
 squeezed, so tracebacks stay visible.
+
+An output block is the stdout written with nothing else (a prompt, typed input,
+stderr) in between, however slowly it arrives.
 
 Memory stays bounded however long a program prints: a block holds at most
 ``BLOCK_MAX_CHARS`` characters, at most ``MAX_BLOCKS`` blocks are kept, and the
@@ -12,7 +15,6 @@ dropped.
 """
 
 import re
-import time
 import tkinter as tk
 import tkinter.font as tkfont
 from typing import Callable, List, Optional
@@ -22,9 +24,7 @@ from idlenext.ui import design
 DEFAULT_THRESHOLD = 50          # wrapped lines; the same default as IDLE
 BLOCK_MAX_CHARS = 1_000_000     # one block never holds more than this
 MAX_BLOCKS = 30                 # older blocks are dropped (about 30 MB at most)
-MERGE_WINDOW = 1.0              # seconds during which output joins the last block
 FALLBACK_WIDTH = 80             # characters per line when the widget has no size
-BURST_WINDOW = 1.0              # seconds in which loose lines still count as one burst
 _NOTE_TAG = "squeeze_note"
 _START, _END = "squeeze_start", "squeeze_end"
 
@@ -82,7 +82,6 @@ class SqueezedBlock:
         self.parts: List[str] = [text]
         self.chars = len(text)
         self.lines = lines
-        self.touched = time.monotonic()
         self.button: Optional["SqueezeButton"] = None
 
     @property
@@ -97,7 +96,6 @@ class SqueezedBlock:
         self.parts.append(text)
         self.chars += len(text)
         self.lines += lines - shared
-        self.touched = time.monotonic()
 
 
 def label_for(lines: int) -> str:
@@ -149,7 +147,6 @@ class Squeezer:
                  unlocked: Callable, threshold: Callable[[], int]):
         self.text = text
         self._write = write                # insert (text, tag) at the end
-        self._burst_started = 0.0          # monotonic time, 0 when none
         self._unlocked = unlocked          # context manager: allow history edits
         self._threshold = threshold
         self.blocks: List[SqueezedBlock] = []
@@ -170,76 +167,79 @@ class Squeezer:
             return FALLBACK_WIDTH
 
     def write_stdout(self, text: str) -> None:
-        """Write stdout text: loose while small, squeezed once a burst is large.
+        """Write stdout text: loose while the block is small, squeezed once large.
 
-        A burst reaches the shell in slices. Text written loose since the burst
-        began is folded into the block when the burst crosses the threshold, so
-        the block holds the whole burst and not only its tail.
+        The marks _START and _END hold the loose stdout of the current block, so
+        it can be folded into the label when the block crosses the threshold.
         """
-        if self._absorb(text):
-            return
-        now = time.monotonic()
-        width = self._linewidth()
-        loose = ""
-        if self._burst_continues(now):
-            loose = self.text.get(_START, "end-1c")
-        else:
-            self._burst_started = now
-            self.text.mark_set(_START, "end-1c")
-            self.text.mark_gravity(_START, "left")
+        if not self._output_continues():
+            self._mark_block_start()
+        loose = self.text.get(_START, "end-1c")
         combined = loose + text
+        width = self._linewidth()
         threshold = max(int(self._threshold()), 1)
+        head, tail = self._split_unfinished_line(combined, width, threshold)
+        block = self._block_before_loose()
+        if block is not None and block.chars + len(combined) <= BLOCK_MAX_CHARS:
+            if not head and not block.parts[-1].endswith("\n"):
+                head, tail = tail, ""  # it continues the block's last line
+            if head:
+                self._delete_loose(loose)
+                block.add(head, count_lines_with_wrapping(head, width))
+                block.button.refresh()
+                text = tail
         # Cheap upper bound first so a small write never pays for a full count.
-        if (combined.count("\n") + 1 + len(combined) // width >= threshold
+        elif (combined.count("\n") + 1 + len(combined) // width >= threshold
                 and count_lines_with_wrapping(combined, width) >= threshold):
-            if loose:
-                with self._unlocked():
-                    self.text.delete(_START, "end-1c")
-            for piece in split_for_blocks(combined):
+            self._delete_loose(loose)
+            for piece in split_for_blocks(head or combined):
                 self._new_block(piece, count_lines_with_wrapping(piece, width))
             self._enforce_limit()
-            self._burst_started = 0.0
-            return
-        self._write(text, "stdout")
+            self._mark_block_start()
+            text = tail if head else ""
+        if text:
+            self._write(text, "stdout")
         self.text.mark_set(_END, "end-1c")
         self.text.mark_gravity(_END, "left")
 
-    def _burst_continues(self, now: float) -> bool:
-        """True when the loose text before the end is one recent stdout burst."""
-        if not self._burst_started or now - self._burst_started > BURST_WINDOW:
-            return False
+    @staticmethod
+    def _split_unfinished_line(text: str, width: int, threshold: int) -> tuple:
+        """``text`` as (finished lines, unfinished last line).
+
+        The unfinished line, such as an input prompt, stays visible below the
+        label; the output that completes it takes it along. One long enough to
+        need squeezing itself counts as finished.
+        """
+        cut = text.rfind("\n") + 1
+        if count_lines_with_wrapping(text[cut:], width) >= threshold:
+            return text, ""
+        return text[:cut], text[cut:]
+
+    def _mark_block_start(self) -> None:
+        for mark in (_START, _END):
+            self.text.mark_set(mark, "end-1c")
+            self.text.mark_gravity(mark, "left")
+
+    def _output_continues(self) -> bool:
+        """True when nothing but stdout was written since the block started."""
         try:
             return (self.text.index(_END) == self.text.index("end-1c")
                     and self.text.compare(_START, "<=", _END))
-        except tk.TclError:
+        except tk.TclError:  # no stdout yet, so no marks
             return False
 
-    def _absorb(self, text: str) -> bool:
-        """Join a follow-up write to the block that ends the shell.
+    def _delete_loose(self, loose: str) -> None:
+        if loose:
+            with self._unlocked():
+                self.text.delete(_START, "end-1c")
 
-        The rest of a squeezed burst must not reappear as loose lines below its
-        label. A short fragment that ends mid-line (an input prompt) stays
-        visible.
-        """
-        block = self._mergeable()
-        if block is None or block.chars + len(text) > BLOCK_MAX_CHARS:
-            return False
-        if (block.parts[-1].endswith("\n") and not text.endswith("\n")
-                and text.count("\n") < 2):
-            return False
-        block.add(text, count_lines_with_wrapping(text, self._linewidth()))
-        block.button.refresh()
-        return True
-
-    def _mergeable(self) -> Optional[SqueezedBlock]:
-        """The last block, if it ends the shell and was touched a moment ago."""
+    def _block_before_loose(self) -> Optional[SqueezedBlock]:
+        """The squeezed block that the current loose text continues, if any."""
         if not self.blocks:
             return None
         block = self.blocks[-1]
-        if time.monotonic() - block.touched > MERGE_WINDOW:
-            return None
         try:
-            if self.text.index(f"{block.button}+2c") != self.text.index("end-1c"):
+            if self.text.index(f"{block.button}+2c") != self.text.index(_START):
                 return None
         except tk.TclError:
             return None
@@ -296,7 +296,6 @@ class Squeezer:
     def reset(self) -> None:
         self.blocks.clear()
         self.dropped_lines = self.dropped_blocks = 0
-        self._burst_started = 0.0
 
     def restyle(self) -> None:
         for block in self.blocks:
