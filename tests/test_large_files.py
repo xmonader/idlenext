@@ -227,3 +227,33 @@ def test_main_window_announces_and_clears_the_outline_after_a_big_paste(tmp_path
     finally:
         win.shell.shutdown()
         root.destroy()
+
+
+def test_window_highlighting_knows_a_docstring_opened_above_the_screen(editor, root):
+    doc = '"""\n' + "plain words if 42\n" * 300 + '"""\ny = 1\n'
+    editor.set_text("x = 1\n" * 100 + doc + "x = 1\n" * 31_000)
+    assert editor.plain_reason
+    editor.text.yview("250.0")  # the string began on line 101, far above
+    settle(root, editor, 0.5)
+    top = int(editor.text.index("@0,0").split(".")[0])
+    assert top > 200
+    assert "string" in editor.text.tag_names(f"{top + 2}.0")
+    assert "number" not in editor.text.tag_names(f"{top + 2}.16")
+    editor.text.yview("395.0")  # past the closing quotes: code again
+    settle(root, editor, 0.5)
+    assert "string" not in editor.text.tag_names("404.0")
+    assert "number" in editor.text.tag_names("404.4")
+
+
+def test_editing_above_the_screen_updates_the_docstring_state(editor, root):
+    editor.set_text("x = 1\n" * 100 + "'''\n" + "y = 2\n" * 200 + "'''\n" + "z = 3\n" * 31_000)
+    editor.text.yview("200.0")
+    settle(root, editor, 0.5)
+    assert "string" in editor.text.tag_names("210.0")
+    editor.text.delete("101.0", "102.0")  # remove the opening quotes
+    settle(root, editor, 0.5)
+    assert "string" not in editor.text.tag_names("210.0")
+    assert "number" in editor.text.tag_names("210.4")
+    editor.text.insert("50.0", '"""\n')  # and open one, above the screen again
+    settle(root, editor, 0.5)
+    assert "string" in editor.text.tag_names("210.0")

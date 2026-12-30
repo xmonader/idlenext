@@ -25,6 +25,30 @@ CONSTANTS = {'True', 'False', 'None', 'Ellipsis', 'NotImplemented',
 # Magic method pattern
 MAGIC_METHOD_PATTERN = re.compile(r'__\w+__')
 
+# What can hide or open a triple quote: comments and both kinds of string.
+# The open_* groups match only when a triple-quoted string is still open at
+# the end of the scanned text.
+_STRING_SCAN = re.compile(
+    r'''"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*(?:"""|(?P<open_double>\\?\Z))'''
+    r"""|'''[^'\\]*(?:(?:\\[\s\S]|'(?!''))[^'\\]*)*(?:'''|(?P<open_single>\\?\Z))"""
+    r'''|"[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"?|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?|#[^\n]*''')
+
+
+def open_triple_quote(text: str, quote: str = "") -> str:
+    """The triple quote still open after text, or "".
+
+    ``quote`` is the triple quote already open where the text starts.
+    """
+    text = quote + text
+    if '"""' not in text and "'''" not in text:
+        return ""
+    opened = None  # only the last token can still be open
+    for match in _STRING_SCAN.finditer(text):
+        opened = match.lastgroup
+    if opened is None:
+        return ""
+    return '"""' if opened == "open_double" else "'''"
+
 
 class SyntaxHighlighter:
     """Regex-based syntax highlighter for Python code.
@@ -80,6 +104,10 @@ class SyntaxHighlighter:
         self.current_line_enabled = True
         # Large files: colour only the lines near the screen (see _highlight_window)
         self.window_only = False
+        # Known string state: at the start of line _scan_lines[i] the triple
+        # quote _scan_quotes[i] is open. Line 1 is always outside a string.
+        self._scan_lines = [1]
+        self._scan_quotes = [""]
         self._compile_patterns()
         self._configure_tags()
 
@@ -255,6 +283,33 @@ class SyntaxHighlighter:
                    'decorator', 'class_name', 'function_name', 'parameter',
                    'self_param', 'constant')
 
+    # Lines read per step of the string scan; each step leaves a checkpoint.
+    SCAN_CHUNK_LINES = 2000
+
+    def invalidate_from(self, line: int) -> None:
+        """Forget string state that an edit of ``line`` may have changed."""
+        keep = max(bisect.bisect_right(self._scan_lines, line), 1)
+        del self._scan_lines[keep:], self._scan_quotes[keep:]
+
+    def _quote_open_at(self, line: int) -> str:
+        """The triple quote open at the start of ``line``, or "".
+
+        Only the text since the nearest checkpoint above is read, so after the
+        first visit a lookup costs at most SCAN_CHUNK_LINES lines.
+        """
+        i = bisect.bisect_right(self._scan_lines, line) - 1
+        at, quote = self._scan_lines[i], self._scan_quotes[i]
+        while at < line:
+            step = min(at + self.SCAN_CHUNK_LINES, line)
+            quote = open_triple_quote(self.text.get(f'{at}.0', f'{step}.0'), quote)
+            at = step
+            # Keep one checkpoint per chunk, not one per line scrolled past
+            if at - self._scan_lines[i] >= self.SCAN_CHUNK_LINES:
+                i += 1
+                self._scan_lines.insert(i, at)
+                self._scan_quotes.insert(i, quote)
+        return quote
+
     def _visible_lines(self) -> tuple:
         top = int(self.text.index("@0,0").split('.')[0])
         bottom = int(self.text.index(f"@0,{self.text.winfo_height()}").split('.')[0])
@@ -263,9 +318,9 @@ class SyntaxHighlighter:
     def _highlight_window(self, start_idx: str, end_idx: str) -> None:
         """Colour the requested lines that lie near the screen, reading only those.
 
-        Cost depends on the window, not on the file. Each line is tokenised on
-        its own text, so a triple-quoted string that began above the window is
-        not recognised, and a line over WINDOW_MAX_LINE_CHARS stays plain.
+        Tokenising costs in proportion to the window, not the file. A
+        triple-quoted string that began above the window is found by
+        _quote_open_at. A line over WINDOW_MAX_LINE_CHARS stays plain.
         """
         top, bottom = self._visible_lines()
         total = int(self.text.index('end').split('.')[0]) - 1  # "end-1c" would walk a huge last line
@@ -280,7 +335,11 @@ class SyntaxHighlighter:
             # Read one char past the limit: a newline inside it means the line is short
             head = self.text.get(f'{n}.0', f'{n}.0+{self.WINDOW_MAX_LINE_CHARS + 1}c')
             lines.append(head.split('\n', 1)[0] if '\n' in head else '')
-        content = '\n'.join(lines)
+        # Re-open a string that began above, so the pattern sees its start;
+        # the columns of the first line are shifted back below.
+        quote = self._quote_open_at(first)
+        content = quote + '\n'.join(lines)
+        shift = len(quote)
         row, line_start = first, 0
         for match in self._compiled_pattern.finditer(content):
             tag_name = match.lastgroup.rsplit('_', 1)[0]
@@ -294,8 +353,12 @@ class SyntaxHighlighter:
             end_row = row + content.count('\n', match.start(), match.end())
             end_col = (match.end() - (content.rfind('\n', 0, match.end()) + 1)
                        if end_row > row else match.end() - line_start)
-            self.text.tag_add(tag_name, f'{row}.{match.start() - line_start}',
-                              f'{end_row}.{end_col}')
+            start_col = match.start() - line_start
+            if row == first:
+                start_col = max(start_col - shift, 0)
+            if end_row == first:
+                end_col = max(end_col - shift, 0)
+            self.text.tag_add(tag_name, f'{row}.{start_col}', f'{end_row}.{end_col}')
 
     def _safe_start_line(self, line: int) -> int:
         """Nearest line at or above `line` whose start is outside any string."""

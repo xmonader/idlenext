@@ -871,6 +871,7 @@ class CodeEditor(ttk.Frame):
                 self._text_orig, "index", args[1])).split(".")[0])
         else:
             return
+        self._highlighter.invalidate_from(line)
         first, end = self._edit_span or (line, last)
         self._edit_span = (min(first, line), max(end, last))
         if self._edit_hl_id is None:
@@ -1601,6 +1602,7 @@ class CodeEditor(ttk.Frame):
         self._cancel_snippet()
         self._edit_churn = 0
         self._set_plain_mode(plain_mode_reason(content))
+        self._highlighter.invalidate_from(1)  # the insert proxy is bypassed below
         self._suppress_lines_hook = True
         # The insert mark has right gravity: inserting at "1.0" would drag it
         # to the end of the new text, so it is repositioned explicitly.
