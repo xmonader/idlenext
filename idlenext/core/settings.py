@@ -24,6 +24,7 @@ DEFAULT_SETTINGS = {
     "word_wrap": False,
     "auto_indent": True,
     "auto_complete": True,
+    "complete_while_typing": True,  # open the popup after three letters
     "live_diagnostics": True,
     "show_whitespace": False,
     "show_minimap": False,

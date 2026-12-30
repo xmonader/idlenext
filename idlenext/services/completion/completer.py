@@ -5,9 +5,11 @@ import builtins
 import logging
 import os
 import queue
+import re
 import threading
-from typing import Dict, List, Optional, Tuple
-from dataclasses import dataclass
+from functools import partial
+from typing import Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
 
 from idlenext.services.completion import environment as completion_environment
 
@@ -20,6 +22,9 @@ try:
 except ImportError:
     JEDI_AVAILABLE = False
 
+# Virtual event a widget raises when completion is asked for and Jedi is missing
+JEDI_MISSING_EVENT = "<<IdleNextJediMissing>>"
+
 
 @dataclass
 class Completion:
@@ -29,6 +34,9 @@ class Completion:
     description: str = ""
     signature: str = ""
     docstring: str = ""
+    # Looks up (signature, docstring), both slow in Jedi; None once they are filled in
+    resolve: Optional[Callable[[], Tuple[str, str]]] = field(
+        default=None, repr=False, compare=False)
 
     @property
     def display_text(self) -> str:
@@ -54,6 +62,9 @@ class Completion:
         return icons.get(self.type, '?')
 
 
+# Jedi is not thread-safe and keeps caches per process: one lock for every Completer
+_JEDI_LOCK = threading.RLock()
+
 MAX_SIGNATURES = 3  # overloaded functions can have dozens; show the first few
 
 
@@ -64,6 +75,25 @@ class CallSignature:
     params: List[str]
     index: Optional[int] = None  # parameter the cursor is on, if known
     bracket: Optional[Tuple[int, int]] = None  # (line, column) of the call's "("
+
+
+def word_typed_since(asked_at: str, asked_prefix: str,
+                     at: str, prefix: str) -> Optional[str]:
+    """Check that a completion answer still fits the cursor.
+
+    ``asked_at``/``asked_prefix`` are the Tk index and line text before the
+    cursor at the request, ``at``/``prefix`` the current ones. Returns None if
+    the answer no longer fits, "" if nothing changed, or the word before the
+    cursor if only identifier characters were typed since.
+    """
+    if at.split(".")[0] != asked_at.split(".")[0] or not prefix.startswith(asked_prefix):
+        return None
+    typed = prefix[len(asked_prefix):]
+    if not typed:
+        return ""
+    if not ("_" + typed).isidentifier():
+        return None
+    return re.search(r"\w*$", prefix).group()
 
 
 class Completer:
@@ -82,8 +112,7 @@ class Completer:
         self._project_cache: Dict[str, object] = {}
         self._env_generation = 0
         self._root_cache: Dict[str, Optional[str]] = {}
-        # Jedi is not thread-safe: serialize all use of it.
-        self._jedi_lock = threading.RLock()
+        self._jedi_lock = _JEDI_LOCK
 
         # Background worker state (started lazily by submit())
         self._worker: Optional[threading.Thread] = None
@@ -92,11 +121,35 @@ class Completer:
         self._pending_sig: Optional[tuple] = None
         self._results: "queue.Queue" = queue.Queue()
         self._sig_results: "queue.Queue" = queue.Queue()
+        self._pending_details: List[Completion] = []
+        self._detail_results: "queue.Queue" = queue.Queue()
         self._closed = False
 
         # Basic completions for fallback
         self._keywords = sorted(keyword.kwlist)
         self._builtins = sorted(dir(builtins))
+
+    _warmed: Optional[threading.Thread] = None
+
+    @classmethod
+    def warm_up(cls) -> None:
+        """Make Jedi's slow first analysis happen before the user needs it.
+
+        Runs once per process on a background thread.
+        """
+        if cls._warmed is not None or not JEDI_AVAILABLE:
+            return
+
+        def analyse() -> None:
+            try:
+                with _JEDI_LOCK:
+                    jedi.Script("import os\nos.").complete(2, 3)
+            except Exception:
+                logger.debug("Jedi warm-up failed", exc_info=True)
+
+        cls._warmed = threading.Thread(
+            target=analyse, name="idlenext-jedi-warm-up", daemon=True)
+        cls._warmed.start()
 
     def set_project_path(self, path: Optional[str]) -> None:
         """Set the project root path for better completion context.
@@ -210,6 +263,31 @@ class Completer:
             self._ensure_worker()
             self._cond.notify()
 
+    def submit_details(self, items: List[Completion]) -> None:
+        """Queue signature/docstring lookups for ``items`` (never blocks).
+
+        The newest call replaces what is still waiting. Lookups run one at a
+        time on the worker, after any completion or call-tip request.
+        """
+        with self._cond:
+            if self._closed:
+                return
+            self._pending_details = [c for c in items if c.resolve is not None]
+            self._ensure_worker()
+            self._cond.notify()
+
+    def poll_details(self) -> List[Tuple[Completion, str, str]]:
+        """Drain finished lookups as (completion, signature, docstring).
+
+        The caller stores them, so a Completion only changes on its own thread.
+        """
+        out = []
+        while True:
+            try:
+                out.append(self._detail_results.get_nowait())
+            except queue.Empty:
+                return out
+
     def poll_signature_results(self) -> List[Tuple[int, List[CallSignature]]]:
         """Drain finished call-tip requests as (request_id, signatures)."""
         out = []
@@ -240,34 +318,48 @@ class Completer:
             self._closed = True
             self._pending = None
             self._pending_sig = None
+            self._pending_details = []
             self._cond.notify_all()
 
     def _worker_loop(self) -> None:
         while True:
             with self._cond:
-                while self._pending is None and self._pending_sig is None and not self._closed:
+                while not (self._pending or self._pending_sig
+                           or self._pending_details or self._closed):
                     self._cond.wait()
                 if self._closed:
                     return
-                request = self._pending
-                self._pending = None
-                if request is None:
-                    request = self._pending_sig
-                    self._pending_sig = None
-                    sig_request = True
+                completion, signature, detail = self._pending, None, None
+                if completion is not None:
+                    self._pending = None
+                elif self._pending_sig is not None:
+                    signature, self._pending_sig = self._pending_sig, None
                 else:
-                    sig_request = False
-            request_id, source, line, column, filepath = request
-            if sig_request:
+                    detail = self._pending_details.pop(0)
+            if completion is not None:
+                self._run_completion(*completion)
+            elif signature is not None:
+                request_id, source, line, column, filepath = signature
                 self._sig_results.put(
                     (request_id, self.get_signatures(source, line, column, filepath)))
-                continue
-            try:
-                result = self.get_completions(source, line, column, filepath)
-            except Exception:
-                logger.warning("Completion request failed", exc_info=True)
-                result = []
-            self._results.put((request_id, result))
+            else:
+                self._run_details(detail)
+
+    def _run_completion(self, request_id, source, line, column, filepath) -> None:
+        try:
+            result = self.get_completions(source, line, column, filepath)
+        except Exception:
+            logger.warning("Completion request failed", exc_info=True)
+            result = []
+        self._results.put((request_id, result))
+
+    def _run_details(self, item: "Completion") -> None:
+        resolve = item.resolve
+        if resolve is None:
+            return
+        with self._jedi_lock:
+            signature, docstring = resolve()
+        self._detail_results.put((item, signature, docstring))
 
     @property
     def has_jedi(self) -> bool:
@@ -332,35 +424,25 @@ class Completer:
         script = jedi.Script(source, path=filepath, project=project)
         completions = script.complete(line, column)
 
-        results = []
-        for c in completions:
-            # Get signature if available
-            signature = ""
-            try:
-                sigs = c.get_signatures()
-                if sigs:
-                    params = sigs[0].params
-                    param_str = ', '.join(p.name for p in params)
-                    signature = f"({param_str})"
-            except Exception:
-                pass
+        return [Completion(name=c.name, type=c.type, description=c.description,
+                           resolve=partial(self._jedi_details, c))
+                for c in completions]
 
-            # Get docstring
-            docstring = ""
-            try:
-                docstring = c.docstring() or ""
-            except Exception:
-                pass
-
-            results.append(Completion(
-                name=c.name,
-                type=c.type,
-                description=c.description,
-                signature=signature,
-                docstring=docstring,
-            ))
-
-        return results
+    @staticmethod
+    def _jedi_details(name) -> Tuple[str, str]:
+        """(signature, docstring) of one Jedi completion; "" for what fails."""
+        signature = docstring = ""
+        try:
+            sigs = name.get_signatures()
+            if sigs:
+                signature = f"({', '.join(p.name for p in sigs[0].params)})"
+        except Exception:
+            logger.debug("No signature for %s", name.name, exc_info=True)
+        try:
+            docstring = name.docstring() or ""
+        except Exception:
+            logger.debug("No docstring for %s", name.name, exc_info=True)
+        return signature, docstring
 
     def _get_basic_completions(self, source: str, line: int, column: int) -> List[Completion]:
         """Get basic completions (keywords and builtins only)."""

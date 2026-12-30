@@ -6,7 +6,7 @@ usable alternative to IDLE.
 ## Features
 
 - Syntax highlighting with several themes (Light, Dark, Monokai, Solarized Light/Dark)
-- Code completion: Jedi-based when the `completion` extra is installed
+- Code completion with Jedi, in the editor and at the shell prompt
 - Symbol browser (outline) and Go to Symbol
 - Go to Definition (F12) and Find References (Shift+F12)
 - Integrated debugger with breakpoints, stepping and a debug panel
@@ -18,7 +18,7 @@ usable alternative to IDLE.
 
 - Python 3.10 or newer (tested on 3.10-3.14)
 - Tkinter (on Debian/Ubuntu: `sudo apt install python3-tk`)
-- Optional: Jedi, for richer code completion
+- Jedi (installed with the package), for completion and navigation
 
 ## Installation
 
@@ -28,7 +28,7 @@ From a local checkout of this repository:
 cd idlenext
 make install                   # creates .venv and installs the package
 # or, into your own environment:
-pip install -e .               # or: pip install -e ".[completion]" for Jedi
+pip install -e .
 ```
 
 ## Usage

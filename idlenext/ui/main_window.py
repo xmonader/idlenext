@@ -15,6 +15,7 @@ from idlenext.core.filestamp import stamp_path
 from idlenext.core.logging_setup import log_path
 from idlenext.core.textio import read_text_file
 from idlenext.ui import design
+from idlenext.services.completion.completer import JEDI_MISSING_EVENT, Completer
 from idlenext.services.syntax.themes import get_theme, get_theme_names
 from idlenext.services.debugger.breakpoints import BreakpointManager
 from idlenext.services.debugger.debugger import IdleNextDebugger, DebugEvent
@@ -119,6 +120,9 @@ class MainWindow(ttk.Frame):
         self.navigation = CodeNavigation(self)
         self.interpreter.attach()
         parent.bind("<FocusIn>", self._on_app_focus, add="+")
+        parent.after(500, Completer.warm_up)  # after the first paint
+        self._told_jedi_missing = False
+        parent.winfo_toplevel().bind(JEDI_MISSING_EVENT, self._on_jedi_missing)
 
         # Apply initial theme
         self._apply_theme()
@@ -756,6 +760,14 @@ class MainWindow(ttk.Frame):
             self._in_callback_error = False
 
     # File operations
+
+    def _on_jedi_missing(self, _event=None) -> None:
+        """Say once why completion offers so little."""
+        if not self._told_jedi_missing:
+            self._told_jedi_missing = True
+            self.status_bar.set_message(
+                "Jedi cannot be imported, so completion is limited. "
+                "Install it with: pip install jedi", 12000, kind="error")
 
     def _new_file(self) -> None:
         """Create a new untitled file."""

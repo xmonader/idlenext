@@ -23,6 +23,7 @@ from idlenext.core import interpreters as ip
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
 from idlenext.ui.editor import STATE_CONTROL, yields_to_app
+from idlenext.ui.shell_completion import ShellCompletion, complete_command
 from idlenext.ui.shell_squeeze import DEFAULT_THRESHOLD, Squeezer
 
 
@@ -571,6 +572,73 @@ def _execute(cmd):
         console.resetbuffer()
     return False
 
+# Names for the IDE's completion popup, gathered without running user code:
+# no eval, no __dir__, no __getattr__, no property getters.
+def _namespace_of(obj):
+    kind = type(obj)
+    if issubclass(kind, types.ModuleType):
+        return dict(types.ModuleType.__dict__["__dict__"].__get__(obj))
+    is_class = issubclass(kind, type)
+    mro = type.__dict__["__mro__"].__get__(obj if is_class else kind)
+    found = {}
+    for cls in reversed(mro):
+        found.update(type.__dict__["__dict__"].__get__(cls))
+    if not is_class:
+        holder = found.get("__dict__")
+        if type(holder) is types.GetSetDescriptorType:
+            found.update(holder.__get__(obj))
+    return found
+
+def _attribute(obj, name):
+    value = _namespace_of(obj)[name]
+    if issubclass(type(obj), types.ModuleType):
+        return value
+    kind = type(value)
+    if kind in (types.MemberDescriptorType, types.GetSetDescriptorType):
+        return value.__get__(obj)  # a slot or a C field: no Python code
+    if kind is types.FunctionType:
+        return value
+    if any("__get__" in type.__dict__["__dict__"].__get__(c)
+           for c in type.__dict__["__mro__"].__get__(kind)):
+        raise LookupError(name)  # a property and the like would have to run
+    return value
+
+_FUNCTIONS = (types.FunctionType, types.BuiltinFunctionType, types.MethodType,
+              types.MethodDescriptorType, types.WrapperDescriptorType,
+              types.ClassMethodDescriptorType, staticmethod, classmethod)
+
+def _kind_of(value):
+    kind = type(value)
+    if issubclass(kind, types.ModuleType):
+        return "module"
+    if issubclass(kind, type):
+        return "class"
+    if issubclass(kind, _FUNCTIONS):
+        return "function"
+    return "property" if issubclass(kind, property) else "instance"
+
+def _names(base):
+    # [[name, kind]] under the dotted name "base" ("" for global names), or
+    # None when it cannot be looked up safely.
+    try:
+        if not base:
+            import keyword
+            found = {k: "keyword" for k in keyword.kwlist}
+            for space in (builtins.__dict__, _main.__dict__):
+                found.update((n, _kind_of(v)) for n, v in list(space.items())
+                             if type(n) is str)
+        else:
+            parts = base.split(".")
+            space = _main.__dict__ if parts[0] in _main.__dict__ else builtins.__dict__
+            obj = space[parts[0]]
+            for name in parts[1:]:
+                obj = _attribute(obj, name)
+            found = {n: _kind_of(v) for n, v in _namespace_of(obj).items()
+                     if type(n) is str}
+        return sorted(found.items(), key=lambda item: item[0].lower())
+    except BaseException:
+        return None
+
 while True:
     try:
         line = _commands.readline()
@@ -583,6 +651,9 @@ while True:
         continue
     if cmd.get("cmd") == "resetbuffer":
         console.resetbuffer()
+        continue
+    if cmd.get("cmd") == "complete":
+        _emit("completions", [cmd.get("id"), _names(cmd.get("base", ""))])
         continue
     more = _execute(cmd)
     while True:
@@ -886,6 +957,7 @@ class PythonShell(ttk.Frame):
         self._worker_path = ""
 
         self._create_widgets()
+        self.completion = ShellCompletion(self)
         self._apply_theme()
         self.bind("<Destroy>", self._on_destroy, add="+")
         self.winfo_toplevel().bind(design.APPEARANCE_EVENT, self._on_appearance,
@@ -983,6 +1055,9 @@ class PythonShell(ttk.Frame):
         self.text.bind("<Control-l>", self._on_clear)
         self.text.bind("<BackSpace>", self._on_backspace)
         self.text.bind("<<Paste>>", self._on_paste)
+        self.text.bind("<Tab>", self._on_tab)
+        self.text.bind("<Control-space>", self._on_ctrl_space)
+        self.text.bind("<Escape>", self._on_escape)
         self.text.bind("<ButtonRelease-2>", self._on_middle_click)
 
         # Mark where the prompt starts (can't edit before this)
@@ -1179,6 +1254,7 @@ class PythonShell(ttk.Frame):
 
     def shutdown(self) -> None:
         """Kill all child processes and join their threads. Idempotent."""
+        self.completion.shutdown()
         self._closed = True
         if self._pump_id is not None:
             try:
@@ -1308,6 +1384,9 @@ class PythonShell(ttk.Frame):
                     self._worker_started = self._interrupt_wanted = False
                     self._eof_wanted = False
                     self._show_prompt(continuation=bool(payload))
+            elif kind == "completions":
+                if proc is self._worker:
+                    self.completion.worker_answered(*payload)
             elif kind == "ready":
                 if proc is self._worker:
                     self._on_worker_ready(payload)
@@ -1377,6 +1456,7 @@ class PythonShell(ttk.Frame):
 
     def _lock_input(self) -> None:
         """Everything currently in the widget becomes read-only history."""
+        self.completion.dismiss()  # output or a new prompt moved the input line
         self.text.mark_set("insert", "end-1c")
         self.text.mark_set("prompt_end", "end-1c")
         self.text.mark_gravity("prompt_end", "left")
@@ -1412,6 +1492,8 @@ class PythonShell(ttk.Frame):
         """Handle return key."""
         if yields_to_app(self.text, event):
             return None
+        if self.completion.handle_key("Return"):
+            return "break"
         command = self._get_current_command()
 
         # Move cursor to end
@@ -1463,6 +1545,46 @@ class PythonShell(ttk.Frame):
         self._schedule_pump()
         self._sync_running()
         return True
+
+    def ask_worker_names(self, request_id: int, base: str) -> bool:
+        """Ask an idle worker for completion names. False if it cannot answer now."""
+        if self._worker_busy or self._worker is None or not self._worker.alive():
+            return False
+        if not self._worker.send_command(complete_command(request_id, base)):
+            return False
+        self._schedule_pump()
+        return True
+
+    def _program_reads(self) -> bool:
+        """True while typed text is input for a program, not Python code."""
+        return self._stdin_target is not None or self._reading is not None
+
+    def _on_tab(self, event) -> Optional[str]:
+        """Complete the word before the cursor; a blank line gets a plain tab."""
+        if yields_to_app(self.text, event) or event.state & STATE_CONTROL:
+            return None
+        if self.completion.handle_key("Tab"):
+            return "break"
+        if self._program_reads():
+            return None
+        self._enter_input_area()
+        if not self.text.get("prompt_end", "insert").strip():
+            return None
+        self.completion.request()
+        return "break"
+
+    def _on_ctrl_space(self, event) -> Optional[str]:
+        if yields_to_app(self.text, event, base=STATE_CONTROL):
+            return None
+        if not self._program_reads():
+            self._enter_input_area()
+            self.completion.request()
+        return "break"
+
+    def _on_escape(self, event) -> Optional[str]:
+        if yields_to_app(self.text, event):
+            return None
+        return "break" if self.completion.handle_key("Escape") else None
 
     def _on_key(self, event) -> Optional[str]:
         """Handle key press."""
@@ -1519,6 +1641,8 @@ class PythonShell(ttk.Frame):
         """Handle up arrow for history."""
         if yields_to_app(self.text, event):
             return None
+        if self.completion.handle_key("Up"):
+            return "break"
         if self._history and self._history_index > 0:
             # Save current command if at end of history
             if self._history_index == len(self._history):
@@ -1533,6 +1657,8 @@ class PythonShell(ttk.Frame):
         """Handle down arrow for history."""
         if yields_to_app(self.text, event):
             return None
+        if self.completion.handle_key("Down"):
+            return "break"
         if self._history_index < len(self._history):
             self._history_index += 1
 
