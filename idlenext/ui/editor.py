@@ -344,6 +344,7 @@ class CodeEditor(ttk.Frame):
         self._popup_unasked = False
         # (word being completed, cursor) as of the last completion request
         self._popup_at: Optional[tuple] = None
+        self._chorded: Set[str] = set()  # keys pressed with Control or Alt held
         self._edit_span: Optional[Tuple[int, int]] = None  # dirty lines awaiting re-highlight
         self._edit_hl_id: Optional[str] = None
         self._snippet_manager = SnippetManager()
@@ -679,6 +680,7 @@ class CodeEditor(ttk.Frame):
         follow = f"IdleNextPopup{id(self)}"
         self.text.bindtags((follow,) + self.text.bindtags())
         self.text.bind_class(follow, "<KeyRelease>", self._follow_popup)
+        self.text.bind_class(follow, "<KeyPress>", self._note_chord)
         self._comment_sequences: List[str] = []
         self._displaced: Dict[str, str] = {}
         self.set_comment_keys(["<Control-slash>"])
@@ -1003,12 +1005,27 @@ class CodeEditor(ttk.Frame):
                 and self._completion_place()[1] != self._popup_at[1]:
             self._trigger_completion(event)
 
+    def _note_chord(self, event) -> None:
+        """Remember shortcut keys: they never start completion.
+
+        Judged on the press, because Control or Alt may be released first.
+        """
+        key = event.keysym.lower()
+        if key.startswith(("control", "alt", "meta")) \
+                or event.state & (STATE_CONTROL | _STATE_ALT):
+            self._chorded.add(key)
+            self._cancel_word_trigger()
+        else:
+            self._chorded.discard(key)
+
     def _watch_typed_word(self, event) -> None:
         """Restart the pause after which a typed word opens completion."""
         key = event.keysym
-        if key.startswith(("Shift", "Control", "Alt", "Caps", "ISO_Level")):
-            return
+        if key.startswith(("Shift", "Caps", "ISO_Level")):
+            return  # typing goes on: a pause already running still counts
         self._cancel_word_trigger()
+        if key.lower() in self._chorded:
+            return
         typed = (len(key) == 1 and key.isalnum()) or key == "underscore" or (
             bool(event.char) and event.char.isidentifier())
         if typed and self._completion_ctx is None and self.settings \

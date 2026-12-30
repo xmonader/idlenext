@@ -137,3 +137,49 @@ def test_preferences_store_the_setting(root, tmp_path):
         assert Settings(tmp_path / "s.json").get("complete_while_typing") is False
     finally:
         dialog.destroy()
+
+
+def key(root, ed, kind, keysym, state=0):
+    ed.text.event_generate(f"<{kind}>", keysym=keysym, state=state, when="now")
+    root.update()
+
+
+@pytest.mark.parametrize("letter, state", [("c", 0x4), ("z", 0x4), ("s", 0x4), ("f", 0x8)])
+@pytest.mark.parametrize("modifier_released_first", [False, True])
+def test_a_control_or_alt_chord_does_not_open_the_popup(env, letter, state,
+                                                        modifier_released_first):
+    root, ed, _ = env
+    ed.set_text("res")
+    ed.text.mark_set("insert", "end-1c")
+    modifier = "Control_L" if state == 0x4 else "Alt_L"
+    key(root, ed, "KeyPress", modifier)
+    key(root, ed, "KeyPress", letter, state)
+    if modifier_released_first:
+        key(root, ed, "KeyRelease", modifier, state)
+        key(root, ed, "KeyRelease", letter)
+    else:
+        key(root, ed, "KeyRelease", letter, state)
+        key(root, ed, "KeyRelease", modifier, state)
+    pause(root)
+    assert shown(ed) == []
+
+
+def test_a_modifier_pressed_during_the_pause_stops_the_popup(env):
+    root, ed, _ = env
+    press(root, ed, "r", "e", "s", "Control_L")
+    pause(root)
+    assert shown(ed) == []
+
+
+def test_shift_during_the_pause_and_retyping_after_a_chord_still_open_it(env):
+    root, ed, _ = env
+    press(root, ed, "r", "e", "s", "Shift_L")
+    pause(root)
+    assert shown(ed) == ["result"]
+    ed._dismiss_popups()
+    ed.set_text("")
+    key(root, ed, "KeyPress", "s", 0x4)
+    key(root, ed, "KeyRelease", "s", 0x4)
+    press(root, ed, "r", "e", "s")
+    pause(root)
+    assert shown(ed) == ["result"]
