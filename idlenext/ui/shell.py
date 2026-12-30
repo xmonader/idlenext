@@ -808,6 +808,9 @@ class PythonShell(ttk.Frame):
         # Number of the stdin read the worker is blocked in, or None.
         self._reading: Optional[int] = None
         self._interrupt_wanted = False
+        # Ctrl+D pressed before the running command reported a read: its next
+        # read gets the end of file.
+        self._eof_wanted = False
         # External stdin owner (the debuggee): (send(text) -> bool, close())
         self._stdin_target: Optional[tuple] = None
         self._pump_id: Optional[str] = None
@@ -1228,11 +1231,14 @@ class PythonShell(ttk.Frame):
             elif kind == "reading":
                 if proc is self._worker:
                     self._reading = payload
+                    if payload is not None and self._eof_wanted:
+                        self._send_eof()
             elif kind == "done":
                 if proc is self._worker:
                     self._worker_busy = False
                     self._reading = None
                     self._worker_started = self._interrupt_wanted = False
+                    self._eof_wanted = False
                     self._show_prompt(continuation=bool(payload))
             elif kind == "ready":
                 if proc is self._worker:
@@ -1380,6 +1386,7 @@ class PythonShell(ttk.Frame):
             return False
         self._worker_busy = True
         self._worker_started = self._interrupt_wanted = False
+        self._eof_wanted = False
         if not worker.send_command(json.dumps(cmd) + "\n"):
             self._worker_busy = False
             self._write("Interpreter is not responding.\n", "stderr")
@@ -1482,6 +1489,7 @@ class PythonShell(ttk.Frame):
         if self.text.tag_ranges("sel"):
             self.copy()
         elif self._worker_busy and self._worker is not None:
+            self._eof_wanted = False
             if self._worker_started:
                 self._worker.interrupt()
             else:
@@ -1507,9 +1515,9 @@ class PythonShell(ttk.Frame):
         """Handle Ctrl+D: end the input of the running program.
 
         The debuggee's stdin is closed; the shell's own worker gets one end
-        of file for the read it is blocked in and keeps running. Nothing is
-        sent while the worker is idle or busy without reading, or the end of
-        file would hit a later read. Text typed but not yet sent stays in
+        of file for the read it is blocked in and keeps running. While a command
+        runs but has not reported a read yet, the end of file is kept for its
+        next read only; it is dropped when the command ends. Text typed but not yet sent stays in
         the input line: press Return to send it, then Ctrl+D.
         """
         if yields_to_app(self.text, event, base=STATE_CONTROL):
@@ -1518,13 +1526,22 @@ class PythonShell(ttk.Frame):
             self._stdin_target[1]()
             return "break"
         if self._worker_busy and self._worker is not None:
-            if self._reading is not None and not self._get_current_command():
-                self._worker.send_eof(self._reading)
-                self._reading = None
-                self._write("\n")
-                self._lock_input()
+            if not self._get_current_command():
+                if self._reading is not None:
+                    self._send_eof()
+                else:
+                    self._eof_wanted = True
             return "break"
         return None
+
+    def _send_eof(self) -> None:
+        """End the read the worker is blocked in."""
+        self._worker.send_eof(self._reading)
+        self._reading = None
+        self._eof_wanted = False
+        if not self._get_current_command():  # keep typed text in the input line
+            self._write("\n")
+            self._lock_input()
 
     def _on_clear(self, event) -> Optional[str]:
         """Handle Ctrl+L to clear screen."""

@@ -797,3 +797,17 @@ def test_a_stray_sigint_while_the_worker_is_idle_does_not_kill_it(root, shell):
     type_line(shell, "2 + 2")
     assert wait_until(root, lambda: "\n4\n" in content(shell))
     assert "Interpreter exited" not in content(shell)
+
+
+def test_ctrl_d_just_before_the_read_starts_ends_that_read_only(root, shell):
+    shell.run_selection("import time\nprint('soon')\ntime.sleep(1)\n"
+                        "try:\n    input()\nexcept EOFError:\n    print('got eof')\n"
+                        "print('second', input())")
+    assert wait_until(root, lambda: "soon" in content(shell), 20)
+    assert shell._reading is None
+    focus_text(root, shell)
+    shell.text.event_generate("<Control-d>")
+    assert wait_until(root, lambda: "got eof" in content(shell), 10)
+    assert wait_until(root, lambda: shell._reading == 2)
+    type_line(shell, "ok")
+    assert wait_until(root, lambda: "second ok" in content(shell))
