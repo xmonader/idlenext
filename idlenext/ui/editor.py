@@ -342,6 +342,9 @@ class CodeEditor(ttk.Frame):
         # True while the popup opened by itself and no row was chosen: Return
         # then ends the line as usual instead of taking the first name
         self._popup_unasked = False
+        # (word being completed, cursor) as of the last completion request
+        self._popup_at: Optional[tuple] = None
+        self._chorded: Set[str] = set()  # keys pressed with Control or Alt held
         self._edit_span: Optional[Tuple[int, int]] = None  # dirty lines awaiting re-highlight
         self._edit_hl_id: Optional[str] = None
         self._snippet_manager = SnippetManager()
@@ -672,6 +675,12 @@ class CodeEditor(ttk.Frame):
         self.text.bind("<Tab>", self._on_tab)
         self.text.bind("<Shift-Tab>", self._on_dedent_key)
         self.text.bind("<ISO_Left_Tab>", self._on_dedent_key)
+        # A tag of its own, read first: the KeyRelease-<key> bindings on the
+        # widget would hide a plain <KeyRelease> there (Left, ")", ",")
+        follow = f"IdleNextPopup{id(self)}"
+        self.text.bindtags((follow,) + self.text.bindtags())
+        self.text.bind_class(follow, "<KeyRelease>", self._follow_popup)
+        self.text.bind_class(follow, "<KeyPress>", self._note_chord)
         self._comment_sequences: List[str] = []
         self._displaced: Dict[str, str] = {}
         self.set_comment_keys(["<Control-slash>"])
@@ -746,6 +755,8 @@ class CodeEditor(ttk.Frame):
             "    set rc [catch {uplevel 1 [linsert $args 0 %(o)s]} result opts]\n"
             "    if {$rc == 0 && [lindex $args 1] eq \"set\" "
             "&& [lindex $args 2] eq \"insert\"} {%(n)s_mark}\n"
+            # catch says -level 0, which would fall through and run it twice
+            "    dict incr opts -level\n"
             "    return -options $opts $result\n"
             "  }\n"
             "  if {$cmd ne \"insert\" && $cmd ne \"delete\"} {\n"
@@ -968,20 +979,53 @@ class CodeEditor(ttk.Frame):
         # Update current line highlight
         self._highlighter.highlight_current_line()
 
-        # Update completions as user types (if popup is visible)
-        if self._completion_popup.is_visible():
-            if event.keysym.isalnum() or event.keysym in ('underscore', 'BackSpace'):
-                # Re-trigger completion to filter results
-                self._trigger_completion(event)
-        else:
+        if not self._completion_popup.is_visible():
             self._watch_typed_word(event)
+
+    def _completion_place(self) -> tuple:
+        """((line, text before the word, text after the cursor), cursor)."""
+        before = self.text.get("insert linestart", "insert")
+        head = before[:len(before) - len(re.search(r"\w*$", before).group())]
+        word = (self.text.index("insert linestart"), head,
+                self.text.get("insert", "insert lineend"))
+        return word, (self.text.index("insert"), before)
+
+    def _drop_left_popup(self) -> None:
+        """Close the popup if the cursor is no longer at the end of its word."""
+        if self._completion_popup.is_visible() and self._popup_at \
+                and self._completion_place()[0] != self._popup_at[0]:
+            self._completion_req += 1  # drop a refresh still running
+            self._completion_ctx = None
+            self._completion_popup.hide()
+
+    def _follow_popup(self, event) -> None:
+        """After any key: close an open popup, or narrow it to the longer word."""
+        self._drop_left_popup()
+        if self._completion_popup.is_visible() and self._popup_at \
+                and self._completion_place()[1] != self._popup_at[1]:
+            self._trigger_completion(event)
+
+    def _note_chord(self, event) -> None:
+        """Remember shortcut keys: they never start completion.
+
+        Judged on the press, because Control or Alt may be released first.
+        """
+        key = event.keysym.lower()
+        if key.startswith(("control", "alt", "meta")) \
+                or event.state & (STATE_CONTROL | _STATE_ALT):
+            self._chorded.add(key)
+            self._cancel_word_trigger()
+        else:
+            self._chorded.discard(key)
 
     def _watch_typed_word(self, event) -> None:
         """Restart the pause after which a typed word opens completion."""
         key = event.keysym
-        if key.startswith(("Shift", "Control", "Alt", "Caps", "ISO_Level")):
-            return
+        if key.startswith(("Shift", "Caps", "ISO_Level")):
+            return  # typing goes on: a pause already running still counts
         self._cancel_word_trigger()
+        if key.lower() in self._chorded:
+            return
         typed = (len(key) == 1 and key.isalnum()) or key == "underscore" or (
             bool(event.char) and event.char.isidentifier())
         if typed and self._completion_ctx is None and self.settings \
@@ -1047,6 +1091,7 @@ class CodeEditor(ttk.Frame):
         """Handle return key for auto-indent."""
         if yields_to_app(self.text, event):
             return None
+        self._drop_left_popup()
         if self._completion_popup.is_visible() and not self._popup_unasked:
             self._completion_popup.select_current()
             return "break"
@@ -1080,6 +1125,7 @@ class CodeEditor(ttk.Frame):
             return None
         if event is not None and event.state & 0x4:
             return None  # Ctrl+Tab belongs to the tab switcher
+        self._drop_left_popup()
         if self._completion_popup.is_visible():
             # A snippet trigger such as "def" still expands under an unasked popup
             if self._popup_unasked and self._try_expand_snippet():
@@ -1405,6 +1451,7 @@ class CodeEditor(ttk.Frame):
         pos = self.text.index("insert")
         line, col = map(int, pos.split('.'))  # line is 1-based, col is 0-based (what Jedi needs)
         prefix = self.text.get("insert linestart", "insert")
+        self._popup_at = self._completion_place()
         if not Completer.line_has_context(prefix):
             # Cheap per-line check: no document copy for the common no-op case
             self._completion_req += 1  # invalidate anything in flight

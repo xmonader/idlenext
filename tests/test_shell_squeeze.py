@@ -236,3 +236,21 @@ def test_an_input_prompt_after_squeezed_output_stays_visible(root, shell):
     type_line(shell, "bob")
     assert pump(root, lambda: not shell.is_running())
     assert "who? bob" in shown(shell) and "hi bob" in shown(shell)
+
+
+def test_output_after_a_pause_is_shown_below_the_squeezed_block(root, shell):
+    run(root, shell, "import time\nfor i in range(60):\n    print('line', i)\n"
+                     "for i in range(3):\n    time.sleep(1.5)\n    print('STATUS', i)\n")
+    [button] = buttons(shell)
+    assert button.cget("text") == "Squeezed text (60 lines)"
+    assert "STATUS 0\nSTATUS 1\nSTATUS 2\n" in shown(shell)
+
+
+def test_a_burst_after_a_pause_is_squeezed_on_its_own(root, shell):
+    run(root, shell, "import time\nfor i in range(60):\n    print('line', i)\n"
+                     "time.sleep(1.5)\nprint('between')\ntime.sleep(1.5)\n"
+                     "for i in range(70):\n    print('more', i)\n")
+    labels = [b.button.cget("text") for b in shell.squeezer.blocks]
+    assert labels[0] == "Squeezed text (60 lines)"
+    # the lone line counts towards the later block, the first label is left alone
+    assert labels[1:] == ["Squeezed text (71 lines)"]
