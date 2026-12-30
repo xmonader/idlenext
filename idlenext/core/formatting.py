@@ -162,12 +162,12 @@ def comment_lines(lines: list[str]) -> list[str]:
 
 
 def uncomment_lines(lines: list[str]) -> list[str]:
-    """Remove one '# ' or '#' that starts each line's code column."""
+    """Remove one '##' (IDLE's marker), '# ' or '#' at each line's code column."""
     result = []
     for line in lines:
         indent = len(_INDENT.match(line).group())
         rest = line[indent:]
-        if rest.startswith("# "):
+        if rest.startswith(("##", "# ")):
             result.append(line[:indent] + rest[2:])
         elif rest.startswith("#"):
             result.append(line[:indent] + rest[1:])

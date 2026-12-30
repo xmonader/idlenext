@@ -224,3 +224,8 @@ def test_format_paragraph_on_a_long_text_shows_a_busy_cursor(monkeypatch):
         assert str(editor.text.cget("cursor")) == before
     finally:
         root.destroy()
+
+
+def test_uncomment_removes_idle_style_double_hash():
+    assert uncomment_lines(["##x = 1", "##    y = 2", "    ##z", "##", "# a"]) == [
+        "x = 1", "    y = 2", "    z", "", "a"]
