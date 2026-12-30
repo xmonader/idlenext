@@ -1,6 +1,8 @@
 """Run File runs the script inside the shell's interpreter (like CPython IDLE),
 so the script's variables stay available at the prompt."""
 
+import subprocess
+import sys
 import textwrap
 import tkinter as tk
 
@@ -159,18 +161,53 @@ def test_there_is_no_separate_script_process(shell):
     assert not hasattr(shell, "_script")
 
 
-def test_latin1_file_without_cookie_runs_like_the_editor_reads_it(root, shell, tmp_path):
-    # The editor opens a non-UTF-8 file as Latin-1 and saves it back that way,
-    # so Run File must read it the same way.
-    path = tmp_path / "lat.py"
-    path.write_bytes(b'x = "caf\xe9"\nprint(x)\n')
+def python_stderr(path):
+    """What ``python path`` prints for a file it refuses to run."""
+    done = subprocess.run([sys.executable, path], capture_output=True, timeout=30)
+    assert done.returncode == 1 and not done.stdout
+    return done.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("body", [
+    b'x = "caf\xe9"\nprint("ran")\n',
+    b'\xef\xbb\xbfx = "\xe9"\nprint("ran")\n',
+    b'# coding: utf-8\nx = "\xe9"\nprint("ran")\n',
+    b'# coding: cp1252\nx = "\x81"\nprint("ran")\n',
+    b'# coding: ascii\nx = "\xc3\xa9"\nprint("ran")\n',
+    b'# coding: nope\nprint("ran")\n',
+    b'\xef\xbb\xbf# coding: latin-1\nprint("ran")\n',
+], ids=["no-cookie", "bom", "utf-8", "cp1252", "ascii", "unknown", "bom-and-cookie"])
+def test_undecodable_file_shows_the_error_python_prints(root, shell, tmp_path, body):
+    path = tmp_path / "bad.py"
+    path.write_bytes(body)
     shell.run_file(str(path))
     assert finished(root, shell)
     out = content(shell)
-    assert "caf\u00e9" in out
-    assert "Interpreter exited" not in out
+    assert python_stderr(str(path)) in out
+    assert "\nran\n" not in out and "Traceback" not in out
     type_line(shell, "1+1")
     assert wait_until(root, lambda: "\n2\n" in content(shell))
+
+
+def test_bad_byte_far_down_names_its_line(root, shell, tmp_path):
+    path = tmp_path / "late.py"
+    path.write_bytes(b"x = 1\n" * 500 + b"s = '\xe9'\n")
+    shell.run_file(str(path))
+    assert finished(root, shell)
+    assert python_stderr(str(path)) in content(shell)
+
+
+@pytest.mark.parametrize("body", [
+    b'# -*- coding: latin-1 -*-\nprint("caf\xe9")\n',
+    b'#!/usr/bin/env python\r\n# coding: latin-1\r\nprint("caf\xe9")\r\n',
+    b'\xef\xbb\xbfprint("caf\xc3\xa9")\n',
+], ids=["cookie", "second-line-cookie", "utf-8-bom"])
+def test_file_python_accepts_runs(root, shell, tmp_path, body):
+    path = tmp_path / "ok.py"
+    path.write_bytes(body)
+    shell.run_file(str(path))
+    assert finished(root, shell)
+    assert "\ncaf\u00e9\n" in content(shell)
 
 
 def test_unknown_coding_cookie_is_a_one_line_error_and_the_shell_survives(root, shell, tmp_path):

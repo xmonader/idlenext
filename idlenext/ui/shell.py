@@ -20,7 +20,6 @@ from tkinter import ttk
 from typing import Optional, Callable, List
 
 from idlenext.core import interpreters as ip
-from idlenext.core.textio import read_text_file
 from idlenext.services.syntax.themes import Theme
 from idlenext.ui import design
 from idlenext.ui.editor import STATE_CONTROL, yields_to_app
@@ -150,7 +149,7 @@ _ENV_PORT = "IDLENEXT_CMD_PORT"
 _ENV_TOKEN = "IDLENEXT_CMD_TOKEN"
 
 _WORKER_SRC = r"""
-import ast, builtins, code, io, json, os, signal, socket, sys, threading, tokenize, types
+import ast, builtins, code, codecs, io, json, os, re, signal, socket, sys, threading, types
 _out = sys.stdout
 _lock = threading.Lock()
 _WORKER_GLOBALS = globals()
@@ -453,31 +452,86 @@ def _run(cmd):
         console.runcode(obj)
         return False
     if kind == "runfile":
-        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]],
-                         cmd.get("encoding"))
+        return _run_file(cmd["path"], cmd.get("argv") or [cmd["path"]])
     return False
 
-def _run_file(path, argv, encoding=None):
+def _utf8_name(name):
+    # The spelling CPython uses for the two encodings it treats specially.
+    short = name[:12].lower().replace("_", "-")
+    if short == "utf-8" or short.startswith("utf-8-"):
+        return "utf-8"
+    if short in ("latin-1", "iso-8859-1", "iso-latin-1") or short.startswith(
+            ("latin-1-", "iso-8859-1-", "iso-latin-1-")):
+        return "iso-8859-1"
+    return name
+
+# The patterns of PEP 263 (tokenize's own are bytes or text by version).
+_COOKIE = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", re.ASCII)
+_NO_CODE = re.compile(r"^[ \t\f]*(?:[#\r\n]|$)", re.ASCII)
+
+def _declared_encoding(lines):
+    # PEP 263: a cookie on line 1, or on line 2 after a blank or comment line.
+    for line in lines[:2]:
+        text = line.decode("latin-1")
+        found = _COOKIE.match(text)
+        if found:
+            return _utf8_name(found.group(1))
+        if not _NO_CODE.match(text):
+            break
+    return None
+
+def _read_source(path):
+    # The file's text, decoded by the rules of `python path`: a PEP 263 cookie
+    # or else UTF-8. Raises the SyntaxError python would print.
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom = raw.startswith(codecs.BOM_UTF8)
+    if bom:
+        raw = raw[len(codecs.BOM_UTF8):]
+    lines = raw.splitlines(True)
+    cookie = _declared_encoding(lines)
+    if bom and cookie not in (None, "utf-8"):
+        raise SyntaxError("encoding problem: %s with BOM" % cookie,
+                          (path, 1, 0, lines[0].decode("latin-1")))
+    encoding = cookie or "utf-8"
+    try:
+        source = raw.decode(encoding)
+    except UnicodeDecodeError as e:
+        begin = max(raw.rfind(b"\n", 0, e.start), raw.rfind(b"\r", 0, e.start)) + 1
+        number = len(raw[:e.start + 1].splitlines())
+        text = lines[number - 1].decode("utf-8", "replace")
+        column = len(raw[begin:e.start].decode("utf-8", "replace")) + 1
+        if cookie is None and not bom:
+            message = ("Non-UTF-8 code starting with '\\x%02x' in file %s on line %d, "
+                       "but no encoding declared; see https://peps.python.org/pep-0263/ "
+                       "for details" % (raw[e.start], path, number))
+        elif encoding == "utf-8":
+            message = "(unicode error) %s" % (UnicodeDecodeError(
+                e.encoding, raw[begin:], e.start - begin, e.end - begin, e.reason),)
+            column = 0
+        else:
+            raise SyntaxError("encoding problem: %s" % cookie) from None
+        # An end offset one further keeps the caret one character wide.
+        raise SyntaxError(message, (path, number, column, text,
+                                    number, column + 1)) from None
+    except (LookupError, UnicodeError):
+        raise SyntaxError("encoding problem: %s" % cookie) from None
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
+def _run_file(path, argv):
     # Like `python path` inside this process: argv, working directory and
     # sys.path as the script expects, then run it in the __main__ namespace
     # so its variables stay at the prompt. The console's runcode strips this
     # module's frames from a traceback.
     folder = os.path.dirname(path)
     try:
-        # The IDE passes the encoding its editor detected, so a file it
-        # opened and saved (even as Latin-1) runs as the editor shows it.
-        if encoding:
-            with open(path, encoding=encoding, newline=None) as f:
-                source = f.read()
-        else:
-            with tokenize.open(path) as f:
-                source = f.read()
+        source = _read_source(path)
         os.chdir(folder)
     except OSError as e:
         _emit("stderr", "Cannot run %s: %s\n" % (path, e))
         return False
-    except (UnicodeError, LookupError, SyntaxError) as e:
-        _emit("stderr", "SyntaxError: cannot decode %s: %s\n" % (path, e))
+    except SyntaxError:
+        console.showsyntaxerror()
         return False
     try:
         obj = compile(source, path, "exec")
@@ -1632,11 +1686,7 @@ class PythonShell(ttk.Frame):
         self._write(f"\n= RESTART: {path} =\n", "system")
         self._lock_input()
         self._run_label = os.path.basename(path)
-        try:
-            encoding = read_text_file(path).encoding
-        except OSError:
-            encoding = None
-        self._send_command({"cmd": "runfile", "path": path, "encoding": encoding,
+        self._send_command({"cmd": "runfile", "path": path,
                             "argv": [path] + list(args or [])})
 
     def run_selection(self, source: str) -> None:
