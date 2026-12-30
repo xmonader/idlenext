@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IdleNext: a Python IDE that keeps answering</title>
+<meta name="description" content="IdleNext is a Tkinter Python IDE for Linux that aims to be a much more reliable version of IDLE. Screenshots, measured comparison, install steps and shortcuts.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="name" href="#main">IdleNext</a>
+  <nav aria-label="Sections">
+    <a href="#tour">Screens</a>
+    <a href="#compare">IDLE comparison</a>
+    <a href="#features">Features</a>
+    <a href="#install">Install</a>
+    <a href="#keys">Keys</a>
+    <a href="https://github.com/xmonader/idlenext">GitHub</a>
+  </nav>
+  <button type="button" id="theme" hidden>Dark mode</button>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div>
+    <h1>A Python IDE that keeps answering.</h1>
+    <p class="lead">IdleNext is a Tkinter editor, shell and debugger for people learning Python. It aims to be a much more reliable version of IDLE. It runs on Linux today.</p>
+    <p class="actions"><a class="button" href="#install">Install it</a> <a href="https://github.com/xmonader/idlenext">Read the source</a></p>
+  </div>
+
+  <figure class="race" id="race">
+    <figcaption>Two measured jobs, IdleNext against IDLE</figcaption>
+    <div class="job" data-next="1.1" data-idle="85">
+      <h2>Print 20,000 lines in the shell</h2>
+      <p class="lane next"><span class="who">IdleNext</span><span class="track"><i></i></span><output>1.1 s</output></p>
+      <p class="lane idle"><span class="who">IDLE</span><span class="track"><i></i></span><output>85 s</output></p>
+    </div>
+    <div class="job" data-next="1.4" data-idle="62">
+      <h2>Open a 12 MB, 200,000 line file</h2>
+      <p class="lane next"><span class="who">IdleNext</span><span class="track"><i></i></span><output>1.4 s</output></p>
+      <p class="lane idle"><span class="who">IDLE</span><span class="track"><i></i></span><output>62 s</output></p>
+    </div>
+    <button type="button" id="replay" hidden>Replay at 10x speed</button>
+    <p class="note">Best of two runs each. <a href="#method">How this was measured</a></p>
+  </figure>
+</section>
+
+<section id="tour" aria-labelledby="tour-h">
+  <h2 id="tour-h">The app, unretouched</h2>
+  <div class="tabs" role="tablist" aria-label="Screenshots">
+    <button type="button" role="tab" id="t1" aria-controls="p1" aria-selected="true">Editor and shell</button>
+    <button type="button" role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1">Completion</button>
+    <button type="button" role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1">Debugger</button>
+    <button type="button" role="tab" id="t4" aria-controls="p4" aria-selected="false" tabindex="-1">Squeezed output</button>
+    <button type="button" role="tab" id="t5" aria-controls="p5" aria-selected="false" tabindex="-1">Dark theme</button>
+  </div>
+  <figure class="shot" role="tabpanel" id="p1" aria-labelledby="t1">
+    <a href="img/hero-light.png"><img src="img/hero-light.png" width="1280" height="812" alt="IdleNext in its light theme: file tree on the left, orchard.py highlighted in the editor, symbol outline on the right, and the Python shell below showing the script's output and the value of report."></a>
+    <figcaption>F5 runs the file in the shell, so <code>report</code> is still there to inspect afterwards.</figcaption>
+  </figure>
+  <figure class="shot" role="tabpanel" id="p2" aria-labelledby="t2">
+    <a href="img/completion.png"><img src="img/completion.png" width="1280" height="812" loading="lazy" alt="Completion popup after typing report followed by a dot, listing dictionary methods such as clear, copy, get and items with their parameters."></a>
+    <figcaption>Type a dot and Jedi lists the members, with their parameters.</figcaption>
+  </figure>
+  <figure class="shot" role="tabpanel" id="p3" aria-labelledby="t3">
+    <a href="img/debugger.png"><img src="img/debugger.png" width="1280" height="812" loading="lazy" alt="Debugger paused on line 17 inside harvest. The debug panel shows the call stack, local variables ripe, totals, tree and trees, an evaluate box and the breakpoint list."></a>
+    <figcaption>Paused on a breakpoint: call stack, variables, an evaluate box and the breakpoint list.</figcaption>
+  </figure>
+  <figure class="shot" role="tabpanel" id="p4" aria-labelledby="t4">
+    <a href="img/squeezed.png"><img src="img/squeezed.png" width="1280" height="812" loading="lazy" alt="Shell where 5,000 printed lines are folded into one button labelled Squeezed text (5,000 lines), followed by a new command that printed still responsive."></a>
+    <figcaption>5,000 printed lines fold into one button, and the prompt is ready for the next command.</figcaption>
+  </figure>
+  <figure class="shot" role="tabpanel" id="p5" aria-labelledby="t5">
+    <a href="img/dark.png"><img src="img/dark.png" width="1280" height="812" loading="lazy" alt="IdleNext in its dark theme with the same orchard.py file and the shell showing the run output."></a>
+    <figcaption>Dark is one of five themes. The others are Light, Monokai, Solarized Light and Solarized Dark.</figcaption>
+  </figure>
+</section>
+
+<section id="compare" aria-labelledby="compare-h">
+  <h2 id="compare-h">IdleNext and IDLE, side by side</h2>
+  <p>IDLE ships with Python and does a lot well. Several things people assume only a newer IDE has, IDLE already does, and those rows say so.</p>
+  <div class="scroll" tabindex="0" role="region" aria-label="Comparison table">
+  <table>
+    <thead><tr><th scope="col">What happens</th><th scope="col">IdleNext</th><th scope="col">IDLE (Python 3.14.4)</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Opening a 12 MB file</th><td class="win">1.4 to 1.8 s, in a plain mode that highlights only what is on screen</td><td>62 to 67 s before the file appears</td></tr>
+      <tr><th scope="row">20,000 prints in the shell</th><td class="win">1.1 to 1.2 s, folded into one button</td><td>85 to 99 s, every line kept in the window</td></tr>
+      <tr><th scope="row">Unsaved text after a crash</th><td class="win">Copied every 5 seconds and offered back at the next start</td><td>No recovery found in its source</td></tr>
+      <tr><th scope="row">Several files</th><td class="win">Tabs and a file tree</td><td>One window per file</td></tr>
+      <tr><th scope="row">Problems marked while you type</th><td class="win">Yes, when ruff or pyflakes is installed</td><td>Checked when you run or check the module</td></tr>
+      <tr><th scope="row">Debugger outside the editor's process</th><td>Yes, in a child process</td><td>Yes, in a child process</td></tr>
+      <tr><th scope="row">Completion in editor and shell</th><td>Yes</td><td>Yes</td></tr>
+      <tr><th scope="row">Changeable key bindings</th><td>Yes</td><td>Yes</td></tr>
+      <tr><th scope="row">Windows and macOS</th><td class="lose">Not supported yet</td><td class="win">Supported</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div id="method" class="method">
+    <h3>How the timings were taken</h3>
+    <p>One Linux machine, a virtual X display (Xvfb), a fresh home folder for every run, two runs per job, commit 3951fef. The file has 200,000 lines of 59 characters. The shell job is <code>_ = [print(i) for i in range(20000)]</code>. In both apps the event loop kept ticking during the shell job, so the difference there is time to finish, not a frozen window. Your numbers will differ.</p>
+  </div>
+</section>
+
+<section id="features" aria-labelledby="features-h">
+  <h2 id="features-h">What is in it</h2>
+  <div class="groups">
+    <div>
+      <h3>Keeping your work</h3>
+      <ul>
+        <li>Saves are atomic, so a failed write does not leave half a file.</li>
+        <li>Encoding, byte order mark and line endings stay as they were.</li>
+        <li>A file changed by another program is noticed before you save over it.</li>
+        <li>Unsaved text is offered back after a crash.</li>
+        <li>Deleting in the file tree moves to the trash, and refuses if it cannot.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Writing code</h3>
+      <ul>
+        <li>Jedi completion and call tips, in the editor and at the shell prompt.</li>
+        <li>Go to definition, find references, go to symbol and an outline.</li>
+        <li>Find and replace with Python regular expressions, and find in files.</li>
+        <li>A regex tester, snippets, a Format menu and a command palette.</li>
+        <li>Code context bar, optional minimap and Zen mode.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Running and debugging</h3>
+      <ul>
+        <li>Your code never runs inside the editor's process.</li>
+        <li>Run a file, run it with arguments, or run only the selection.</li>
+        <li>Breakpoints with conditions, step into, over and out, pause.</li>
+        <li>Stops on an uncaught exception so you can look around.</li>
+        <li>Uses your project's virtual environment, or the interpreter you pick.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="install" aria-labelledby="install-h">
+  <h2 id="install-h">Install and run</h2>
+  <p>You need Linux, Python 3.10 or newer, and Tkinter. On Debian or Ubuntu, <code>sudo apt install python3-tk</code> provides Tkinter.</p>
+  <div class="cmd"><pre tabindex="0"><code>git clone https://github.com/xmonader/idlenext.git
+cd idlenext
+make install
+.venv/bin/idlenext examples/hello.py</code></pre><button type="button" class="copy" hidden>Copy</button></div>
+  <p>To install into an environment you already have, run <code>pip install -e .</code> in the checkout, then <code>idlenext</code> or <code>python -m idlenext</code>. Run the tests with <code>make test</code>; on a machine with no display, install <code>xvfb</code> first.</p>
+</section>
+
+<section id="keys" aria-labelledby="keys-h">
+  <h2 id="keys-h">Keyboard shortcuts</h2>
+  <p>These are the defaults, generated from <a href="https://github.com/xmonader/idlenext/blob/main/idlenext/core/keymap.py">keymap.py</a>. Change most of them in Preferences, on the Keys page, or press F1 in the app for the list.</p>
+  <label for="filter" class="filter" hidden>Filter shortcuts <input id="filter" type="search" autocomplete="off"></label>
+  <p id="count" class="sr" aria-live="polite"></p>
+  <div class="keys">
+<table><caption>File</caption><tbody>
+<tr><th scope="row">New file</th><td><kbd>Ctrl+N</kbd></td></tr>
+<tr><th scope="row">Open file</th><td><kbd>Ctrl+O</kbd></td></tr>
+<tr><th scope="row">Save</th><td><kbd>Ctrl+S</kbd></td></tr>
+<tr><th scope="row">Save as</th><td><kbd>Ctrl+Shift+S</kbd></td></tr>
+<tr><th scope="row">Close tab</th><td><kbd>Ctrl+W</kbd></td></tr>
+<tr><th scope="row">Quit</th><td><kbd>Ctrl+Q</kbd></td></tr>
+</tbody></table>
+<table><caption>Edit</caption><tbody>
+<tr><th scope="row">Undo</th><td><kbd>Ctrl+Z</kbd></td></tr>
+<tr><th scope="row">Redo</th><td><kbd>Ctrl+Y</kbd></td></tr>
+<tr><th scope="row">Cut</th><td><kbd>Ctrl+X</kbd></td></tr>
+<tr><th scope="row">Copy</th><td><kbd>Ctrl+C</kbd></td></tr>
+<tr><th scope="row">Paste</th><td><kbd>Ctrl+V</kbd></td></tr>
+<tr><th scope="row">Select all</th><td><kbd>Ctrl+A</kbd></td></tr>
+<tr><th scope="row">Find</th><td><kbd>Ctrl+F</kbd></td></tr>
+<tr><th scope="row">Replace</th><td><kbd>Ctrl+H</kbd></td></tr>
+<tr><th scope="row">Find in files</th><td><kbd>Ctrl+Shift+F</kbd></td></tr>
+<tr><th scope="row">Go to line</th><td><kbd>Ctrl+G</kbd></td></tr>
+<tr><th scope="row">Go to symbol</th><td><kbd>Ctrl+Shift+O</kbd></td></tr>
+<tr><th scope="row">Go to definition</th><td><kbd>F12</kbd></td></tr>
+<tr><th scope="row">Find references</th><td><kbd>Shift+F12</kbd></td></tr>
+<tr><th scope="row">Indent</th><td><kbd>Tab</kbd></td></tr>
+<tr><th scope="row">Dedent</th><td><kbd>Shift+Tab</kbd></td></tr>
+<tr><th scope="row">Toggle comment</th><td><kbd>Ctrl+/</kbd></td></tr>
+</tbody></table>
+<table><caption>View</caption><tbody>
+<tr><th scope="row">Zen mode</th><td><kbd>F11</kbd></td></tr>
+<tr><th scope="row">Command palette</th><td><kbd>Ctrl+Shift+P</kbd></td></tr>
+<tr><th scope="row">Next tab</th><td><kbd>Ctrl+Tab</kbd></td></tr>
+<tr><th scope="row">Previous tab</th><td><kbd>Ctrl+Shift+Tab</kbd></td></tr>
+<tr><th scope="row">Zoom in</th><td><kbd>Ctrl+=</kbd></td></tr>
+<tr><th scope="row">Zoom out</th><td><kbd>Ctrl+-</kbd></td></tr>
+<tr><th scope="row">Reset zoom</th><td><kbd>Ctrl+0</kbd></td></tr>
+</tbody></table>
+<table><caption>Tools</caption><tbody>
+<tr><th scope="row">Regex tester</th><td><kbd>Ctrl+Shift+R</kbd></td></tr>
+</tbody></table>
+<table><caption>Run</caption><tbody>
+<tr><th scope="row">Run file / Start debugging</th><td><kbd>F5</kbd></td></tr>
+</tbody></table>
+<table><caption>Debug</caption><tbody>
+<tr><th scope="row">Stop debugging</th><td><kbd>Shift+F5</kbd></td></tr>
+<tr><th scope="row">Step into (while debugging)</th><td><kbd>F11</kbd></td></tr>
+<tr><th scope="row">Step over</th><td><kbd>F10</kbd></td></tr>
+<tr><th scope="row">Step out</th><td><kbd>Shift+F11</kbd></td></tr>
+<tr><th scope="row">Continue (while debugging)</th><td><kbd>F5</kbd></td></tr>
+<tr><th scope="row">Pause</th><td><kbd>F6</kbd></td></tr>
+<tr><th scope="row">Toggle breakpoint</th><td><kbd>F9</kbd></td></tr>
+</tbody></table>
+<table><caption>Help</caption><tbody>
+<tr><th scope="row">Keyboard shortcuts</th><td><kbd>F1</kbd></td></tr>
+</tbody></table>
+<table><caption>Editor</caption><tbody>
+<tr><th scope="row">Code completion</th><td><kbd>Ctrl+Space</kbd></td></tr>
+<tr><th scope="row">Call tip for the function being typed</th><td><kbd>(</kbd></td></tr>
+<tr><th scope="row">Close a popup / leave Zen mode</th><td><kbd>Escape</kbd></td></tr>
+</tbody></table>
+<table><caption>Shell</caption><tbody>
+<tr><th scope="row">Shell: previous / next command</th><td><kbd>Up</kbd> <kbd>Down</kbd></td></tr>
+<tr><th scope="row">Shell: interrupt the running code</th><td><kbd>Ctrl+C</kbd></td></tr>
+<tr><th scope="row">Shell: end of input</th><td><kbd>Ctrl+D</kbd></td></tr>
+<tr><th scope="row">Shell: clear</th><td><kbd>Ctrl+L</kbd></td></tr>
+</tbody></table>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p><a href="https://github.com/xmonader/idlenext">xmonader/idlenext on GitHub</a></p>
+  <p><a href="https://github.com/xmonader/idlenext/blob/main/LICENSE">MIT License</a>. This page sets type in IBM Plex, under the <a href="fonts/OFL.txt">SIL Open Font License</a>.</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
