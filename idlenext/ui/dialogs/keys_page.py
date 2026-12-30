@@ -166,22 +166,23 @@ class KeysPage(ttk.Frame):
         if not all(tk_accepts(self, seq) for seq in tk_sequences(text)):
             self.message_var.set(f"{text} is not a key this system can use.")
             return False
-        other = self.keymap.conflict(command_id, text)
-        swap = False
-        if other is not None:
-            owner = self.keymap.command(other)
-            if owner.fixed:
-                self.message_var.set(f"{text} is a built-in editing key ({owner.label}). "
-                                     "Choose another.")
+        others = self.keymap.conflicts(command_id, text)
+        if others:
+            error = self.keymap.swap_problem(command_id, text)
+            if error:
+                self.message_var.set(error)
                 return False
-            swap = self._ask_swap(self.keymap.command(command_id).label, text, owner.label)
-            if not swap:
+            if not self._ask_swap(self.keymap.command(command_id).label, text,
+                                  self._labels(others)):
                 self.message_var.set("No change.")
                 return False
-        self.keymap.assign(command_id, text, swap=swap)
+        self.keymap.assign(command_id, text, swap=bool(others))
         self.refresh()
         self.select(command_id)
         return True
+
+    def _labels(self, command_ids: List[str]) -> str:
+        return " and ".join(self.keymap.command(c).label for c in command_ids)
 
     def _ask_swap(self, label: str, text: str, other_label: str) -> bool:
         """Ask whether ``label`` may take ``text`` from ``other_label`` (which gets ``label``'s key)."""
@@ -198,15 +199,18 @@ class KeysPage(ttk.Frame):
             return
         self.message_var.set("")
         command = self.keymap.command(command_id)
-        owner = self.keymap.conflict(command_id, command.default)
-        if owner is None:
+        others = self.keymap.conflicts(command_id, command.default)
+        if not others:
             self.keymap.reset(command_id)
         else:
-            # Another command took this default (a swap). It gets this command's key in return.
-            other = self.keymap.command(owner)
+            # Others took this default (a swap). They get this command's key in return.
+            error = self.keymap.swap_problem(command_id, command.default)
+            if error:
+                self.message_var.set(error)
+                return
             returned = self.keymap.display(command_id)
-            if returned != other.default and not self._ask_swap(
-                    command.label, command.default, other.label):
+            if (any(self.keymap.command(o).default != returned for o in others)
+                    and not self._ask_swap(command.label, command.default, self._labels(others))):
                 self.message_var.set("No change.")
                 return
             self.keymap.assign(command_id, command.default, swap=True)

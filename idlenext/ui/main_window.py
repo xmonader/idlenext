@@ -317,7 +317,7 @@ class MainWindow(ttk.Frame):
                                    command=self._toggle_code_context)
         view_menu.add_separator()
         self._add_key_command(view_menu, "Zen mode", self._toggle_zen_mode,
-                              "zen_or_step_into")
+                              "zen_mode")
         self._add_key_command(view_menu, "Command palette\u2026", self._show_command_palette,
                               "command_palette")
         view_menu.add_separator()
@@ -345,7 +345,7 @@ class MainWindow(ttk.Frame):
         run_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="Run", menu=run_menu)
         self._add_key_command(run_menu, "Run file", self._run_file,
-                              "run_or_debug")
+                              "run")
         run_menu.add_command(label="Run with arguments\u2026",
                              command=lambda: self._run_file(ask_args=True))
         run_menu.add_command(label="Run selection", command=self._run_selection)
@@ -365,13 +365,13 @@ class MainWindow(ttk.Frame):
                               "stop_debug")
         debug_menu.add_separator()
         self._add_key_command(debug_menu, "Step into", self._debug_step,
-                              "zen_or_step_into")
+                              "step_into")
         self._add_key_command(debug_menu, "Step over", self._debug_step_over,
                               "step_over")
         self._add_key_command(debug_menu, "Step out", self._debug_step_out,
                               "step_out")
         self._add_key_command(debug_menu, "Continue", self._debug_continue,
-                              "run_or_debug")
+                              "debug_continue")
         self._add_key_command(debug_menu, "Pause", self._debug_pause,
                               "pause")
         debug_menu.add_separator()
@@ -536,15 +536,23 @@ class MainWindow(ttk.Frame):
             "zoom_reset": (lambda e: self._zoom_reset(), False),
             "goto_definition": (lambda e: self._goto_definition(), False),
             "find_references": (lambda e: self._find_references(), False),
-            "zen_or_step_into": (lambda e: self._on_f11(), False),
+            "zen_mode": (lambda e: self._toggle_zen_mode(), False),
+            "step_into": (lambda e: self._debug_step(), False),
             "shortcuts": (lambda e: self._show_shortcuts(), False),
-            "run_or_debug": (lambda e: self._run_or_debug(), False),
+            "run": (lambda e: self._run_or_debug(), False),
+            "debug_continue": (lambda e: self._debug_continue(), False),
             "stop_debug": (lambda e: self._stop_debug(), False),
             "toggle_breakpoint": (lambda e: self._toggle_breakpoint(), False),
             "step_over": (lambda e: self._debug_step_over(), False),
             "pause": (lambda e: self._debug_pause(), False),
             "step_out": (lambda e: self._debug_step_out(), False),
         }
+
+    def _context_handler(self, by_context: Dict[str, Callable]) -> Callable:
+        """One key shared by two commands (keymap's context rule): run the one that applies."""
+        def handler(event):
+            return by_context["debugging" if self.debugger.is_running else "idle"](event)
+        return handler
 
     def _tk_accepts_sequence(self, seq: str) -> bool:
         """True if Tk accepts ``seq`` as an event pattern."""
@@ -557,13 +565,20 @@ class MainWindow(ttk.Frame):
             self.parent.bind_class(APP_SHORTCUT_TAG, seq, "")
         self._bound_sequences = []
         handlers = self._key_handlers()
+        owners: Dict[str, list] = {}
         for command in self.keymap.commands():
             if command.fixed:
                 continue  # Tk's Text widget handles it
-            func, passthrough = handlers[command.id]
             for seq in self.keymap.sequences(command.id):
-                self._bind_app(seq, func, passthrough=passthrough)
-                self._bound_sequences.append(seq)
+                owners.setdefault(seq, []).append(command)
+        for seq, commands in owners.items():
+            if len(commands) == 1:
+                func, passthrough = handlers[commands[0].id]
+            else:
+                func, passthrough = self._context_handler(
+                    {c.when: handlers[c.id][0] for c in commands}), False
+            self._bind_app(seq, func, passthrough=passthrough)
+            self._bound_sequences.append(seq)
         # A key nobody owns must not fall through to a bound key it extends
         # (Tk matches <F5> on Shift+F5 too).
         for seq in shadow_sequences(list(self._bound_sequences)):
@@ -1586,10 +1601,8 @@ class MainWindow(ttk.Frame):
             self.shell.focus()
 
     def _run_or_debug(self) -> None:
-        """Run or continue debugging."""
-        if self.debugger.is_running:
-            self._debug_continue()
-        elif self._debug_var.get():
+        """The Run key: start debugging when the debug panel is shown, else run the file."""
+        if self._debug_var.get() and not self.debugger.is_running:
             self._start_debug()
         else:
             self._run_file()
@@ -2064,7 +2077,7 @@ class MainWindow(ttk.Frame):
                     self._palette_toggle(self._minimap_var, self._toggle_minimap), "View"),
             Command("Toggle code context", "Show the enclosing block headers above the editor", "",
                     self._palette_toggle(self._code_context_var, self._toggle_code_context), "View"),
-            Command("Zen mode", "Toggle distraction-free mode", self.keymap.display("zen_or_step_into"), self._toggle_zen_mode, "View"),
+            Command("Zen mode", "Toggle distraction-free mode", self.keymap.display("zen_mode"), self._toggle_zen_mode, "View"),
             Command("Zoom in", "Make the editor font bigger", self.keymap.display("zoom_in"), self._zoom_in, "View"),
             Command("Zoom out", "Make the editor font smaller", self.keymap.display("zoom_out"), self._zoom_out, "View"),
             Command("Reset zoom", "Reset the editor font to the default size", self.keymap.display("zoom_reset"), self._zoom_reset, "View"),
@@ -2078,7 +2091,7 @@ class MainWindow(ttk.Frame):
             Command("Theme: Solarized dark", "Switch to Solarized Dark", "", lambda: self._set_theme("solarized_dark"), "Theme"),
 
             # Run commands
-            Command("Run file", "Run current file", self.keymap.display("run_or_debug"), self._run_file, "Run"),
+            Command("Run file", "Run current file", self.keymap.display("run"), self._run_file, "Run"),
             Command("Run with arguments\u2026", "Run current file with command-line arguments", "",
                     lambda: self._run_file(ask_args=True), "Run"),
             Command("Run selection", "Run selected code", "", self._run_selection, "Run"),
@@ -2089,10 +2102,10 @@ class MainWindow(ttk.Frame):
                     lambda: self.interpreter.show_picker(), "Run"),
 
             # Debug commands
-            Command("Start debugging", "Start debugging session", self.keymap.display("run_or_debug"), self._start_debug, "Debug"),
+            Command("Start debugging", "Start debugging session", self.keymap.display("run"), self._start_debug, "Debug"),
             Command("Stop debugging", "Stop debugging", self.keymap.display("stop_debug"), self._stop_debug, "Debug"),
             Command("Pause debugging", "Stop the running program at its next line", self.keymap.display("pause"), self._debug_pause, "Debug"),
-            Command("Step into", "Step into function", self.keymap.display("zen_or_step_into"), self._debug_step, "Debug"),
+            Command("Step into", "Step into function", self.keymap.display("step_into"), self._debug_step, "Debug"),
             Command("Step over", "Step over current line", self.keymap.display("step_over"), self._debug_step_over, "Debug"),
             Command("Step out", "Step out of function", self.keymap.display("step_out"), self._debug_step_out, "Debug"),
             Command("Toggle breakpoint", "Toggle breakpoint on current line", self.keymap.display("toggle_breakpoint"), self._toggle_breakpoint, "Debug"),
@@ -2107,13 +2120,6 @@ class MainWindow(ttk.Frame):
         ]
 
     # Zen Mode
-
-    def _on_f11(self) -> None:
-        """F11 steps into while a debug session runs, else toggles Zen Mode."""
-        if self.debugger.is_running:
-            self.debugger.step()
-        else:
-            self._toggle_zen_mode()
 
     def _toggle_zen_mode(self) -> None:
         """Toggle zen (distraction-free) mode."""

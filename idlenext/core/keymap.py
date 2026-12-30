@@ -4,8 +4,15 @@ Keys are written the way menus show them ("Ctrl+Shift+K", "F5", "Ctrl+/").
 ``tk_sequences`` turns one into the Tk event patterns that bind it.
 The menus, the command palette, the F1 window and the key bindings all read
 the table through ``KeyMap``, so a key is defined in exactly one place.
+
+Context rule: a key normally belongs to one command. Two commands may share a
+key only when one is for an active debug session (``when="debugging"``) and the
+other for no session (``when="idle"``); the key then runs whichever applies.
+That is how F5 is both Run and Continue, and F11 both Zen mode and Step into.
+A command on a key of its own always runs its own action.
 """
 
+import itertools
 import logging
 import re
 from dataclasses import dataclass
@@ -21,7 +28,8 @@ class KeyCommand:
     ``default`` is the key shown in menus ("" for none). ``extra`` are further
     default keys bound to the same command and not shown. ``fixed`` marks a key
     Tk's Text widget handles itself (copy, undo, Tab): it is listed but not bound
-    by the app and cannot be changed.
+    by the app and cannot be changed. ``when`` is the context rule above: "",
+    "debugging" or "idle".
     """
 
     id: str
@@ -30,6 +38,12 @@ class KeyCommand:
     default: str = ""
     extra: Tuple[str, ...] = ()
     fixed: bool = False
+    when: str = ""
+
+
+def can_share(a: KeyCommand, b: KeyCommand) -> bool:
+    """True if the two can never both apply, so one key can serve both."""
+    return {a.when, b.when} == {"debugging", "idle"}
 
 
 # Order is the order of the menus.
@@ -58,8 +72,7 @@ COMMANDS: Tuple[KeyCommand, ...] = (
     KeyCommand("dedent", "Dedent", "Edit", "Shift+Tab", fixed=True),
     KeyCommand("toggle_comment", "Toggle comment", "Edit", "Ctrl+/"),
 
-    # F11 steps into while a debug session runs, else toggles Zen mode.
-    KeyCommand("zen_or_step_into", "Zen mode / Step into", "View", "F11"),
+    KeyCommand("zen_mode", "Zen mode", "View", "F11", when="idle"),
     KeyCommand("command_palette", "Command palette", "View", "Ctrl+Shift+P"),
     KeyCommand("next_tab", "Next tab", "View", "Ctrl+Tab"),
     KeyCommand("previous_tab", "Previous tab", "View", "Ctrl+Shift+Tab"),
@@ -69,12 +82,14 @@ COMMANDS: Tuple[KeyCommand, ...] = (
 
     KeyCommand("regex_tester", "Regex tester", "Tools", "Ctrl+Shift+R"),
 
-    # F5 runs the file, starts a debug session, or continues a running one.
-    KeyCommand("run_or_debug", "Run file / Start debugging / Continue", "Run", "F5"),
+    # Starts debugging instead when the debug panel is shown.
+    KeyCommand("run", "Run file / Start debugging", "Run", "F5", when="idle"),
 
     KeyCommand("stop_debug", "Stop debugging", "Debug", "Shift+F5"),
+    KeyCommand("step_into", "Step into", "Debug", "F11", when="debugging"),
     KeyCommand("step_over", "Step over", "Debug", "F10"),
     KeyCommand("step_out", "Step out", "Debug", "Shift+F11"),
+    KeyCommand("debug_continue", "Continue", "Debug", "F5", when="debugging"),
     KeyCommand("pause", "Pause", "Debug", "F6"),
     KeyCommand("toggle_breakpoint", "Toggle breakpoint", "Debug", "F9"),
 
@@ -87,6 +102,10 @@ COMMANDS: Tuple[KeyCommand, ...] = (
 )
 
 BY_ID: Dict[str, KeyCommand] = {c.id: c for c in COMMANDS}
+
+# Saved key bindings may still name a command that has since been split in two.
+_SPLIT_IDS = {"run_or_debug": ("run", "debug_continue"),
+              "zen_or_step_into": ("zen_mode", "step_into")}
 
 MODIFIERS = ("Ctrl", "Alt", "Shift")
 _TK_MODIFIER = {"Ctrl": "Control", "Alt": "Alt", "Shift": "Shift"}
@@ -321,19 +340,47 @@ class KeyMap:
                     "Add Ctrl or Alt, or use a function key (F1 to F24).")
         return None
 
-    def conflict(self, command_id: str, text: str) -> Optional[str]:
-        """The id of another command that already fires on ``text``, or None."""
+    def conflicts(self, command_id: str, text: str) -> List[str]:
+        """Ids of the other commands that would compete with it for ``text``."""
+        mine = BY_ID[command_id]
         wanted = set(tk_sequences(text))
-        for command in COMMANDS:
-            if command.id != command_id and wanted & set(self.sequences(command.id)):
-                return command.id
+        return [c.id for c in COMMANDS
+                if c.id != command_id and not can_share(mine, c)
+                and wanted & set(self.sequences(c.id))]
+
+    def conflict(self, command_id: str, text: str) -> Optional[str]:
+        """The first of ``conflicts``, or None."""
+        others = self.conflicts(command_id, text)
+        return others[0] if others else None
+
+    def swap_problem(self, command_id: str, text: str) -> Optional[str]:
+        """Why the owners of ``text`` cannot take this command's key in exchange, or None."""
+        others = self.conflicts(command_id, text)
+        for other in others:
+            if BY_ID[other].fixed:
+                return f"{normalize_key(text)} is a built-in editing key ({BY_ID[other].label})."
+        if not others:
+            return None
+        returned = self.display(command_id)
+        new = self._swapped(command_id, normalize_key(text), others)
+        for first, second in self._clashes(new):
+            if {first, second} & {command_id, *others}:
+                return (f"Cannot swap: {returned} would then run both {BY_ID[first].label} "
+                        f"and {BY_ID[second].label}. Change one of them first.")
         return None
+
+    def _swapped(self, command_id: str, text: str, others: List[str]) -> Dict[str, str]:
+        new = dict(self._overrides)
+        for other in others:
+            new[other] = self.display(command_id)
+        new[command_id] = text
+        return {cid: key for cid, key in new.items() if key != BY_ID[cid].default}
 
     # -- changing -----------------------------------------------------------
     def assign(self, command_id: str, text: str, swap: bool = False) -> None:
         """Give the command a new key. Raises ValueError if it cannot be assigned.
 
-        If another command uses the key, ``swap=True`` hands it this command's
+        If other commands use the key, ``swap=True`` hands them this command's
         current key; otherwise the call raises ValueError. A command that is
         built in (fixed) can never give its key up.
         """
@@ -341,16 +388,14 @@ class KeyMap:
         if error:
             raise ValueError(error)
         text = normalize_key(text)
-        other = self.conflict(command_id, text)
-        new = dict(self._overrides)
-        if other is not None:
+        others = self.conflicts(command_id, text)
+        if others:
             if not swap:
-                raise ValueError(f"{text} is already used by {BY_ID[other].label}.")
-            if BY_ID[other].fixed:
-                raise ValueError(f"{text} is a built-in editing key ({BY_ID[other].label}).")
-            new[other] = self.display(command_id)
-        new[command_id] = text
-        self._commit(self._clean(new, strict=True))
+                raise ValueError(f"{text} is already used by {BY_ID[others[0]].label}.")
+            error = self.swap_problem(command_id, text)
+            if error:
+                raise ValueError(error)
+        self._commit(self._clean(self._swapped(command_id, text, others), strict=True))
 
     def reset(self, command_id: str) -> None:
         """Put the command back on its default key, and any command on that key back to its own."""
@@ -416,6 +461,10 @@ class KeyMap:
         if not isinstance(raw, dict):
             logger.warning("Ignoring key bindings: expected an object, got %s", type(raw).__name__)
             return {}
+        for old, parts in _SPLIT_IDS.items():
+            if old in raw:
+                raw = {**{part: raw[old] for part in parts}, **raw}
+                del raw[old]
         good: Dict[str, str] = {}
         for command_id, text in raw.items():
             command = BY_ID.get(command_id)
@@ -437,17 +486,22 @@ class KeyMap:
         return good
 
     @staticmethod
-    def _drop_clashes(good: Dict[str, str]) -> Dict[str, str]:
+    def _clashes(good: Dict[str, str]) -> List[Tuple[str, str]]:
+        """Pairs of commands that would compete for a key under these overrides."""
+        owners: Dict[str, List[str]] = {}
+        for command in COMMANDS:
+            keys = [good[command.id]] if command.id in good else [
+                k for k in (command.default, *command.extra) if k]
+            for key in keys:
+                for seq in tk_sequences(key):
+                    owners.setdefault(seq, []).append(command.id)
+        return [pair for ids in owners.values() for pair in itertools.combinations(ids, 2)
+                if not can_share(BY_ID[pair[0]], BY_ID[pair[1]])]
+
+    @classmethod
+    def _drop_clashes(cls, good: Dict[str, str]) -> Dict[str, str]:
         while True:
-            owners: Dict[str, List[str]] = {}
-            for command in COMMANDS:
-                keys = [good[command.id]] if command.id in good else [
-                    k for k in (command.default, *command.extra) if k]
-                for key in keys:
-                    for seq in tk_sequences(key):
-                        owners.setdefault(seq, []).append(command.id)
-            losers = {cid for ids in owners.values() if len(ids) > 1
-                      for cid in ids if cid in good}
+            losers = {cid for pair in cls._clashes(good) for cid in pair if cid in good}
             if not losers:
                 return good
             for cid in sorted(losers):

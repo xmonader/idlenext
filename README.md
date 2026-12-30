@@ -45,6 +45,9 @@ python -m idlenext
   Latin-1 fallback for non-UTF-8 files) and line endings (LF, CRLF, CR).
 - Completion: Ctrl+Space, or type `.`.
 - Escape exits Zen Mode (View > Zen Mode, F11 when no debug session is running).
+- F5 and F11 are each shared by two commands: Run / Continue and Zen mode / Step
+  into. A debug session picks which one runs. Each can be given its own key in
+  Preferences > Keys, and then does its own thing at any time.
 
 ### Running code
 

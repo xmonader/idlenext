@@ -1,12 +1,14 @@
 """Changed keys: stored in settings, applied to bindings, menus, palette and the F1 window."""
 
 import json
+import itertools
 import logging
 import tkinter as tk
 
 import pytest
 
 from idlenext.core.keymap import KeyMap
+from idlenext.core.keymap import can_share
 from idlenext.core.settings import Settings
 from idlenext.ui.dialogs.shortcuts import shortcut_rows
 from idlenext.ui.main_window import MainWindow
@@ -313,11 +315,11 @@ def test_menu_accelerator_text_follows_the_key(env):
     assert menu_accelerator(win, "Edit", "Toggle comment") == "Ctrl+/"
 
 
-def test_a_shared_key_updates_every_menu_entry_that_uses_it(env):
+def test_run_and_continue_keys_show_separately(env):
     _, win = env
-    win.keymap.assign("run_or_debug", "F7")
+    win.keymap.assign("run", "F7")
     assert menu_accelerator(win, "Run", "Run file") == "F7"
-    assert menu_accelerator(win, "Debug", "Continue") == "F7"
+    assert menu_accelerator(win, "Debug", "Continue") == "F5"
 
 
 def test_palette_shows_the_new_key(env):
@@ -412,8 +414,9 @@ def _no_two_commands_share_a_sequence(km):
     owners = {}
     for command in km.commands():
         for seq in km.sequences(command.id):
-            owners.setdefault(seq, []).append(command.id)
-    return {s: ids for s, ids in owners.items() if len(ids) > 1}
+            owners.setdefault(seq, []).append(command)
+    return {s: [c.id for c in cs] for s, cs in owners.items()
+            if any(not can_share(a, b) for a, b in itertools.combinations(cs, 2))}
 
 
 def test_reset_never_leaves_two_commands_on_one_key(tmp_path):
