@@ -146,3 +146,12 @@ def test_tab_is_plain_input_while_a_program_reads(shell):
     press(root, sh, "Tab")
     assert current(sh) == "ab\t"
     assert not sh.completion.popup.is_visible()
+
+
+def test_tab_on_an_indented_continuation_line_indents(shell):
+    root, sh = shell
+    block = "for i in range(2):\n    print(i)\n    "
+    sh._set_command(block)
+    press(root, sh, "Tab")
+    assert current(sh) == block + "\t"
+    assert sh.completion._asked is None and not sh.completion.popup.is_visible()

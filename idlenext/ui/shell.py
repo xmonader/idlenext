@@ -1568,7 +1568,7 @@ class PythonShell(ttk.Frame):
         if self._program_reads():
             return None
         self._enter_input_area()
-        if not self.text.get("prompt_end", "insert").strip():
+        if not self.text.get("prompt_end", "insert").split("\n")[-1].strip():
             return None
         self.completion.request()
         return "break"
